@@ -1,0 +1,23 @@
+version: 1
+description: Two buyers reserving concurrently (mutex-protected implementation).
+target:
+  language: go
+  package: ./correct/inventory
+  type: Inventory
+initial:
+  Capacity: 2
+  Available: 2
+actions:
+  - name: Reserve
+    params: { qty: { range: [1, 2] } }
+  - name: Expire
+    params: { qty: { range: [1, 2] } }
+model:
+  callers: 2
+invariants:
+  - name: NoOverselling
+    assert: Reserved + Sold <= Capacity
+  - name: StockConsistency
+    assert: Available + Reserved + Sold + Refunded == Capacity
+  - name: NonNegativeStock
+    assert: Available >= 0 && Reserved >= 0

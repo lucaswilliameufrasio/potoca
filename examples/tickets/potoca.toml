@@ -1,0 +1,22 @@
+# Potoca configuration for the ticket-platform case study.
+version = 1
+
+[paths]
+contracts = [".potoca/contracts"]
+output = ".potoca/out"
+
+[execution]
+# These examples are part of the Potoca repository, so replaying
+# counterexamples on them is safe.
+allow = true
+conformance_samples = 200
+timeout_seconds = 120
+
+[backends.tlc]
+timeout_seconds = 300
+workers = 1
+heap_mb = 1024
+sandbox = "auto"
+
+[go]
+timeout_seconds = 180

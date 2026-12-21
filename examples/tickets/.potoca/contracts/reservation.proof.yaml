@@ -1,0 +1,34 @@
+version: 1
+description: Temporary hold, 10-minute expiry, payment, issuance, use and refund (correct).
+target:
+  language: go
+  package: ./correct/reservation
+  type: Reservation
+actions:
+  - name: Hold
+    params: { now: { values: [0, 5, 9, 10, 15], clock: wall } }
+  - name: StartPayment
+    params: { now: { values: [0, 5, 9, 10, 15], clock: wall } }
+  - name: Expire
+    params: { now: { values: [0, 5, 9, 10, 15], clock: wall } }
+  - name: ConfirmPayment
+    params: { now: { values: [0, 5, 9, 10, 15], clock: wall } }
+  - Use
+  - Refund
+invariants:
+  - name: SingleCharge
+    description: A duplicated or late webhook never charges twice.
+    assert: Charges <= 1
+  - name: AtMostOneTicket
+    assert: TicketsIssued <= 1
+  - name: TicketsArePaid
+    assert: TicketsIssued <= Charges - Refunds
+  - name: SingleUse
+    description: A ticket is admitted at the gate once.
+    assert: Uses <= 1
+  - name: RefundsNeedCharge
+    assert: Refunds <= Charges
+  - name: NoTicketAfterExpiry
+    assert: Status == Expired => (TicketsIssued == 0 && Charges == 0)
+  - name: UsedTicketWasIssued
+    assert: Status == Used => (Uses == 1 && TicketsIssued == 1)

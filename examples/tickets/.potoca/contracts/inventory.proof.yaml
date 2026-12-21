@@ -1,0 +1,27 @@
+version: 1
+description: Ticket stock of one event (correct implementation).
+target:
+  language: go
+  package: ./correct/inventory
+  type: Inventory
+initial:
+  Capacity: 3
+  Available: 3
+actions:
+  - name: Reserve
+    params: { qty: { range: [0, 2] } }
+  - name: Confirm
+    params: { qty: { range: [0, 2] } }
+  - name: Expire
+    params: { qty: { range: [0, 2] } }
+  - name: Refund
+    params: { qty: { range: [0, 2] } }
+invariants:
+  - name: NoOverselling
+    description: Never sell more tickets than the event has.
+    assert: Sold <= Capacity
+  - name: StockConsistency
+    description: Every ticket is available, reserved, sold or refunded; refunds do not return stock.
+    assert: Available + Reserved + Sold + Refunded == Capacity
+  - name: NonNegativeStock
+    assert: Available >= 0 && Reserved >= 0 && Sold >= 0 && Refunded >= 0
