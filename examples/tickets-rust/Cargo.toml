@@ -1,0 +1,13 @@
+[package]
+name = "tickets-rust"
+description = "Ticket-platform case study for Potoca (Rust variants; verification arrives in V0.2)"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Analysed code stands alone: it is not part of Potoca's workspace.
+[workspace]
+
+[dependencies]

@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["examples"]
 members = ["crates/potoca-cli","crates/potoca-contracts", "crates/potoca-core", "crates/potoca-go","crates/potoca-ir", "crates/potoca-tlaplus"]
 
 [workspace.package]

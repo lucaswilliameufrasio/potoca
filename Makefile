@@ -4,7 +4,7 @@ PREFIX ?= $(or $(CARGO_HOME),$(HOME)/.cargo)
 BINDIR := $(PREFIX)/bin
 GO_ENV := CGO_ENABLED=0 GOTOOLCHAIN=local
 
-.PHONY: all build frontend install check fmt fmt-check lint test test-unit test-e2e go-check examples
+.PHONY: all build frontend install check fmt fmt-check lint test test-unit test-e2e go-check rust-examples examples
 
 all: build frontend
 
@@ -35,9 +35,13 @@ go-check:
 	cd frontends/go && $(GO_ENV) go vet ./... && $(GO_ENV) go test ./...
 	cd examples/tickets && $(GO_ENV) go vet ./... && $(GO_ENV) go build ./...
 
+# The Rust case study is a standalone crate (not part of the workspace).
+rust-examples:
+	cd examples/tickets-rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+
 test-unit:
 	cargo test --locked --workspace --exclude potoca-cli
-	cargo test --locked -p potoca-cli --bins
+	cargo test --locked -p potoca-cli --bins --test schemas
 
 # Needs Go, Java 11+ and TLC (`potoca tools install tlc`).
 test-e2e:
@@ -52,4 +56,4 @@ examples: build
 	cat target/examples.txt
 	grep -q '10 contract(s): 6 MODEL_CHECKED, 4 VIOLATED' target/examples.txt
 
-check: fmt-check lint go-check test
+check: fmt-check lint go-check rust-examples test
