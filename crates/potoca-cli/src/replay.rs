@@ -1,0 +1,168 @@
+//! Replay a model counterexample on the real implementation.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use potoca_core::{Counterexample, Replay};
+use potoca_go::harness::{self, Call};
+use potoca_ir::{Type, Value};
+
+use crate::pipeline::{Env, Prepared};
+
+/// Calls of the trace, in order, if they never overlap.
+pub fn sequential_calls(cx: &Counterexample, p: &Prepared) -> Result<Vec<Call>, String> {
+    let mut busy = BTreeSet::new();
+    let mut calls = Vec::new();
+    for s in &cx.steps {
+        match s.event.as_str() {
+            "call" => {
+                busy.insert(s.caller);
+                if busy.len() > 1 {
+                    return Err("the violation needs concurrent calls to interleave in a specific order; a plain test cannot force that schedule (the model trace lists every step)".into());
+                }
+                let proc = p.module.procedure(&s.action).ok_or_else(|| format!("unknown action {}", s.action))?;
+                let mut args = Vec::new();
+                for prm in &proc.params {
+                    let raw = s.args.get(&prm.name).ok_or_else(|| format!("missing argument {}", prm.name))?;
+                    let v = match &prm.ty {
+                        Type::Int { .. } | Type::Bool => harness::parse_value(raw, &prm.ty),
+                        _ => None,
+                    }
+                    .ok_or_else(|| format!("cannot replay argument {}={raw}", prm.name))?;
+                    args.push(v);
+                }
+                calls.push(Call {
+                    method: s.action.clone(),
+                    args,
+                });
+            }
+            "return" | "panic" => {
+                busy.remove(&s.caller);
+            }
+            _ => {}
+        }
+    }
+    Ok(calls)
+}
+
+pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> Replay {
+    let calls = match sequential_calls(cx, p) {
+        Ok(c) => c,
+        Err(reason) => return Replay::NotReplayable { reason },
+    };
+    if matches!(property, "NoDeadlock" | "NoLockLeak") {
+        return Replay::NotReplayable {
+            reason: "mutex state is not observable from outside the type".into(),
+        };
+    }
+    if property == "NoOverflow" {
+        return Replay::NotReplayable {
+            reason: "Go wraps integer overflow silently, so a test cannot observe the overflow itself; the model trace shows the operation".into(),
+        };
+    }
+    let timeout = Duration::from_secs(env.project.config.execution.timeout_seconds.max(1));
+    let runs = match harness::run(&p.module, &env.project.root, &p.resolved.initial, std::slice::from_ref(&calls), timeout) {
+        Ok(r) => r,
+        Err(e) => return Replay::NotRun { reason: e.to_string() },
+    };
+    let Some(run) = runs.into_iter().next() else {
+        return Replay::NotRun {
+            reason: "the harness produced no output".into(),
+        };
+    };
+
+    // Model states after each completed call.
+    let model_after: Vec<(&str, Option<&std::collections::BTreeMap<String, String>>)> = cx
+        .steps
+        .iter()
+        .filter(|s| s.event == "return" || s.event == "panic")
+        .map(|s| (s.event.as_str(), Some(&s.state.fields)))
+        .collect();
+    for (k, obs) in run.calls.iter().enumerate() {
+        let Some((event, model_state)) = model_after.get(k) else { break };
+        let real_panicked = obs.panic.is_some();
+        if (*event == "panic") != real_panicked {
+            return Replay::Diverged {
+                detail: format!(
+                    "call {} ({}): the model {} but the implementation {}",
+                    k + 1,
+                    calls[k].method,
+                    if *event == "panic" { "panicked" } else { "returned" },
+                    match &obs.panic {
+                        Some(m) => format!("panicked: {m}"),
+                        None => "returned".into(),
+                    }
+                ),
+            };
+        }
+        if *event == "return" {
+            if let Some(ms) = model_state {
+                for (field, mv) in ms.iter() {
+                    if let Some(rv) = obs.state.get(field) {
+                        if rv != mv {
+                            return Replay::Diverged {
+                                detail: format!(
+                                    "after call {} ({}), {field} is {rv} in the implementation but {mv} in the model",
+                                    k + 1,
+                                    calls[k].method
+                                ),
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let Some(last) = run.calls.last() else {
+        return Replay::Diverged {
+            detail: "the implementation did not run any call".into(),
+        };
+    };
+    if property == "NoPanic" {
+        return match &last.panic {
+            Some(m) => Replay::Confirmed {
+                detail: format!("call {} ({}) panicked on the implementation: {m}", run.calls.len(), calls[run.calls.len() - 1].method),
+            },
+            None => Replay::Diverged {
+                detail: "the implementation did not panic".into(),
+            },
+        };
+    }
+    let Some(inv) = p.resolved.invariants.iter().find(|i| i.name == property) else {
+        return Replay::NotRun {
+            reason: format!("no replay check for property {property}"),
+        };
+    };
+    let Some(state) = harness::parse_state(&last.state, &p.module) else {
+        return Replay::NotRun {
+            reason: "could not read the implementation's final state".into(),
+        };
+    };
+    match potoca_contracts::expr::eval(&inv.expr, &state) {
+        Ok(potoca_contracts::expr::Val::Bool(false)) => {
+            let shown: Vec<String> = {
+                let mut fields = Vec::new();
+                potoca_contracts::expr::fields(&inv.expr, &mut fields);
+                fields
+                    .iter()
+                    .filter_map(|f| state.get(f).map(|v| format!("{f}={}", show(v))))
+                    .collect()
+            };
+            Replay::Confirmed {
+                detail: format!(
+                    "after {} real call(s) {property} is false on the implementation ({})",
+                    run.calls.len(),
+                    shown.join(", ")
+                ),
+            }
+        }
+        Ok(_) => Replay::Diverged {
+            detail: format!("{property} holds on the implementation after the same calls"),
+        },
+        Err(e) => Replay::NotRun { reason: e.to_string() },
+    }
+}
+
+fn show(v: &Value) -> String {
+    v.to_string()
+}

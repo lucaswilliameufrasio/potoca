@@ -1,0 +1,267 @@
+//! `potoca.toml`: project configuration.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub const CONFIG_FILE: &str = "potoca.toml";
+pub const CONFIG_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub version: u32,
+    #[serde(default)]
+    pub paths: Paths,
+    #[serde(default)]
+    pub execution: Execution,
+    #[serde(default)]
+    pub backends: Backends,
+    #[serde(default)]
+    pub go: GoConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Paths {
+    /// Directories searched for `*.proof.yaml` contracts.
+    #[serde(default = "default_contracts")]
+    pub contracts: Vec<String>,
+    /// Where results and generated models are written.
+    #[serde(default = "default_output")]
+    pub output: String,
+}
+
+fn default_contracts() -> Vec<String> {
+    vec![".potoca/contracts".into()]
+}
+
+fn default_output() -> String {
+    ".potoca/out".into()
+}
+
+impl Default for Paths {
+    fn default() -> Self {
+        Paths {
+            contracts: default_contracts(),
+            output: default_output(),
+        }
+    }
+}
+
+/// Whether Potoca may execute the analysed code (counterexample replay and
+/// differential conformance testing). Off by default: the analysed repository
+/// is treated as untrusted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Execution {
+    #[serde(default)]
+    pub allow: bool,
+    /// Random call sequences compared between the extracted model and the
+    /// implementation by `--conformance`.
+    #[serde(default = "default_samples")]
+    pub conformance_samples: u32,
+    #[serde(default = "default_exec_timeout")]
+    pub timeout_seconds: u64,
+}
+
+fn default_samples() -> u32 {
+    200
+}
+
+fn default_exec_timeout() -> u64 {
+    120
+}
+
+impl Default for Execution {
+    fn default() -> Self {
+        Execution {
+            allow: false,
+            conformance_samples: default_samples(),
+            timeout_seconds: default_exec_timeout(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Backends {
+    #[serde(default)]
+    pub tlc: TlcSection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlcSection {
+    #[serde(default = "default_tlc_timeout")]
+    pub timeout_seconds: u64,
+    #[serde(default = "default_workers")]
+    pub workers: u32,
+    #[serde(default = "default_heap")]
+    pub heap_mb: u32,
+    /// `auto`, `off` or `required`: run TLC without network access.
+    #[serde(default = "default_sandbox")]
+    pub sandbox: String,
+    #[serde(default)]
+    pub jar: Option<String>,
+    #[serde(default)]
+    pub java: Option<String>,
+}
+
+fn default_tlc_timeout() -> u64 {
+    300
+}
+
+fn default_workers() -> u32 {
+    1
+}
+
+fn default_heap() -> u32 {
+    1024
+}
+
+fn default_sandbox() -> String {
+    "auto".into()
+}
+
+impl Default for TlcSection {
+    fn default() -> Self {
+        TlcSection {
+            timeout_seconds: default_tlc_timeout(),
+            workers: default_workers(),
+            heap_mb: default_heap(),
+            sandbox: default_sandbox(),
+            jar: None,
+            java: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoConfig {
+    #[serde(default)]
+    pub frontend: Option<String>,
+    #[serde(default = "default_go_timeout")]
+    pub timeout_seconds: u64,
+}
+
+fn default_go_timeout() -> u64 {
+    180
+}
+
+impl Default for GoConfig {
+    fn default() -> Self {
+        GoConfig {
+            frontend: None,
+            timeout_seconds: default_go_timeout(),
+        }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            version: CONFIG_VERSION,
+            paths: Paths::default(),
+            execution: Execution::default(),
+            backends: Backends::default(),
+            go: GoConfig::default(),
+        }
+    }
+}
+
+/// A loaded project: its root directory and configuration.
+#[derive(Debug, Clone)]
+pub struct Project {
+    pub root: PathBuf,
+    pub config: Config,
+}
+
+impl Project {
+    pub fn output_dir(&self) -> PathBuf {
+        self.root.join(&self.config.paths.output)
+    }
+
+    /// All contract files, sorted.
+    pub fn contract_files(&self) -> std::io::Result<Vec<PathBuf>> {
+        let mut out = Vec::new();
+        for dir in &self.config.paths.contracts {
+            let d = self.root.join(dir);
+            if !d.is_dir() {
+                continue;
+            }
+            for e in std::fs::read_dir(&d)? {
+                let p = e?.path();
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if name.ends_with(".proof.yaml") || name.ends_with(".proof.yml") {
+                    out.push(p);
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    pub fn relative(&self, p: &Path) -> String {
+        p.strip_prefix(&self.root).unwrap_or(p).display().to_string()
+    }
+}
+
+/// Find `potoca.toml` in `start` or its ancestors.
+pub fn find_project(start: &Path) -> Option<PathBuf> {
+    let start = start.canonicalize().ok()?;
+    let mut cur = Some(start.as_path());
+    while let Some(d) = cur {
+        if d.join(CONFIG_FILE).is_file() {
+            return Some(d.to_path_buf());
+        }
+        cur = d.parent();
+    }
+    None
+}
+
+pub fn load(root: &Path) -> Result<Project, String> {
+    let path = root.join(CONFIG_FILE);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let config: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if config.version != CONFIG_VERSION {
+        return Err(format!(
+            "{}: unsupported config version {} (expected {CONFIG_VERSION})",
+            path.display(),
+            config.version
+        ));
+    }
+    Ok(Project {
+        root: root.to_path_buf(),
+        config,
+    })
+}
+
+pub const TEMPLATE: &str = r#"# Potoca configuration. Schema: https://github.com/lucaswilliameufrasio/potoca/blob/main/schemas/potoca.schema.json
+version = 1
+
+[paths]
+# Directories with *.proof.yaml contracts.
+contracts = [".potoca/contracts"]
+# Results and generated models (ignored by .potoca/.gitignore).
+output = ".potoca/out"
+
+[execution]
+# Allow Potoca to run this project's code to replay counterexamples and to
+# compare the extracted model with the implementation. Keep false for
+# repositories you do not trust.
+allow = false
+conformance_samples = 200
+timeout_seconds = 120
+
+[backends.tlc]
+timeout_seconds = 300
+workers = 1
+heap_mb = 1024
+# auto | off | required: run TLC without network access (Linux user namespaces).
+sandbox = "auto"
+
+[go]
+timeout_seconds = 180
+"#;
