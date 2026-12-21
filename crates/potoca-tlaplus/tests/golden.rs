@@ -97,3 +97,24 @@ fn reserved_words_are_rejected_not_emitted() {
     };
     assert!(failed);
 }
+
+#[test]
+fn values_outside_tlc_integers_are_rejected_with_their_origin() {
+    let m = module("payment");
+    let wide = PAYMENT.replace(
+        "seq: { range: [1, 3] }",
+        "seq: { values: [1, 1734800000000] }",
+    );
+    let c = potoca_contracts::parse("c.proof.yaml", &wide).unwrap();
+    let r = potoca_contracts::resolve("c.proof.yaml", &c, &m).unwrap();
+    let err = generate(&m, &r, Options::default())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("1734800000000"), "{err}");
+    assert!(err.contains("domain of `Handle(seq)`"), "{err}");
+    // The boundary itself is representable.
+    let edge = PAYMENT.replace("seq: { range: [1, 3] }", "seq: { values: [1, 2147483647] }");
+    let c = potoca_contracts::parse("c.proof.yaml", &edge).unwrap();
+    let r = potoca_contracts::resolve("c.proof.yaml", &c, &m).unwrap();
+    assert!(generate(&m, &r, Options::default()).is_ok());
+}

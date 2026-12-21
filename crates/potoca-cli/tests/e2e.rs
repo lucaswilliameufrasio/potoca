@@ -314,3 +314,39 @@ fn initial_state_violation_is_not_a_vacuous_pass() {
     // Nothing else was explored, so nothing else may pass.
     assert_eq!(prop(r, "NoPanic")["status"], "INCONCLUSIVE");
 }
+
+#[test]
+fn values_tlc_cannot_represent_give_no_verdict() {
+    if !ready() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    // A literal too wide for TLC: rejected before TLC runs.
+    let wide = dir.path().join("wide.proof.yaml");
+    std::fs::write(
+        &wide,
+        "version: 1\ntarget: { language: go, package: ./correct/reservation, type: Reservation }\nactions:\n  - name: Hold\n    params: { now: { values: [1734800000000], clock: wall } }\n",
+    )
+    .unwrap();
+    let (code, rs) = json(&["verify", wide.to_str().unwrap()]);
+    assert_eq!(code, 2);
+    assert_eq!(rs[0]["status"], "INCONCLUSIVE");
+    assert!(
+        prop(&rs[0], "integer range")["message"]
+            .as_str()
+            .unwrap()
+            .contains("Hold(now)")
+    );
+    // A computation that leaves TLC's range at run time.
+    let ovf = dir.path().join("ovf.proof.yaml");
+    std::fs::write(
+        &ovf,
+        "version: 1\ntarget: { language: go, package: ./correct/inventory, type: Inventory }\ninitial: { Capacity: 2147483647, Available: 2147483600, Reserved: 100 }\nactions:\n  - name: Expire\n    params: { qty: { values: [100] } }\ninvariants:\n  - name: NonNegativeStock\n    assert: Available >= 0\n",
+    )
+    .unwrap();
+    let (code, rs) = json(&["verify", ovf.to_str().unwrap()]);
+    assert_eq!(code, 2);
+    for p in rs[0]["properties"].as_array().unwrap() {
+        assert_eq!(p["status"], "INCONCLUSIVE", "{p}");
+    }
+}

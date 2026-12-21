@@ -779,10 +779,16 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
             });
         }
         (_, Err(e)) => {
+            // Values TLC cannot represent leave no verdict; anything else
+            // the generator refuses is outside what Potoca supports.
+            let (name, status) = match e {
+                codegen::GenError::OutOfRange { .. } => ("integer range", Status::Inconclusive),
+                _ => ("translation", Status::Unsupported),
+            };
             properties.push(PropertyResult {
-                name: "translation".into(),
+                name: name.into(),
                 origin: "builtin".into(),
-                status: Status::Unsupported,
+                status,
                 subject: Subject::ExtractedModel,
                 expression: None,
                 message: Some(e.to_string()),
@@ -853,7 +859,18 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
 
     if workdir.exists() {
         let _ = std::fs::remove_dir_all(&final_dir);
-        if std::fs::rename(&workdir, &final_dir).is_err() {
+        if std::fs::rename(&workdir, &final_dir).is_ok() {
+            // Messages written during the run name the private directory.
+            let (from, to) = (
+                workdir.display().to_string(),
+                final_dir.display().to_string(),
+            );
+            for prop in properties.iter_mut() {
+                if let Some(m) = prop.message.as_mut() {
+                    *m = m.replace(&from, &to);
+                }
+            }
+        } else {
             let _ = std::fs::remove_dir_all(&workdir);
         }
     }

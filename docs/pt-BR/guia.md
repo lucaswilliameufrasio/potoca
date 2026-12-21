@@ -73,6 +73,16 @@ invariants:
 - Para concorrência, use `model: { callers: 2 }`: duas goroutines chamando
   ao mesmo tempo, com todas as intercalações de leituras e escritas.
 
+### Valores pequenos e abstratos
+
+O TLC trabalha com inteiros de 32 bits (cerca de ±2,1 bilhões). Model checking
+não precisa de grandezas reais, só das relações que importam. Use tempo em
+minutos a partir de um início (0, 5, 9, 10, 15), dinheiro em poucas unidades
+e IDs como 1, 2, 3. Um valor fora da faixa, no contrato ou numa constante do
+código, dá `INCONCLUSIVE` antes de o TLC rodar, com a origem do número. Uma
+conta que estoura a faixa durante a exploração também dá `INCONCLUSIVE`,
+nunca aprovado.
+
 ## 5. Verificar
 
 ```sh

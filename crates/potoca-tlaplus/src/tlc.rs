@@ -246,7 +246,12 @@ fn classify(text: &str, status: Option<i32>, trace_path: &Path) -> Outcome {
     }
     if let Some(m) = msgs.iter().find(|m| m.code == MSG_OVERFLOW) {
         return Outcome::OutOfRange {
-            message: format!("TLC integer range (32-bit) exceeded: {}", m.body.trim()),
+            message: format!(
+                "TLC integer range (32-bit) exceeded: {}. TLC cannot follow Go past this point, \
+so there is no verdict. Use smaller, abstract values in the contract (initial state, domains), \
+or set model.max_calls if a counter grows without bound",
+                m.body.trim().trim_end_matches('.')
+            ),
         };
     }
     for m in &msgs {

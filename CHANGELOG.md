@@ -14,3 +14,5 @@ uses [Semantic Versioning](https://semver.org/).
   mutation testing, contract weakening detection, built-in panic, overflow,
   deadlock, lock-leak and data-race checks, vacuity checks, and the
   ticket-platform case study. See [ROADMAP.md](ROADMAP.md) (V0.1).
+- Values outside TLC's 32-bit integers are reported as `INCONCLUSIVE` before
+  TLC runs, naming where the value came from.

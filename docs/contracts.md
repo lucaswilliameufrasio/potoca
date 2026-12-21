@@ -116,6 +116,27 @@ Model checking is exhaustive over the domains you give, so:
 - If `ActionEffective(<action>)` comes out `INCONCLUSIVE`, that action never
   changed state under your domains: the domain is probably wrong.
 
+## Keep values small and abstract
+
+TLC, the V0.1 backend, computes with 32-bit integers (about ±2.1 billion).
+Model checking doesn't need realistic magnitudes, only the *relations* that
+matter, so write contracts with small, abstract values:
+
+| Instead of | Use |
+|---|---|
+| Unix timestamps in milliseconds | minutes or ticks from a start: `0, 5, 9, 10, 15` around a 10-minute deadline |
+| Amounts in cents (`1999`, `250000`) | a few small units on each side of every threshold |
+| Database IDs | `1, 2, 3` |
+| Capacity of 50,000 seats | 2 or 3 (bugs show up at the boundaries, not at scale) |
+
+Potoca enforces this. A literal outside TLC's range, in the contract or as
+a constant in the verified Go code, makes the result `INCONCLUSIVE` before
+TLC runs, and the message names where the value came from. A computation that
+leaves the range during exploration (for example a counter that keeps
+growing) also gives `INCONCLUSIVE`, never a pass. Code whose correctness
+depends on 64-bit wrap-around needs a bit-precise backend, planned in
+[ROADMAP.md](../ROADMAP.md).
+
 ## Keeping contracts honest
 
 Contracts are code review material. `potoca contracts diff` compares

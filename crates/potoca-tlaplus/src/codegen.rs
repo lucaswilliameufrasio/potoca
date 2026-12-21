@@ -42,6 +42,142 @@ pub enum GenError {
         "action `{action}` binds two parameters to clock `{clock}`; use one parameter per clock"
     )]
     ClockTwice { action: String, clock: String },
+    #[error(
+        "{value} ({origin}) is outside the integers TLC can represent (-2147483647..2147483647). \
+Model checking needs small, abstract values: time as minutes or ticks from a start (0, 5, 10, 15), \
+money in small units, IDs as 1, 2, 3. Verifying code that needs wider values is planned for \
+bit-precise backends (see ROADMAP.md)"
+    )]
+    OutOfRange { value: i128, origin: String },
+}
+
+/// TLC integers are Java `int`s. `-2^31` is excluded because TLA+ writes it
+/// as the negation of a numeral that does not fit.
+pub const TLC_INT_MIN: i128 = -(i32::MAX as i128);
+pub const TLC_INT_MAX: i128 = i32::MAX as i128;
+
+fn check_value(v: &Value, origin: &dyn Fn() -> String) -> Result<(), GenError> {
+    match v {
+        Value::Int(i) if !(TLC_INT_MIN..=TLC_INT_MAX).contains(i) => Err(GenError::OutOfRange {
+            value: *i,
+            origin: origin(),
+        }),
+        Value::Array(items) => items.iter().try_for_each(|x| check_value(x, origin)),
+        _ => Ok(()),
+    }
+}
+
+fn check_ir_expr(e: &Expr, origin: &dyn Fn() -> String) -> Result<(), GenError> {
+    match e {
+        Expr::Const { value, .. } => check_value(value, origin),
+        Expr::Binary { lhs, rhs, .. } => {
+            check_ir_expr(lhs, origin)?;
+            check_ir_expr(rhs, origin)
+        }
+        Expr::Unary { operand, .. } | Expr::Convert { operand, .. } => {
+            check_ir_expr(operand, origin)
+        }
+        Expr::Reg { .. } | Expr::Param { .. } => Ok(()),
+    }
+}
+
+fn check_contract_expr(e: &CExpr, origin: &dyn Fn() -> String) -> Result<(), GenError> {
+    match &e.kind {
+        ExprKind::Int(i) => check_value(&Value::Int(*i), origin),
+        ExprKind::Constant(_, v) => check_value(v, origin),
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+            check_contract_expr(a, origin)?;
+            check_contract_expr(b, origin)
+        }
+        ExprKind::Unary(_, x) => check_contract_expr(x, origin),
+        ExprKind::Quant { lo, hi, body, .. } => {
+            check_contract_expr(lo, origin)?;
+            check_contract_expr(hi, origin)?;
+            check_contract_expr(body, origin)
+        }
+        ExprKind::Bool(_) | ExprKind::Nil | ExprKind::Field(_) | ExprKind::Var(_) => Ok(()),
+    }
+}
+
+/// Every literal the module will contain must fit TLC's integers; report the
+/// first one that does not, with where it came from, before running TLC.
+fn check_ranges(m: &Module, c: &Resolved) -> Result<(), GenError> {
+    for (field, v) in &c.initial {
+        check_value(v, &|| format!("initial value of `{field}` in the contract"))?;
+    }
+    for a in &c.actions {
+        for (param, d) in &a.params {
+            for v in &d.values {
+                check_value(v, &|| {
+                    format!("domain of `{}({param})` in the contract", a.name)
+                })?;
+            }
+        }
+    }
+    for inv in &c.invariants {
+        check_contract_expr(&inv.expr, &|| format!("invariant `{}`", inv.name))?;
+    }
+    let actions: Vec<&str> = c.actions.iter().map(|a| a.name.as_str()).collect();
+    for p in m
+        .procedures
+        .iter()
+        .filter(|p| actions.contains(&p.name.as_str()))
+    {
+        for b in &p.blocks {
+            for ins in &b.instrs {
+                let at = || {
+                    format!(
+                        "constant in {} at {}:{}",
+                        p.name, ins.span.file, ins.span.line
+                    )
+                };
+                match &ins.kind {
+                    InstrKind::Let { value, .. } | InstrKind::StoreLocal { value, .. } => {
+                        check_ir_expr(value, &at)?
+                    }
+                    InstrKind::Store { place, value } => {
+                        if let Place::Index { index, .. } = place {
+                            check_ir_expr(index, &at)?;
+                        }
+                        check_ir_expr(value, &at)?;
+                    }
+                    InstrKind::Load {
+                        place: Place::Index { index, .. },
+                        ..
+                    } => check_ir_expr(index, &at)?,
+                    InstrKind::PanicIf { cond, .. } => check_ir_expr(cond, &at)?,
+                    _ => {}
+                }
+            }
+            let sp = b.term.span();
+            let at = || format!("constant in {} at {}:{}", p.name, sp.file, sp.line);
+            let targets: Vec<&potoca_ir::Target> = match &b.term {
+                Terminator::Jump { target, .. } => vec![target],
+                Terminator::Branch {
+                    cond,
+                    then_target,
+                    else_target,
+                    ..
+                } => {
+                    check_ir_expr(cond, &at)?;
+                    vec![then_target, else_target]
+                }
+                Terminator::Return { values, .. } => {
+                    for v in values {
+                        check_ir_expr(v, &at)?;
+                    }
+                    vec![]
+                }
+                Terminator::Panic { .. } => vec![],
+            };
+            for t in targets {
+                for mv in &t.moves {
+                    check_ir_expr(&mv.value, &at)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Kind of a property in the generated module.
@@ -297,6 +433,7 @@ struct Step<'a> {
 }
 
 pub fn generate(m: &Module, c: &Resolved, opts: Options) -> Result<GeneratedModel, GenError> {
+    check_ranges(m, c)?;
     for f in &m.state.fields {
         ident(&f.name)?;
     }
