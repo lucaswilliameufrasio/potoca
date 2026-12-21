@@ -1,0 +1,135 @@
+# Writing contracts
+
+A contract is a YAML file named `<name>.proof.yaml` in a contracts directory
+(`.potoca/contracts/` by default). It says which type to verify, how clients
+use it and what must always be true. Contracts live outside your code and
+refer to real symbols: if a field or method is renamed, `potoca check` fails
+and points at the contract.
+
+The JSON Schema is [`schemas/contract.schema.json`](../schemas/contract.schema.json).
+Editors with YAML language servers can use it with a first-line comment:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/lucaswilliameufrasio/potoca/main/schemas/contract.schema.json
+```
+
+## A complete example
+
+```yaml
+version: 1
+description: "Temporary hold, 10-minute expiry, payment, issuance, use and refund."
+target:
+  language: go
+  package: ./internal/reservation    # Go package pattern, relative to potoca.toml
+  type: Reservation                  # struct whose pointer methods are verified
+initial:                             # fields not listed start at their zero value
+  Status: 0
+actions:                             # the methods clients may call
+  - name: Hold
+    params:
+      now: { values: [0, 5, 9, 10, 15], clock: wall }
+  - name: ConfirmPayment
+    params:
+      now: { values: [0, 5, 9, 10, 15], clock: wall }
+  - Use                              # no parameters: the bare name is enough
+  - Refund
+model:
+  callers: 1                         # concurrent goroutines (1–8)
+  # max_calls: 12                    # optional bound on calls in total
+invariants:
+  - name: SingleCharge
+    description: "A duplicated or late webhook never charges twice."
+    assert: Charges <= 1
+  - name: NoTicketAfterExpiry
+    assert: Status == Expired => (TicketsIssued == 0 && Charges == 0)
+checks:                              # built-in properties, all on by default
+  no_panic: true
+  no_overflow: true
+  no_deadlock: true
+  no_data_race: true
+  vacuity: true
+assumptions:                         # recorded in every result, not checked
+  - "The payment provider never sends a capture for an unknown order."
+```
+
+## Fields
+
+| Field | Required | Meaning |
+|---|---|---|
+| `version` | yes | Contract format version. Always `1` for now. |
+| `name` | no | Defaults to the file name without `.proof.yaml`. |
+| `description` | no | Free text. |
+| `target.language` | yes | `go` in V0.1. |
+| `target.package` | yes | One Go package, as a `go list` pattern relative to the project root. |
+| `target.type` | yes | Struct type. Its pointer-receiver methods are the actions. |
+| `initial` | no | Initial field values: integers, booleans or lists (for arrays). Unlisted fields start at Go's zero value, as they would after `var x T`. |
+| `actions` | yes | Methods clients can call. A bare name, or `{name, params}`. |
+| `actions[].params.<p>.range` | | `[lo, hi]`, both inclusive. |
+| `actions[].params.<p>.values` | | An explicit list of values. |
+| `actions[].params.<p>.clock` | | Name of a clock. Across calls, the values of every parameter on the same clock never decrease. Clock parameters must be integers and share one domain. |
+| `model.callers` | no | Number of concurrent callers, 1 (default) to 8. With more than one, every interleaving of field accesses is explored. |
+| `model.max_calls` | no | Bound on the total number of calls. Results become `BOUNDED_VERIFIED`. |
+| `invariants[]` | no | `name` (an identifier), `assert` (an expression), optional `description`. |
+| `checks` | no | Turn built-in properties off. Turning one off counts as weakening the contract. |
+| `assumptions` | no | Facts about the environment the verification relies on. They are listed in results. |
+
+Every parameter must have a finite domain of at most 256 values. Every
+method parameter needs a domain, and a domain for an unknown parameter is an
+error.
+
+## Expressions
+
+Invariants use a small, typed, side-effect-free language:
+
+| Syntax | Meaning |
+|---|---|
+| `Sold`, `Capacity` | A field of the target type, or a package constant |
+| `Seats[2]`, `Seats[s]` | Array element |
+| `42`, `-1`, `true`, `false` | Literals |
+| `+ - * / %` | Integer arithmetic, unbounded. Division truncates toward zero, and the divisor must be a non-zero literal. |
+| `== != < <= > >=` | Comparisons. They do not chain: write `a <= b && b <= c`. |
+| `! && \|\| =>` | Logic, with `=>` for implication (lowest precedence, right-associative) |
+| `forall s in 0..NumSeats - 1: Tickets[s] <= 1` | Bounded quantifier over an inclusive integer range (`exists` too) |
+
+Expressions are checked against the extracted types before anything runs.
+Unknown names, type mismatches, comparisons of whole arrays and quantifier
+shadowing are errors, reported with the position in the contract file.
+
+In YAML, quote expressions that contain `: ` (quantifiers) or start with a
+symbol YAML treats specially:
+
+```yaml
+assert: "forall s in 0..NumSeats - 1: Used[s] <= Tickets[s]"
+```
+
+## Choosing domains
+
+Model checking is exhaustive over the domains you give, so:
+
+- Include **boundary values**: zero, one, the capacity, one past the
+  capacity, negative values if the type allows them.
+- For time, use a few instants on each side of every deadline. The
+  reservation example uses `0, 5, 9, 10, 15` for a 10-minute hold.
+- Start with `callers: 1`. Add a second caller when the type is meant to be
+  shared between goroutines. Two callers are usually enough to expose a
+  missing lock.
+- If `ActionEffective(<action>)` comes out `INCONCLUSIVE`, that action never
+  changed state under your domains: the domain is probably wrong.
+
+## Keeping contracts honest
+
+Contracts are code review material. `potoca contracts diff` compares
+contracts with a git revision (`--base HEAD` by default) and lists every
+change that **weakens** them: a removed or changed invariant, a narrowed
+domain, a removed action, fewer callers, a new call bound, a disabled check,
+a new assumption. It exits with code 5 when something weakened. With
+`--strict` it also fails on changes it cannot classify. Run it in CI next to
+`potoca verify` so a red build cannot be "fixed" by deleting the property.
+
+## External TLA+ models
+
+V0.1 generates TLA+ only from code. Writing a TLA+ specification by hand and
+checking it against the code (refinement) is planned
+([ROADMAP.md](../ROADMAP.md)). The generated module for each contract is
+kept in `.potoca/out/models/<name>/` so you can read it, run TLC on it
+yourself, or use it as a starting point.

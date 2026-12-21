@@ -1,0 +1,162 @@
+# CLI reference
+
+```text
+potoca [-C <dir>] <command> [options]
+```
+
+`-C <dir>` runs as if started in `<dir>`. Potoca looks for `potoca.toml` in
+the directory and its parents.
+
+## Commands
+
+### `potoca init`
+
+Creates `potoca.toml`, `.potoca/contracts/` and `.potoca/.gitignore` (which
+ignores `.potoca/out/`). It never overwrites existing files.
+
+### `potoca doctor`
+
+Checks every prerequisite and prints where each one was found: the
+configuration, Go, the Go frontend, Java (11 or newer), TLC (with digest
+verification) and the network sandbox. Exits 0 only if verification can run.
+
+### `potoca tools install [tlc]`
+
+Downloads `tla2tools.jar` 1.8.0 from the official TLA+ GitHub release over
+HTTPS, checks its SHA-256 against the value compiled into Potoca, and stores
+it under `$POTOCA_HOME` (default `$XDG_DATA_HOME/potoca` or
+`~/.local/share/potoca`). This is the only command that uses the network.
+
+### `potoca check [contracts…] [--format human|json|sarif]`
+
+Parses contracts, extracts the model and type-checks every expression
+against it, without model checking. It is fast enough for a pre-commit hook.
+Unsupported Go constructs are reported here.
+
+### `potoca verify [contracts…] [options]`
+
+The main command. Contracts can be given as file paths or names. With none,
+or with `./...`, every contract runs.
+
+| Option | Effect |
+|---|---|
+| `--format human\|json\|sarif` | Output format (default human). JSON is an array of results; SARIF is 2.1.0 with code flows. |
+| `--changed` | Reuse stored results whose inputs did not change (contract text, source hash, TLC version and settings, Potoca version). |
+| `--exec` / `--no-exec` | Allow or forbid running project code for this run, overriding `execution.allow`. |
+| `--conformance` | Differential test: model versus compiled code on random call sequences. Requires execution. |
+| `--no-vacuity` | Skip vacuity checks. |
+| `--timeout <s>` | Override the TLC timeout. |
+| `--backend tlc` | The only backend in V0.1. |
+| `-v` | Show every step, assumptions and notes. |
+
+Results are stored as `.potoca/out/results/<id>.json`, and the latest run as
+`.potoca/out/last.json`. The generated TLA+ for each contract is kept in
+`.potoca/out/models/<name>/`.
+
+### `potoca model-check [contracts…]`
+
+Same as `verify --no-exec`: never runs project code.
+
+### `potoca explain [<id>|last] [--property <name>]`
+
+Prints a stored result in full: every step of each counterexample, the
+assumptions, the exploration statistics and the notes.
+
+### `potoca reproduce [<id>|last]`
+
+Replays the counterexamples of a stored result on the real implementation.
+Running this command is consent to execute the project's code, whatever
+`execution.allow` says. Exit 1 means at least one counterexample reproduced.
+
+### `potoca report [<id>|last] --format human|json|sarif`
+
+Re-emits stored results in another format, for example SARIF for code
+scanning after a human-readable run.
+
+### `potoca contracts diff [contracts…] [--base <rev>] [--strict]`
+
+Compares contracts with a git revision (default `HEAD`) and lists
+weakening changes. Exit 5 if any contract was weakened, or with `--strict`
+if any change could not be classified.
+
+### `potoca mutate <contract> [--max N] [--min-score P]`
+
+Mutation testing for the verification itself. Potoca generates mutants of
+the target methods (swapped operators, deleted field writes, `++`/`--` swaps,
+disabled branches), applies each through a Go overlay, and model checks the
+contract against it. A mutant is *killed* when some property fails. Exits 1
+if the score is below `--min-score`.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Every property holds (`PROVEN`, `MODEL_CHECKED`, `BOUNDED_VERIFIED`, `PROPERTY_TESTED`) |
+| 1 | At least one property is `VIOLATED` (or, for `reproduce`, a counterexample reproduced; for `mutate`, the score is too low) |
+| 2 | No verdict for some property: `INCONCLUSIVE`, `UNSUPPORTED` or `TIMEOUT` |
+| 3 | Usage or configuration error: bad flags, invalid contract, unknown symbol |
+| 4 | Tool or internal error: Go, Java or TLC missing or failing |
+| 5 | A contract was weakened (`contracts diff`) |
+
+With several contracts, the most severe code wins.
+
+## Limits
+
+| Limit | Default | Where |
+|---|---|---|
+| TLC timeout per run | 300 s | `backends.tlc.timeout_seconds`, `--timeout` |
+| TLC heap | 1024 MiB | `backends.tlc.heap_mb` |
+| TLC workers | 1 (deterministic) | `backends.tlc.workers` |
+| Go frontend timeout | 180 s | `go.timeout_seconds` |
+| Execution (replay, conformance) timeout | 120 s | `execution.timeout_seconds` |
+| Conformance samples | 200 sequences | `execution.conformance_samples` |
+| Contract file size | 1 MiB | fixed |
+| Expression length / nesting | 4096 bytes / 64 levels | fixed |
+| Values per parameter domain | 256 | fixed |
+| Concurrent callers | 8 | fixed |
+
+Every child process (Go, the frontend, Java) runs with a scrubbed
+environment (`PATH`, `HOME`, locale, `GO*`, `JAVA_HOME`, temp and cache
+variables only) and is killed when it reaches its timeout.
+
+## Configuration: `potoca.toml`
+
+```toml
+version = 1
+
+[paths]
+contracts = [".potoca/contracts"]
+output = ".potoca/out"
+
+[execution]
+allow = false              # run project code for replay and conformance
+conformance_samples = 200
+timeout_seconds = 120
+
+[backends.tlc]
+timeout_seconds = 300
+workers = 1
+heap_mb = 1024
+sandbox = "auto"           # auto | off | required (Linux: unshare -rn)
+# jar = "/path/to/tla2tools.jar"
+# java = "/path/to/java"
+
+[go]
+timeout_seconds = 180
+# frontend = "/path/to/potoca-go-frontend"
+```
+
+Schema: [`schemas/potoca.schema.json`](../schemas/potoca.schema.json).
+Environment overrides: `POTOCA_HOME`, `POTOCA_TLC_JAR`, `POTOCA_GO_FRONTEND`,
+`NO_COLOR`.
+
+## CI usage
+
+```sh
+potoca tools install tlc        # cache $POTOCA_HOME between runs
+potoca contracts diff --base origin/main
+potoca verify --changed --format sarif > potoca.sarif
+```
+
+Upload `potoca.sarif` to your code-scanning tool. Potoca sends nothing
+anywhere itself.

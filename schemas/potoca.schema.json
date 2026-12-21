@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/lucaswilliameufrasio/potoca/main/schemas/potoca.schema.json",
+  "title": "potoca.toml",
+  "description": "Potoca project configuration. See docs/cli.md#configuration-potocatoml.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "version": { "const": 1 },
+    "paths": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contracts": { "type": "array", "items": { "type": "string" }, "default": [".potoca/contracts"] },
+        "output": { "type": "string", "default": ".potoca/out" }
+      }
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow": { "type": "boolean", "default": false, "description": "Allow running project code (replay, conformance)." },
+        "conformance_samples": { "type": "integer", "minimum": 0, "default": 200 },
+        "timeout_seconds": { "type": "integer", "minimum": 1, "default": 120 }
+      }
+    },
+    "backends": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tlc": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "timeout_seconds": { "type": "integer", "minimum": 1, "default": 300 },
+            "workers": { "type": "integer", "minimum": 1, "default": 1 },
+            "heap_mb": { "type": "integer", "minimum": 64, "default": 1024 },
+            "sandbox": { "enum": ["auto", "off", "required"], "default": "auto" },
+            "jar": { "type": "string" },
+            "java": { "type": "string" }
+          }
+        }
+      }
+    },
+    "go": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "frontend": { "type": "string" },
+        "timeout_seconds": { "type": "integer", "minimum": 1, "default": 180 }
+      }
+    }
+  }
+}
