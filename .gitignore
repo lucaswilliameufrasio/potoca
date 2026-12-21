@@ -1,0 +1,5 @@
+/target
+/dist
+# Potoca run outputs (results, generated models, caches)
+.potoca/out/
+**/.potoca/out/
