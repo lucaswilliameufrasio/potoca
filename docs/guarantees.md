@@ -1,0 +1,149 @@
+# What a Potoca verdict guarantees
+
+A formal tool is only useful if you know exactly what it claims. This page
+is the contract between Potoca and you.
+
+## The chain of reasoning
+
+A verdict is about three things in sequence:
+
+1. **The Go code** in the package the contract targets, as type-checked by
+   `go/packages` with the Go toolchain on your machine.
+2. **The extracted model**: Potoca's IR, translated to TLA+. Extraction is
+   meant to be exact for the [supported subset](go-subset.md). Anything
+   outside it is reported, never approximated in silence.
+3. **The contract**: which methods can be called, with which arguments, by
+   how many concurrent callers, from which initial state, and which
+   properties must hold.
+
+`MODEL_CHECKED` means that TLC visited **every reachable state** of the model
+under the contract's assumptions and found no violation. It is not a proof
+about arguments outside the declared domains, about more callers than
+declared, or about code that is not in the model.
+
+## Statuses
+
+| Status | Meaning | Exit code |
+|---|---|---|
+| `PROVEN` | Holds for all inputs, no bound. *Not produced by V0.1* (needs a deductive backend). | 0 |
+| `MODEL_CHECKED` | Exhaustive over the finite model the contract defines. | 0 |
+| `BOUNDED_VERIFIED` | Exhaustive up to a bound on the number of calls (`model.max_calls`, or a bound Potoca added after a violation, which the message states). | 0 |
+| `PROPERTY_TESTED` | Held on sampled executions (for example the `Conformance` differential test). Evidence, not proof. | 0 |
+| `VIOLATED` | A counterexample exists. Potoca says whether it is on the model only or **confirmed on the implementation** by replay. | 1 |
+| `INCONCLUSIVE` | No verdict: the model hit something it cannot represent faithfully (a TLC integer overflow, a value outside the type), or a check was vacuous. | 2 |
+| `UNSUPPORTED` | The code uses constructs outside the supported subset. Nothing was checked. | 2 |
+| `TIMEOUT` | TLC did not finish in time. Nothing is claimed. | 2 |
+| `ERROR` | A tool failed. Nothing is claimed. | 4 |
+
+A contract's status is the worst status among its properties. A passing
+`Conformance` test never downgrades an exhaustive verdict, but a failing one
+counts.
+
+`INCONCLUSIVE`, `UNSUPPORTED` and `TIMEOUT` are never shown as success.
+
+## Conditional verdicts
+
+Two situations make a passing verdict conditional, and Potoca says so in the
+property's message:
+
+- **After a violation.** Once a property is violated, Potoca re-runs TLC for
+  the remaining properties and stops exploring past states that violate the
+  first one (`CONSTRAINT`). Without that, buggy code often grows the state
+  space forever. Remaining properties are then "checked on every behaviour up
+  to the point where it first violates X". For concurrent models, those
+  re-runs are also bounded in calls, and the bound is stated.
+- **After a data race.** A Go program with a data race has no
+  sequentially-consistent semantics (Go memory model). Potoca explores
+  sequentially consistent interleavings only. So when `NoDataRace` is
+  violated, every other passing property is marked as covering those
+  interleavings only, and its status is never `MODEL_CHECKED`.
+
+## Execution model
+
+- Each **caller** is a goroutine that repeatedly calls one of the contract's
+  actions with arguments drawn from the declared domains, waits for it to
+  return, and calls again. With `callers: 1` calls never overlap.
+- Inside a call, every read of a field, write to a field, `Lock` and `Unlock`
+  is its own atomic step. Purely local computation is merged into the
+  adjacent step. This is sound because local operations commute with other
+  goroutines' steps (Lipton's reduction). Potoca never merges two shared
+  accesses into one step.
+- `defer`red unlocks run, in reverse order, when the function returns or
+  panics.
+- A **panic** stops the program, as an unrecovered panic does: no caller takes
+  another step. `NoPanic` reports it. `recover` is not supported.
+- Integer arithmetic follows Go: types of 16 bits or fewer wrap exactly.
+  32- and 64-bit values are represented exactly as long as they fit TLC's
+  32-bit integers. If a computation leaves that range, TLC stops with an
+  overflow and the result is `INCONCLUSIVE`, never a wrong verdict. Unsigned
+  results that would go negative are flagged as overflow (`NoOverflow`) and
+  clamped, or reported as unrepresentable when `no_overflow` is disabled.
+  Division truncates toward zero, `%` takes the dividend's sign, and division
+  by zero panics.
+- **Clocks**: a parameter marked `clock: <name>` never decreases between
+  calls. That is how "the payment started before the 10-minute expiry" is
+  expressed.
+
+## When invariants are checked
+
+Contract invariants are checked in **quiescent, healthy states**: no call is
+in progress and nothing has panicked. Mid-call states legitimately break
+invariants (between `Available -= n` and `Reserved += n`). The built-in
+properties (`NoPanic`, `NoOverflow`, `NoDeadlock`, `NoLockLeak`,
+`NoDataRace`) are checked in every state.
+
+## Replay: model versus implementation
+
+A counterexample is first found on the model. When execution is allowed
+(`execution.allow = true`, `--exec`, or `potoca reproduce`), Potoca generates
+a temporary Go test in an overlay, never written to your tree, that makes the
+same calls on the real type. It compares the state after every call and
+evaluates the violated property on the real state:
+
+- **Confirmed**: the real code reaches the same states and the property is
+  false. The bug is real.
+- **Diverged**: the real code behaves differently from the model. That is a
+  Potoca extraction bug; please report it.
+- **Not replayable**: the trace needs a specific interleaving of concurrent
+  calls, or concerns something a test cannot observe (overflow, which Go
+  wraps silently; mutex state).
+
+## Vacuity
+
+A verification that checks nothing looks the same as one that passes. Potoca
+looks for:
+
+- **Actions that can never change state** in the explored model:
+  `ActionEffective(<action>)` is `INCONCLUSIVE`. Usually the domain is wrong
+  (for example `Expire` can only be called with quantities no reservation
+  ever has).
+- **Trivial invariants** that are true for every value of their fields,
+  reported as a warning.
+- **Unreachable code** inside actions shows up in the mutation score:
+  mutants in dead code survive.
+
+## Differential and mutation testing
+
+- `--conformance` runs random call sequences through Potoca's IR interpreter
+  and through the compiled Go code, and compares results and states
+  (`PROPERTY_TESTED`). It tests the extractor, not your code.
+- `potoca mutate` injects small bugs (swapped operators, deleted writes,
+  disabled branches) through overlays and checks that verification catches
+  them. Surviving mutants point to properties you did not write, domains too
+  narrow to exercise the code, or redundant code.
+
+## What Potoca does not claim
+
+- Nothing about constructs outside the [supported subset](go-subset.md).
+  They make the contract `UNSUPPORTED`.
+- Nothing about argument values, initial states or caller counts outside the
+  contract.
+- Nothing about weak-memory behaviours of racy code beyond flagging the race.
+- Nothing about liveness or termination (V0.1 checks safety only, apart from
+  deadlock).
+- TLC's state fingerprints are 64-bit hashes. A collision could in principle
+  hide a state. TLC reports the estimated probability, and Potoca records it
+  in the result's notes.
+- The Go toolchain, TLC and the JVM are trusted.
+
+Every result lists its assumptions: `potoca explain <id>`.
