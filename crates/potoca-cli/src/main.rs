@@ -410,7 +410,17 @@ fn make_env(
         .map_err(|e| e.to_string());
     let jar = tools::locate_jar(project.config.backends.tlc.jar.as_deref(), &project.root);
     let java = tools::locate_java(project.config.backends.tlc.java.as_deref());
-    let fp = tlc_fingerprint(&jar);
+    // Everything that can change a verdict or what a result contains is part
+    // of the cache key used by `--changed`.
+    let t = &project.config.backends.tlc;
+    let fp = format!(
+        "{}|workers={}|heap={}|timeout={}|exec={allow_exec}|conformance={conformance}|samples={}|vacuity={vacuity}",
+        tlc_fingerprint(&jar),
+        t.workers,
+        t.heap_mb,
+        t.timeout_seconds,
+        project.config.execution.conformance_samples,
+    );
     let tlc = match (jar, java) {
         (Some(j), Some(java)) => Ok(pipeline::tlc_config(&project, j, java)),
         (None, _) => Err("TLC is not installed: run `potoca tools install tlc`".to_string()),
