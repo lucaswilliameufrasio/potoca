@@ -49,7 +49,10 @@ pub fn go_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command
 /// Source directory of the frontend in a development checkout.
 fn dev_source_dir() -> Option<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/go");
-    dir.join("go.mod").is_file().then(|| dir.canonicalize().ok()).flatten()
+    dir.join("go.mod")
+        .is_file()
+        .then(|| dir.canonicalize().ok())
+        .flatten()
 }
 
 fn cache_dir() -> PathBuf {
@@ -70,7 +73,10 @@ fn source_fingerprint(dir: &Path) -> std::io::Result<String> {
             let p = e?.path();
             if p.is_dir() {
                 stack.push(p);
-            } else if matches!(p.extension().and_then(|x| x.to_str()), Some("go" | "mod" | "sum")) {
+            } else if matches!(
+                p.extension().and_then(|x| x.to_str()),
+                Some("go" | "mod" | "sum")
+            ) {
                 files.push(p);
             }
         }
@@ -78,7 +84,12 @@ fn source_fingerprint(dir: &Path) -> std::io::Result<String> {
     files.sort();
     let mut h = Sha256::new();
     for f in files {
-        h.update(f.strip_prefix(dir).unwrap_or(&f).to_string_lossy().as_bytes());
+        h.update(
+            f.strip_prefix(dir)
+                .unwrap_or(&f)
+                .to_string_lossy()
+                .as_bytes(),
+        );
         h.update(std::fs::read(&f)?);
     }
     Ok(hex::encode(&h.finalize()[..12]))
@@ -87,30 +98,43 @@ fn source_fingerprint(dir: &Path) -> std::io::Result<String> {
 /// Locate (or, in a development checkout, build) the frontend binary.
 pub fn locate_frontend(configured: Option<&Path>) -> Result<PathBuf, GoError> {
     if let Some(p) = configured {
-        return if p.is_file() { Ok(p.to_path_buf()) } else { Err(GoError::NoFrontend) };
+        return if p.is_file() {
+            Ok(p.to_path_buf())
+        } else {
+            Err(GoError::NoFrontend)
+        };
     }
     if let Some(p) = std::env::var_os("POTOCA_GO_FRONTEND") {
         let p = PathBuf::from(p);
-        return if p.is_file() { Ok(p) } else { Err(GoError::NoFrontend) };
+        return if p.is_file() {
+            Ok(p)
+        } else {
+            Err(GoError::NoFrontend)
+        };
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let sibling = dir.join("potoca-go-frontend");
-            if sibling.is_file() {
-                return Ok(sibling);
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join("potoca-go-frontend");
+        if sibling.is_file() {
+            return Ok(sibling);
         }
     }
     if let Some(dir) = dev_source_dir() {
         let fp = source_fingerprint(&dir)?;
-        let out = cache_dir().join("go-frontend").join(&fp).join("potoca-go-frontend");
+        let out = cache_dir()
+            .join("go-frontend")
+            .join(&fp)
+            .join("potoca-go-frontend");
         if out.is_file() {
             return Ok(out);
         }
         let go = process::which("go").ok_or(GoError::NoGo)?;
         std::fs::create_dir_all(out.parent().expect("has parent"))?;
         let mut cmd = process::command(go);
-        cmd.args(["build", "-trimpath", "-o"]).arg(&out).arg("./cmd/potoca-go-frontend");
+        cmd.args(["build", "-trimpath", "-o"])
+            .arg(&out)
+            .arg("./cmd/potoca-go-frontend");
         cmd.env("CGO_ENABLED", "0");
         let res = process::run(cmd, Duration::from_secs(300), Some(&dir))?;
         if !res.success() {
@@ -131,7 +155,15 @@ impl Frontend {
         Frontend { binary, timeout }
     }
 
-    fn invoke(&self, sub: &str, dir: &Path, package: &str, type_name: &str, methods: &[String], overlay: Option<&Path>) -> Result<String, GoError> {
+    fn invoke(
+        &self,
+        sub: &str,
+        dir: &Path,
+        package: &str,
+        type_name: &str,
+        methods: &[String],
+        overlay: Option<&Path>,
+    ) -> Result<String, GoError> {
         if process::which("go").is_none() {
             return Err(GoError::NoGo);
         }
@@ -160,7 +192,14 @@ impl Frontend {
     }
 
     /// Extract the IR of `type_name` in `package` (resolved inside `dir`).
-    pub fn extract(&self, dir: &Path, package: &str, type_name: &str, methods: &[String], overlay: Option<&Path>) -> Result<Module, GoError> {
+    pub fn extract(
+        &self,
+        dir: &Path,
+        package: &str,
+        type_name: &str,
+        methods: &[String],
+        overlay: Option<&Path>,
+    ) -> Result<Module, GoError> {
         let raw = self.invoke("extract", dir, package, type_name, methods, overlay)?;
         let m: Module = serde_json::from_str(&raw).map_err(|e| GoError::Protocol(e.to_string()))?;
         m.validate().map_err(|e| GoError::Protocol(e.to_string()))?;
@@ -168,7 +207,13 @@ impl Frontend {
     }
 
     /// List source mutants of the given methods.
-    pub fn mutants(&self, dir: &Path, package: &str, type_name: &str, methods: &[String]) -> Result<Vec<Mutant>, GoError> {
+    pub fn mutants(
+        &self,
+        dir: &Path,
+        package: &str,
+        type_name: &str,
+        methods: &[String],
+    ) -> Result<Vec<Mutant>, GoError> {
         let raw = self.invoke("mutants", dir, package, type_name, methods, None)?;
         serde_json::from_str(&raw).map_err(|e| GoError::Protocol(e.to_string()))
     }
@@ -177,7 +222,8 @@ impl Frontend {
         let mut cmd = process::command(&self.binary);
         cmd.arg("version");
         let out = process::run(cmd, Duration::from_secs(10), None)?;
-        let v: serde_json::Value = serde_json::from_str(&out.stdout).map_err(|e| GoError::Protocol(e.to_string()))?;
+        let v: serde_json::Value =
+            serde_json::from_str(&out.stdout).map_err(|e| GoError::Protocol(e.to_string()))?;
         v.get("protocol_version")
             .and_then(|x| x.as_u64())
             .map(|x| x as u32)
@@ -205,7 +251,12 @@ impl Mutant {
         if self.end > source.len() || source.get(self.start..self.end)? != self.original {
             return None;
         }
-        Some(format!("{}{}{}", &source[..self.start], self.replacement, &source[self.end..]))
+        Some(format!(
+            "{}{}{}",
+            &source[..self.start],
+            self.replacement,
+            &source[self.end..]
+        ))
     }
 }
 
@@ -213,10 +264,16 @@ impl Mutant {
 pub fn write_overlay(dir: &Path, replace: &[(PathBuf, PathBuf)]) -> Result<PathBuf, GoError> {
     let map: serde_json::Map<String, serde_json::Value> = replace
         .iter()
-        .map(|(t, r)| (t.display().to_string(), serde_json::Value::String(r.display().to_string())))
+        .map(|(t, r)| {
+            (
+                t.display().to_string(),
+                serde_json::Value::String(r.display().to_string()),
+            )
+        })
         .collect();
     let path = dir.join("overlay.json");
-    let text = serde_json::to_string_pretty(&serde_json::json!({ "Replace": map })).map_err(|e| GoError::Protocol(e.to_string()))?;
+    let text = serde_json::to_string_pretty(&serde_json::json!({ "Replace": map }))
+        .map_err(|e| GoError::Protocol(e.to_string()))?;
     std::fs::write(&path, text)?;
     Ok(path)
 }

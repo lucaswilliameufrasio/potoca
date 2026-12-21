@@ -25,15 +25,22 @@ use std::fmt::Write as _;
 
 use potoca_contracts::Resolved;
 use potoca_contracts::expr::{BinaryOp, Expr as CExpr, ExprKind, UnaryOp};
-use potoca_ir::{BinOp, Expr, FieldKind, Instr, InstrKind, Module, Place, Procedure, Span, Terminator, Type, UnOp, Value};
+use potoca_ir::{
+    BinOp, Expr, FieldKind, Instr, InstrKind, Module, Place, Procedure, Span, Terminator, Type,
+    UnOp, Value,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GenError {
-    #[error("identifier `{0}` cannot be used in TLA+ (reserved word or non-ASCII); rename it to verify this type")]
+    #[error(
+        "identifier `{0}` cannot be used in TLA+ (reserved word or non-ASCII); rename it to verify this type"
+    )]
     Identifier(String),
     #[error("procedure {0} is not supported; see the frontend diagnostics")]
     Unsupported(String),
-    #[error("action `{action}` binds two parameters to clock `{clock}`; use one parameter per clock")]
+    #[error(
+        "action `{action}` binds two parameters to clock `{clock}`; use one parameter per clock"
+    )]
     ClockTwice { action: String, clock: String },
 }
 
@@ -60,6 +67,10 @@ pub struct GeneratedModel {
     pub module_name: String,
     pub tla: String,
     pub properties: Vec<Property>,
+    /// Whether the cfg may use `VIEW` (exclude the trace-only `last`
+    /// variable from fingerprints). Must be false when a property reads
+    /// `last`: TLC does not re-check invariants on states it has seen.
+    pub use_view: bool,
 }
 
 impl GeneratedModel {
@@ -72,7 +83,10 @@ impl GeneratedModel {
     /// explored further (used after those properties were already reported
     /// as violated, so buggy behaviour cannot grow the state space forever).
     pub fn cfg_pruned(&self, check: &[&str], prune: &[&str]) -> String {
-        let mut s = String::from("INIT Init\nNEXT Next\nVIEW View\n");
+        let mut s = String::from("INIT Init\nNEXT Next\n");
+        if self.use_view {
+            s.push_str("VIEW View\n");
+        }
         for p in &self.properties {
             if check.contains(&p.tla_name.as_str()) {
                 let _ = writeln!(s, "INVARIANT {}", p.tla_name);
@@ -90,14 +104,70 @@ pub struct Options {
     /// Record per-call state snapshots so vacuity witnesses can tell whether a
     /// call changed state. Doubles the state of busy callers.
     pub track_changes: bool,
+    /// Bound the total number of calls even if the contract does not.
+    pub max_calls: Option<u32>,
 }
 
 const RESERVED: &[&str] = &[
-    "ASSUME", "ASSUMPTION", "AXIOM", "CASE", "CHOOSE", "CONSTANT", "CONSTANTS", "DOMAIN", "ELSE", "ENABLED", "EXCEPT",
-    "EXTENDS", "IF", "IN", "INSTANCE", "LET", "LOCAL", "MODULE", "OTHER", "SF_", "SUBSET", "THEN", "THEOREM", "UNCHANGED",
-    "UNION", "VARIABLE", "VARIABLES", "WF_", "WITH", "BY", "COROLLARY", "DEF", "DEFINE", "DEFS", "HAVE", "HIDE", "LAMBDA",
-    "LEMMA", "NEW", "OBVIOUS", "OMITTED", "ONLY", "PICK", "PROOF", "PROPOSITION", "PROVE", "QED", "RECURSIVE", "STATE",
-    "ACTION", "TEMPORAL", "SUFFICES", "TAKE", "USE", "WITNESS", "TRUE", "FALSE", "BOOLEAN", "STRING",
+    "ASSUME",
+    "ASSUMPTION",
+    "AXIOM",
+    "CASE",
+    "CHOOSE",
+    "CONSTANT",
+    "CONSTANTS",
+    "DOMAIN",
+    "ELSE",
+    "ENABLED",
+    "EXCEPT",
+    "EXTENDS",
+    "IF",
+    "IN",
+    "INSTANCE",
+    "LET",
+    "LOCAL",
+    "MODULE",
+    "OTHER",
+    "SF_",
+    "SUBSET",
+    "THEN",
+    "THEOREM",
+    "UNCHANGED",
+    "UNION",
+    "VARIABLE",
+    "VARIABLES",
+    "WF_",
+    "WITH",
+    "BY",
+    "COROLLARY",
+    "DEF",
+    "DEFINE",
+    "DEFS",
+    "HAVE",
+    "HIDE",
+    "LAMBDA",
+    "LEMMA",
+    "NEW",
+    "OBVIOUS",
+    "OMITTED",
+    "ONLY",
+    "PICK",
+    "PROOF",
+    "PROPOSITION",
+    "PROVE",
+    "QED",
+    "RECURSIVE",
+    "STATE",
+    "ACTION",
+    "TEMPORAL",
+    "SUFFICES",
+    "TAKE",
+    "USE",
+    "WITNESS",
+    "TRUE",
+    "FALSE",
+    "BOOLEAN",
+    "STRING",
 ];
 
 fn ident(s: &str) -> Result<&str, GenError> {
@@ -107,7 +177,11 @@ fn ident(s: &str) -> Result<&str, GenError> {
         && !RESERVED.contains(&s)
         && !s.starts_with("WF_")
         && !s.starts_with("SF_");
-    if ok { Ok(s) } else { Err(GenError::Identifier(s.to_string())) }
+    if ok {
+        Ok(s)
+    } else {
+        Err(GenError::Identifier(s.to_string()))
+    }
 }
 
 /// Escape a string literal for TLA+.
@@ -128,7 +202,11 @@ pub fn tla_string(s: &str) -> String {
 }
 
 fn int_lit(i: i128) -> String {
-    if i < 0 { format!("(-{})", -i) } else { i.to_string() }
+    if i < 0 {
+        format!("(-{})", -i)
+    } else {
+        i.to_string()
+    }
 }
 
 pub fn value(v: &Value) -> String {
@@ -142,7 +220,11 @@ pub fn value(v: &Value) -> String {
             if items.is_empty() {
                 return "<<>>".into();
             }
-            let parts: Vec<String> = items.iter().enumerate().map(|(i, v)| format!("{i} :> {}", value(v))).collect();
+            let parts: Vec<String> = items
+                .iter()
+                .enumerate()
+                .map(|(i, v)| format!("{i} :> {}", value(v)))
+                .collect();
             format!("({})", parts.join(" @@ "))
         }
     }
@@ -167,6 +249,12 @@ fn set_of(values: &[Value]) -> String {
     format!("{{{}}}", parts.join(", "))
 }
 
+macro_rules! g_max_calls {
+    ($g:expr) => {
+        $g.opts.max_calls.or($g.c.max_calls)
+    };
+}
+
 struct Gen<'a> {
     m: &'a Module,
     c: &'a Resolved,
@@ -175,6 +263,10 @@ struct Gen<'a> {
     mutexes: Vec<String>,
     step_actions: Vec<String>,
     blocked: Vec<String>,
+    /// field -> (steps that read it, steps that write it), as
+    /// (procedure, step label) pairs. A step is "about to access" a field
+    /// when a caller's frame sits at it.
+    accesses: std::collections::BTreeMap<String, (Vec<(String, String)>, Vec<(String, String)>)>,
 }
 
 /// The visible effect of one atomic step.
@@ -188,7 +280,12 @@ enum Effect<'a> {
 /// How a step ends.
 enum End<'a> {
     Next(String),
-    PanicIf { cond: &'a Expr, message: &'a str, span: &'a Span, next: String },
+    PanicIf {
+        cond: &'a Expr,
+        message: &'a str,
+        span: &'a Span,
+        next: String,
+    },
     Term(&'a Terminator),
 }
 
@@ -204,7 +301,9 @@ pub fn generate(m: &Module, c: &Resolved, opts: Options) -> Result<GeneratedMode
         ident(&f.name)?;
     }
     for a in &c.actions {
-        let p = m.procedure(&a.name).ok_or_else(|| GenError::Unsupported(a.name.clone()))?;
+        let p = m
+            .procedure(&a.name)
+            .ok_or_else(|| GenError::Unsupported(a.name.clone()))?;
         if !p.supported {
             return Err(GenError::Unsupported(a.name.clone()));
         }
@@ -240,10 +339,14 @@ pub fn generate(m: &Module, c: &Resolved, opts: Options) -> Result<GeneratedMode
             .collect(),
         step_actions: Vec::new(),
         blocked: Vec::new(),
+        accesses: Default::default(),
     };
     let module_name = format!(
         "Potoca_{}",
-        c.name.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' }).collect::<String>()
+        c.name
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+            .collect::<String>()
     );
     g.header(&module_name);
     for a in &c.actions {
@@ -256,6 +359,7 @@ pub fn generate(m: &Module, c: &Resolved, opts: Options) -> Result<GeneratedMode
         module_name,
         tla: g.out,
         properties,
+        use_view: !g.opts.track_changes,
     })
 }
 
@@ -267,8 +371,16 @@ impl<'a> Gen<'a> {
 
     fn header(&mut self, name: &str) {
         let c = self.c;
-        self.w(format!("---------------------------- MODULE {name} ----------------------------"));
-        self.w(format!("\\* Generated by Potoca {} from contract {} and {}.{}.", env!("CARGO_PKG_VERSION"), c.file, self.m.package, self.m.state.name));
+        self.w(format!(
+            "---------------------------- MODULE {name} ----------------------------"
+        ));
+        self.w(format!(
+            "\\* Generated by Potoca {} from contract {} and {}.{}.",
+            env!("CARGO_PKG_VERSION"),
+            c.file,
+            self.m.package,
+            self.m.state.name
+        ));
         self.w(format!("\\* Source fingerprint: {}", self.m.source_hash));
         self.w("\\* Do not edit: regenerate with `potoca verify`.");
         self.w("EXTENDS Integers, Sequences, TLC");
@@ -284,7 +396,9 @@ impl<'a> Gen<'a> {
         self.w("GoRem(a, b) == a - b * GoDiv(a, b)");
         self.w("\\* Exact two's-complement wrap for types narrower than TLC's integers.");
         self.w("Wrap(x, lo, m) == lo + ((x - lo) % m)");
-        self.w("Unrepresentable(x) == IF x < 0 THEN Assert(FALSE, \"potoca:unrepresentable\") ELSE x");
+        self.w(
+            "Unrepresentable(x) == IF x < 0 THEN Assert(FALSE, \"potoca:unrepresentable\") ELSE x",
+        );
         self.w("ClampNonNeg(x) == IF x < 0 THEN 0 ELSE x");
         self.w("NoFault == [c |-> 0, msg |-> \"\", file |-> \"\", line |-> 0]");
         let idle = if self.opts.track_changes {
@@ -307,7 +421,14 @@ impl<'a> Gen<'a> {
         let locks = if self.mutexes.is_empty() {
             "<<>>".to_string()
         } else {
-            format!("[{}]", self.mutexes.iter().map(|m| format!("{m} |-> 0")).collect::<Vec<_>>().join(", "))
+            format!(
+                "[{}]",
+                self.mutexes
+                    .iter()
+                    .map(|m| format!("{m} |-> 0"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         };
         let clk = if c.clocks.is_empty() {
             "<<>>".to_string()
@@ -333,7 +454,15 @@ impl<'a> Gen<'a> {
         self.w("");
     }
 
-    fn last_record(&self, ev: &str, act: &str, args: &str, ret: &str, span: &Span, chg: &str) -> String {
+    fn last_record(
+        &self,
+        ev: &str,
+        act: &str,
+        args: &str,
+        ret: &str,
+        span: &Span,
+        chg: &str,
+    ) -> String {
         format!(
             "[c |-> c, ev |-> {}, act |-> {}, args |-> {args}, ret |-> {ret}, file |-> {}, line |-> {}, chg |-> {chg}]",
             tla_string(ev),
@@ -360,7 +489,11 @@ impl<'a> Gen<'a> {
         for r in &p.registers {
             regs.push(format!("{} |-> {}", r.id, value(&Value::zero(&r.ty))));
         }
-        let snapshot = if self.opts.track_changes { ", s0 |-> st" } else { "" };
+        let snapshot = if self.opts.track_changes {
+            ", s0 |-> st"
+        } else {
+            ""
+        };
         let args = if p.params.is_empty() {
             "<<>>".to_string()
         } else {
@@ -375,7 +508,7 @@ impl<'a> Gen<'a> {
         };
         self.w(format!("{head} =="));
         self.w("    /\\ fr[c].proc = \"idle\"");
-        if let Some(max) = self.c.max_calls {
+        if let Some(max) = g_max_calls!(self) {
             self.w(format!("    /\\ calls < {max}"));
         }
         let mut clock_updates = Vec::new();
@@ -393,9 +526,12 @@ impl<'a> Gen<'a> {
         if clock_updates.is_empty() {
             self.w("    /\\ clk' = clk");
         } else {
-            self.w(format!("    /\\ clk' = [clk EXCEPT {}]", clock_updates.join(", ")));
+            self.w(format!(
+                "    /\\ clk' = [clk EXCEPT {}]",
+                clock_updates.join(", ")
+            ));
         }
-        if self.c.max_calls.is_some() {
+        if g_max_calls!(self).is_some() {
             self.w("    /\\ calls' = calls + 1");
         } else {
             self.w("    /\\ calls' = calls");
@@ -498,6 +634,19 @@ impl<'a> Gen<'a> {
             for s in steps {
                 let name = format!("S_{}_{}(c)", p.name, s.label);
                 self.step_actions.push(name.clone());
+                for ins in &s.instrs {
+                    let (place, write) = match &ins.kind {
+                        InstrKind::Load { place, .. } => (place, false),
+                        InstrKind::Store { place, .. } => (place, true),
+                        _ => continue,
+                    };
+                    let field = match place {
+                        Place::Field { field } | Place::Index { field, .. } => field.clone(),
+                    };
+                    let e = self.accesses.entry(field).or_default();
+                    let at = (p.name.clone(), s.label.clone());
+                    if write { e.1.push(at) } else { e.0.push(at) }
+                }
                 if let Some(span) = s.run_defers {
                     self.run_defers_step(p, s, span);
                 } else {
@@ -508,7 +657,9 @@ impl<'a> Gen<'a> {
     }
 
     fn run_defers_step(&mut self, p: &Procedure, s: &Step<'_>, span: &Span) {
-        let End::Next(next) = &s.end else { unreachable!() };
+        let End::Next(next) = &s.end else {
+            unreachable!()
+        };
         let step_rec = self.last_record("step", &p.name, "<<>>", "<<>>", span, "FALSE");
         let panic = self.panic_outcome(p, "sync: unlock of unlocked mutex", span);
         self.w(format!("S_{}_{}(c) ==", p.name, s.label));
@@ -522,7 +673,9 @@ impl<'a> Gen<'a> {
             tla_string(next)
         ));
         self.w("       ELSE LET m == d[Len(d)] IN");
-        self.w(format!("            IF locks[m] = 0 THEN locks' = locks /\\ {panic}"));
+        self.w(format!(
+            "            IF locks[m] = 0 THEN locks' = locks /\\ {panic}"
+        ));
         self.w(format!(
             "            ELSE locks' = [locks EXCEPT ![m] = 0] /\\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\\ pnc' = pnc /\\ last' = {step_rec}"
         ));
@@ -559,21 +712,35 @@ impl<'a> Gen<'a> {
             match &ins.kind {
                 InstrKind::Let { dst, value } => {
                     let e = self.ir_expr(value, &cur, &mut ovf_conds, &ins.span);
-                    { let e = format!("[{cur} EXCEPT !.{dst} = {e}]"); bind(&mut lets, &mut cur, e); }
+                    {
+                        let e = format!("[{cur} EXCEPT !.{dst} = {e}]");
+                        bind(&mut lets, &mut cur, e);
+                    }
                 }
                 InstrKind::Load { dst, place } => {
                     let src = self.place_read(place, &cur, &mut ovf_conds, &ins.span);
-                    { let e = format!("[{cur} EXCEPT !.{dst} = {src}]"); bind(&mut lets, &mut cur, e); }
+                    {
+                        let e = format!("[{cur} EXCEPT !.{dst} = {src}]");
+                        bind(&mut lets, &mut cur, e);
+                    }
                 }
                 InstrKind::LoadLocal { dst, local } => {
-                    { let e = format!("[{cur} EXCEPT !.{dst} = {cur}.{local}]"); bind(&mut lets, &mut cur, e); }
+                    let e = format!("[{cur} EXCEPT !.{dst} = {cur}.{local}]");
+                    bind(&mut lets, &mut cur, e);
                 }
                 InstrKind::StoreLocal { local, value } => {
                     let e = self.ir_expr(value, &cur, &mut ovf_conds, &ins.span);
-                    { let e = format!("[{cur} EXCEPT !.{local} = {e}]"); bind(&mut lets, &mut cur, e); }
+                    {
+                        let e = format!("[{cur} EXCEPT !.{local} = {e}]");
+                        bind(&mut lets, &mut cur, e);
+                    }
                 }
                 InstrKind::DeferUnlock { mutex } => {
-                    { let e = format!("[{cur} EXCEPT !.zd = Append({cur}.zd, {})]", tla_string(mutex)); bind(&mut lets, &mut cur, e); }
+                    let e = format!(
+                        "[{cur} EXCEPT !.zd = Append({cur}.zd, {})]",
+                        tla_string(mutex)
+                    );
+                    bind(&mut lets, &mut cur, e);
                 }
                 InstrKind::Store { place, value } => {
                     // Evaluate operands with the registers as they are now.
@@ -670,7 +837,14 @@ impl<'a> Gen<'a> {
         )
     }
 
-    fn jump_outcome(&self, p: &Procedure, t: &potoca_ir::Target, regs: &str, loc: &Span, ovf: &mut Vec<(String, Span)>) -> String {
+    fn jump_outcome(
+        &self,
+        p: &Procedure,
+        t: &potoca_ir::Target,
+        regs: &str,
+        loc: &Span,
+        ovf: &mut Vec<(String, Span)>,
+    ) -> String {
         let r = if t.moves.is_empty() {
             regs.to_string()
         } else {
@@ -684,10 +858,22 @@ impl<'a> Gen<'a> {
         self.continue_outcome(p, &format!("b{}s0", t.block), &r, loc)
     }
 
-    fn end_outcome(&self, p: &Procedure, s: &Step<'_>, regs: &str, loc: &Span, ovf: &mut Vec<(String, Span)>) -> String {
+    fn end_outcome(
+        &self,
+        p: &Procedure,
+        s: &Step<'_>,
+        regs: &str,
+        loc: &Span,
+        ovf: &mut Vec<(String, Span)>,
+    ) -> String {
         match &s.end {
             End::Next(label) => self.continue_outcome(p, label, regs, loc),
-            End::PanicIf { cond, message, span, next } => {
+            End::PanicIf {
+                cond,
+                message,
+                span,
+                next,
+            } => {
                 let c = self.ir_expr(cond, regs, ovf, span);
                 let panic = self.panic_outcome(p, message, span);
                 let cont = self.continue_outcome(p, next, regs, loc);
@@ -707,9 +893,23 @@ impl<'a> Gen<'a> {
                     format!("IF {c} THEN {a} ELSE {b}")
                 }
                 Terminator::Return { values, span } => {
-                    let vals: Vec<String> = values.iter().map(|v| self.ir_expr(v, regs, ovf, span)).collect();
-                    let chg = if self.opts.track_changes { "nst # fr[c].s0" } else { "FALSE" };
-                    let rec = self.last_record("return", &p.name, "<<>>", &format!("<<{}>>", vals.join(", ")), span, chg);
+                    let vals: Vec<String> = values
+                        .iter()
+                        .map(|v| self.ir_expr(v, regs, ovf, span))
+                        .collect();
+                    let chg = if self.opts.track_changes {
+                        "nst # fr[c].s0"
+                    } else {
+                        "FALSE"
+                    };
+                    let rec = self.last_record(
+                        "return",
+                        &p.name,
+                        "<<>>",
+                        &format!("<<{}>>", vals.join(", ")),
+                        span,
+                        chg,
+                    );
                     format!("(fr' = [fr EXCEPT ![c] = Idle] /\\ pnc' = pnc /\\ last' = {rec})")
                 }
                 Terminator::Panic { message, span } => self.panic_outcome(p, message, span),
@@ -717,20 +917,33 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn place_read(&self, place: &Place, regs: &str, ovf: &mut Vec<(String, Span)>, span: &Span) -> String {
+    fn place_read(
+        &self,
+        place: &Place,
+        regs: &str,
+        ovf: &mut Vec<(String, Span)>,
+        span: &Span,
+    ) -> String {
         match place {
             Place::Field { field } => format!("st.{field}"),
-            Place::Index { field, index } => format!("st.{field}[{}]", self.ir_expr(index, regs, ovf, span)),
+            Place::Index { field, index } => {
+                format!("st.{field}[{}]", self.ir_expr(index, regs, ovf, span))
+            }
         }
     }
 
     fn wrap(&self, raw: String, ty: &Type, ovf: &mut Vec<(String, Span)>, span: &Span) -> String {
-        let Type::Int { bits, signed, .. } = ty else { return raw };
+        let Type::Int { bits, signed, .. } = ty else {
+            return raw;
+        };
         let check = self.c.checks.no_overflow;
         if *bits <= 16 {
             let (lo, hi) = ty.int_range().expect("int");
             if check {
-                ovf.push((format!("({raw} < {} \\/ {raw} > {})", int_lit(lo), int_lit(hi)), span.clone()));
+                ovf.push((
+                    format!("({raw} < {} \\/ {raw} > {})", int_lit(lo), int_lit(hi)),
+                    span.clone(),
+                ));
             }
             format!("Wrap({raw}, {}, {})", int_lit(lo), 1i128 << bits)
         } else if *signed {
@@ -831,7 +1044,9 @@ impl<'a> Gen<'a> {
         }
         if checks.no_deadlock && !self.mutexes.is_empty() {
             self.w("NoDeadlock == (\\E c \\in Callers : Busy(c)) => (\\E c \\in Callers : Busy(c) /\\ ~Blocked(c))");
-            self.w("NoLockLeak == (Quiescent /\\ Healthy) => (\\A m \\in DOMAIN locks : locks[m] = 0)");
+            self.w(
+                "NoLockLeak == (Quiescent /\\ Healthy) => (\\A m \\in DOMAIN locks : locks[m] = 0)",
+            );
             props.push(Property {
                 tla_name: "NoDeadlock".into(),
                 kind: PropertyKind::Builtin("NoDeadlock"),
@@ -841,12 +1056,64 @@ impl<'a> Gen<'a> {
                 kind: PropertyKind::Builtin("NoLockLeak"),
             });
         }
+        if checks.no_data_race && self.c.callers > 1 {
+            // Two callers both about to access the same field, one of them
+            // writing: neither access happens-before the other, so the Go
+            // memory model calls it a data race. Mutex-protected accesses
+            // can never be pending together. Arrays are compared per field,
+            // not per element (conservative).
+            let at = |v: &[(String, String)], c: &str| -> String {
+                if v.is_empty() {
+                    return "FALSE".into();
+                }
+                v.iter()
+                    .map(|(pr, l)| {
+                        format!(
+                            "(fr[{c}].proc = {} /\\ fr[{c}].pc = {})",
+                            tla_string(pr),
+                            tla_string(l)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" \\/ ")
+            };
+            let mut terms = Vec::new();
+            for (field, (reads, writes)) in &self.accesses {
+                if writes.is_empty() {
+                    continue;
+                }
+                let all: Vec<_> = reads.iter().chain(writes.iter()).cloned().collect();
+                terms.push(format!(
+                    "    \\* {field}\n    \\/ \\E c1, c2 \\in Callers : c1 # c2 /\\ ({}) /\\ ({})",
+                    at(writes, "c1"),
+                    at(&all, "c2")
+                ));
+            }
+            let body = if terms.is_empty() {
+                "    FALSE".to_string()
+            } else {
+                terms.join("\n")
+            };
+            self.w(format!("Race ==\n{body}"));
+            self.w("NoDataRace == ~Race");
+            props.push(Property {
+                tla_name: "NoDataRace".into(),
+                kind: PropertyKind::Builtin("NoDataRace"),
+            });
+        }
         self.w("");
         self.w("\\* Contract invariants, checked between calls.");
         for inv in &self.c.invariants {
             let body = contract_expr(&inv.expr);
-            self.w(format!("\\* {}: {}", inv.name, inv.source.replace('\n', " ")));
-            self.w(format!("Inv_{} == (Quiescent /\\ Healthy) => {body}", inv.name));
+            self.w(format!(
+                "\\* {}: {}",
+                inv.name,
+                inv.source.replace('\n', " ")
+            ));
+            self.w(format!(
+                "Inv_{} == (Quiescent /\\ Healthy) => {body}",
+                inv.name
+            ));
             props.push(Property {
                 tla_name: format!("Inv_{}", inv.name),
                 kind: PropertyKind::Contract(inv.name.clone()),

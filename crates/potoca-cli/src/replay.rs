@@ -20,10 +20,16 @@ pub fn sequential_calls(cx: &Counterexample, p: &Prepared) -> Result<Vec<Call>, 
                 if busy.len() > 1 {
                     return Err("the violation needs concurrent calls to interleave in a specific order; a plain test cannot force that schedule (the model trace lists every step)".into());
                 }
-                let proc = p.module.procedure(&s.action).ok_or_else(|| format!("unknown action {}", s.action))?;
+                let proc = p
+                    .module
+                    .procedure(&s.action)
+                    .ok_or_else(|| format!("unknown action {}", s.action))?;
                 let mut args = Vec::new();
                 for prm in &proc.params {
-                    let raw = s.args.get(&prm.name).ok_or_else(|| format!("missing argument {}", prm.name))?;
+                    let raw = s
+                        .args
+                        .get(&prm.name)
+                        .ok_or_else(|| format!("missing argument {}", prm.name))?;
                     let v = match &prm.ty {
                         Type::Int { .. } | Type::Bool => harness::parse_value(raw, &prm.ty),
                         _ => None,
@@ -61,9 +67,19 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
         };
     }
     let timeout = Duration::from_secs(env.project.config.execution.timeout_seconds.max(1));
-    let runs = match harness::run(&p.module, &env.project.root, &p.resolved.initial, std::slice::from_ref(&calls), timeout) {
+    let runs = match harness::run(
+        &p.module,
+        &env.project.root,
+        &p.resolved.initial,
+        std::slice::from_ref(&calls),
+        timeout,
+    ) {
         Ok(r) => r,
-        Err(e) => return Replay::NotRun { reason: e.to_string() },
+        Err(e) => {
+            return Replay::NotRun {
+                reason: e.to_string(),
+            };
+        }
     };
     let Some(run) = runs.into_iter().next() else {
         return Replay::NotRun {
@@ -79,7 +95,9 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
         .map(|s| (s.event.as_str(), Some(&s.state.fields)))
         .collect();
     for (k, obs) in run.calls.iter().enumerate() {
-        let Some((event, model_state)) = model_after.get(k) else { break };
+        let Some((event, model_state)) = model_after.get(k) else {
+            break;
+        };
         let real_panicked = obs.panic.is_some();
         if (*event == "panic") != real_panicked {
             return Replay::Diverged {
@@ -87,7 +105,11 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
                     "call {} ({}): the model {} but the implementation {}",
                     k + 1,
                     calls[k].method,
-                    if *event == "panic" { "panicked" } else { "returned" },
+                    if *event == "panic" {
+                        "panicked"
+                    } else {
+                        "returned"
+                    },
                     match &obs.panic {
                         Some(m) => format!("panicked: {m}"),
                         None => "returned".into(),
@@ -95,20 +117,20 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
                 ),
             };
         }
-        if *event == "return" {
-            if let Some(ms) = model_state {
-                for (field, mv) in ms.iter() {
-                    if let Some(rv) = obs.state.get(field) {
-                        if rv != mv {
-                            return Replay::Diverged {
-                                detail: format!(
-                                    "after call {} ({}), {field} is {rv} in the implementation but {mv} in the model",
-                                    k + 1,
-                                    calls[k].method
-                                ),
-                            };
-                        }
-                    }
+        if *event == "return"
+            && let Some(ms) = model_state
+        {
+            for (field, mv) in ms.iter() {
+                if let Some(rv) = obs.state.get(field)
+                    && rv != mv
+                {
+                    return Replay::Diverged {
+                        detail: format!(
+                            "after call {} ({}), {field} is {rv} in the implementation but {mv} in the model",
+                            k + 1,
+                            calls[k].method
+                        ),
+                    };
                 }
             }
         }
@@ -121,7 +143,11 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
     if property == "NoPanic" {
         return match &last.panic {
             Some(m) => Replay::Confirmed {
-                detail: format!("call {} ({}) panicked on the implementation: {m}", run.calls.len(), calls[run.calls.len() - 1].method),
+                detail: format!(
+                    "call {} ({}) panicked on the implementation: {m}",
+                    run.calls.len(),
+                    calls[run.calls.len() - 1].method
+                ),
             },
             None => Replay::Diverged {
                 detail: "the implementation did not panic".into(),
@@ -159,7 +185,9 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
         Ok(_) => Replay::Diverged {
             detail: format!("{property} holds on the implementation after the same calls"),
         },
-        Err(e) => Replay::NotRun { reason: e.to_string() },
+        Err(e) => Replay::NotRun {
+            reason: e.to_string(),
+        },
     }
 }
 

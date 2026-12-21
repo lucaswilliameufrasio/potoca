@@ -13,3 +13,6 @@ potoca-core = { version = "0.1.0", path = "../potoca-core" }
 potoca-ir = { version = "0.1.0", path = "../potoca-ir" }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
+
+[lints]
+workspace = true

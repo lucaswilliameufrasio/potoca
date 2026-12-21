@@ -12,7 +12,8 @@ use potoca_core::process;
 /// Release of TLC Potoca is tested against, with the published digest of
 /// `tla2tools.jar` (GitHub release asset `digest` field).
 pub const TLC_VERSION: &str = "1.8.0";
-pub const TLC_URL: &str = "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar";
+pub const TLC_URL: &str =
+    "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar";
 pub const TLC_SHA256: &str = "b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,12 +48,19 @@ pub enum Outcome {
     /// Every reachable state satisfies the checked invariants.
     NoError,
     /// An invariant failed; `trace` is TLC's JSON counterexample.
-    Violated { invariant: String, trace: serde_json::Value },
+    Violated {
+        invariant: String,
+        trace: serde_json::Value,
+    },
     /// A value left the range TLC can represent (32-bit integers) or the
     /// model could not represent a Go value. No verdict.
-    OutOfRange { message: String },
+    OutOfRange {
+        message: String,
+    },
     Timeout,
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -91,7 +99,9 @@ pub fn sandbox_available() -> bool {
     if !cfg!(target_os = "linux") {
         return false;
     }
-    let Some(unshare) = process::which("unshare") else { return false };
+    let Some(unshare) = process::which("unshare") else {
+        return false;
+    };
     let mut cmd = process::command(unshare);
     cmd.args(["-rn", "true"]);
     process::run(cmd, Duration::from_secs(5), None)
@@ -100,7 +110,13 @@ pub fn sandbox_available() -> bool {
 }
 
 /// Write the model to `workdir` and run TLC on it.
-pub fn run(cfg: &TlcConfig, workdir: &Path, module: &str, tla: &str, tlc_cfg: &str) -> Result<Run, TlcError> {
+pub fn run(
+    cfg: &TlcConfig,
+    workdir: &Path,
+    module: &str,
+    tla: &str,
+    tlc_cfg: &str,
+) -> Result<Run, TlcError> {
     std::fs::create_dir_all(workdir).map_err(io(workdir))?;
     let tla_path = workdir.join(format!("{module}.tla"));
     let cfg_path = workdir.join(format!("{module}.cfg"));
@@ -247,7 +263,10 @@ fn classify(text: &str, status: Option<i32>, trace_path: &Path) -> Outcome {
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or(serde_json::Value::Null);
-            return Outcome::Violated { invariant: name, trace };
+            return Outcome::Violated {
+                invariant: name,
+                trace,
+            };
         }
     }
     if msgs.iter().any(|m| m.code == MSG_SUCCESS) && status == Some(0) {
@@ -284,14 +303,25 @@ pub fn parse_stats(text: &str) -> Stats {
     for m in messages(text) {
         match m.code {
             MSG_STATS => {
-                // "N states generated, M distinct states found, 0 states left on queue."
-                let parts: Vec<&str> = m.body.split(',').collect();
-                if let Some(p) = parts.first() {
-                    s.generated = first_number(p);
-                }
-                if let Some(p) = parts.get(1) {
-                    s.distinct = first_number(p);
-                }
+                // "N states generated, M distinct states found, 0 states left
+                // on queue." Numbers may carry thousands separators.
+                let body = m.body.replace(['\u{a0}', '\u{202f}'], "");
+                let number_before = |marker: &str| -> Option<u64> {
+                    let idx = body.find(marker)?;
+                    let digits: String = body[..idx]
+                        .trim_end()
+                        .chars()
+                        .rev()
+                        .take_while(|c| c.is_ascii_digit() || *c == ',' || *c == '.' || *c == '\'')
+                        .filter(char::is_ascii_digit)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    digits.parse().ok()
+                };
+                s.generated = number_before("states generated");
+                s.distinct = number_before("distinct states");
             }
             MSG_DEPTH => s.depth = first_number(&m.body),
             MSG_COLLISION => s.fingerprint_collision = Some(m.body.trim().replace('\n', " ")),
@@ -329,7 +359,10 @@ The depth of the complete state graph search is 7.
         assert_eq!(st.generated, Some(1234));
         assert_eq!(st.distinct, Some(56));
         assert_eq!(st.depth, Some(7));
-        assert_eq!(parse_version(SAMPLE).unwrap(), "TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)");
+        assert_eq!(
+            parse_version(SAMPLE).unwrap(),
+            "TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)"
+        );
     }
 
     #[test]
@@ -344,11 +377,17 @@ The depth of the complete state graph search is 7.
     #[test]
     fn overflow_is_never_success() {
         let text = "@!@!@STARTMSG 2178:1 @!@!@\nOverflow when computing 2147483600+100\n@!@!@ENDMSG 2178 @!@!@\n@!@!@STARTMSG 2193:0 @!@!@\nModel checking completed. No error has been found.\n@!@!@ENDMSG 2193 @!@!@\n";
-        assert!(matches!(classify(text, Some(0), Path::new("/x")), Outcome::OutOfRange { .. }));
+        assert!(matches!(
+            classify(text, Some(0), Path::new("/x")),
+            Outcome::OutOfRange { .. }
+        ));
     }
 
     #[test]
     fn missing_success_message_is_an_error() {
-        assert!(matches!(classify("", Some(0), Path::new("/x")), Outcome::Error { .. }));
+        assert!(matches!(
+            classify("", Some(0), Path::new("/x")),
+            Outcome::Error { .. }
+        ));
     }
 }

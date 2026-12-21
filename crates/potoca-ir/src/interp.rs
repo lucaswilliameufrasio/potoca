@@ -7,7 +7,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::{BinOp, Expr, FieldKind, InstrKind, Module, Place, Procedure, Terminator, Type, UnOp, Value};
+use crate::{
+    BinOp, Expr, FieldKind, InstrKind, Module, Place, Procedure, Terminator, Type, UnOp, Value,
+};
 
 /// Shared state: data fields plus the holder of each mutex.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -37,9 +39,14 @@ impl State {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Returned(Vec<Value>),
-    Panicked { message: String, span: crate::Span },
+    Panicked {
+        message: String,
+        span: crate::Span,
+    },
     /// A single thread blocked on a mutex it can never acquire.
-    Deadlock { mutex: String },
+    Deadlock {
+        mutex: String,
+    },
     /// The step budget ran out (unbounded loop).
     OutOfFuel,
 }
@@ -51,7 +58,11 @@ pub enum InterpError {
     #[error("procedure {0} is not supported by the frontend")]
     Unsupported(String),
     #[error("wrong number of arguments for {proc}: expected {expected}, got {got}")]
-    Arity { proc: String, expected: usize, got: usize },
+    Arity {
+        proc: String,
+        expected: usize,
+        got: usize,
+    },
     #[error("type error: {0}")]
     Type(String),
 }
@@ -68,7 +79,10 @@ pub fn wrap(x: i128, ty: &Type) -> Result<i128, InterpError> {
             }
             Ok(v)
         }
-        other => Err(InterpError::Type(format!("cannot wrap into {}", other.describe()))),
+        other => Err(InterpError::Type(format!(
+            "cannot wrap into {}",
+            other.describe()
+        ))),
     }
 }
 
@@ -81,8 +95,16 @@ struct Frame<'a> {
 }
 
 /// Call `name` with `args` on `state`, mutating it. Returns the outcome.
-pub fn call(module: &Module, state: &mut State, name: &str, args: &[Value], fuel: usize) -> Result<Outcome, InterpError> {
-    let proc = module.procedure(name).ok_or_else(|| InterpError::UnknownProcedure(name.into()))?;
+pub fn call(
+    module: &Module,
+    state: &mut State,
+    name: &str,
+    args: &[Value],
+    fuel: usize,
+) -> Result<Outcome, InterpError> {
+    let proc = module
+        .procedure(name)
+        .ok_or_else(|| InterpError::UnknownProcedure(name.into()))?;
     if !proc.supported {
         return Err(InterpError::Unsupported(name.into()));
     }
@@ -95,9 +117,22 @@ pub fn call(module: &Module, state: &mut State, name: &str, args: &[Value], fuel
     }
     let mut frame = Frame {
         proc,
-        args: proc.params.iter().map(|p| p.name.as_str()).zip(args.iter().cloned()).collect(),
-        regs: proc.registers.iter().map(|r| (r.id.clone(), Value::zero(&r.ty))).collect(),
-        locals: proc.locals.iter().map(|l| (l.id.clone(), Value::zero(&l.ty))).collect(),
+        args: proc
+            .params
+            .iter()
+            .map(|p| p.name.as_str())
+            .zip(args.iter().cloned())
+            .collect(),
+        regs: proc
+            .registers
+            .iter()
+            .map(|r| (r.id.clone(), Value::zero(&r.ty)))
+            .collect(),
+        locals: proc
+            .locals
+            .iter()
+            .map(|l| (l.id.clone(), Value::zero(&l.ty)))
+            .collect(),
         defers: Vec::new(),
     };
     let mut block = 0u32;
@@ -133,7 +168,9 @@ pub fn call(module: &Module, state: &mut State, name: &str, args: &[Value], fuel
                 InstrKind::Lock { mutex } => {
                     let held = state.mutexes.entry(mutex.clone()).or_insert(false);
                     if *held {
-                        return Ok(Outcome::Deadlock { mutex: mutex.clone() });
+                        return Ok(Outcome::Deadlock {
+                            mutex: mutex.clone(),
+                        });
                     }
                     *held = true;
                 }
@@ -171,12 +208,19 @@ pub fn call(module: &Module, state: &mut State, name: &str, args: &[Value], fuel
                 else_target,
                 ..
             } => {
-                let t = if as_bool(&eval(&frame, cond)?)? { then_target } else { else_target };
+                let t = if as_bool(&eval(&frame, cond)?)? {
+                    then_target
+                } else {
+                    else_target
+                };
                 apply_moves(&mut frame, &t.moves)?;
                 block = t.block;
             }
             Terminator::Return { values, .. } => {
-                let vals = values.iter().map(|v| eval(&frame, v)).collect::<Result<Vec<_>, _>>()?;
+                let vals = values
+                    .iter()
+                    .map(|v| eval(&frame, v))
+                    .collect::<Result<Vec<_>, _>>()?;
                 return Ok(Outcome::Returned(vals));
             }
             Terminator::Panic { message, span } => {
@@ -207,7 +251,10 @@ fn unlock(state: &mut State, mutex: &str, span: &crate::Span) -> Option<Outcome>
 
 fn apply_moves(frame: &mut Frame<'_>, moves: &[crate::Move]) -> Result<(), InterpError> {
     // Parallel assignment: evaluate all sources first.
-    let vals = moves.iter().map(|m| eval(frame, &m.value)).collect::<Result<Vec<_>, _>>()?;
+    let vals = moves
+        .iter()
+        .map(|m| eval(frame, &m.value))
+        .collect::<Result<Vec<_>, _>>()?;
     for (m, v) in moves.iter().zip(vals) {
         frame.regs.insert(m.dst.clone(), v);
     }
@@ -227,14 +274,21 @@ fn read_place(frame: &Frame<'_>, state: &State, place: &Place) -> Result<Value, 
                 Value::Array(items) => usize::try_from(i)
                     .ok()
                     .and_then(|i| items.get(i).cloned())
-                    .ok_or_else(|| InterpError::Type(format!("index {i} out of range (missing bounds check)"))),
+                    .ok_or_else(|| {
+                        InterpError::Type(format!("index {i} out of range (missing bounds check)"))
+                    }),
                 _ => Err(InterpError::Type("indexing a non-array".into())),
             }
         }
     }
 }
 
-fn write_place(frame: &Frame<'_>, state: &mut State, place: &Place, v: Value) -> Result<(), InterpError> {
+fn write_place(
+    frame: &Frame<'_>,
+    state: &mut State,
+    place: &Place,
+    v: Value,
+) -> Result<(), InterpError> {
     match place {
         Place::Field { field } => {
             state.fields.insert(field.clone(), v);
@@ -247,7 +301,11 @@ fn write_place(frame: &Frame<'_>, state: &mut State, place: &Place, v: Value) ->
                     let slot = usize::try_from(i)
                         .ok()
                         .and_then(|i| items.get_mut(i))
-                        .ok_or_else(|| InterpError::Type(format!("index {i} out of range (missing bounds check)")))?;
+                        .ok_or_else(|| {
+                            InterpError::Type(format!(
+                                "index {i} out of range (missing bounds check)"
+                            ))
+                        })?;
                     *slot = v;
                     Ok(())
                 }
@@ -323,13 +381,17 @@ fn eval(frame: &Frame<'_>, e: &Expr) -> Result<Value, InterpError> {
                 BinOp::Mul => Value::Int(wrap(x * y, ty)?),
                 BinOp::Div => {
                     if y == 0 {
-                        return Err(InterpError::Type("division by zero without panic_if guard".into()));
+                        return Err(InterpError::Type(
+                            "division by zero without panic_if guard".into(),
+                        ));
                     }
                     Value::Int(wrap(x / y, ty)?)
                 }
                 BinOp::Rem => {
                     if y == 0 {
-                        return Err(InterpError::Type("division by zero without panic_if guard".into()));
+                        return Err(InterpError::Type(
+                            "division by zero without panic_if guard".into(),
+                        ));
                     }
                     Value::Int(wrap(x % y, ty)?)
                 }
@@ -349,7 +411,11 @@ mod tests {
     use super::*;
 
     fn int(bits: u8, signed: bool) -> Type {
-        Type::Int { bits, signed, name: None }
+        Type::Int {
+            bits,
+            signed,
+            name: None,
+        }
     }
 
     #[test]
@@ -357,7 +423,10 @@ mod tests {
         assert_eq!(wrap(128, &int(8, true)).unwrap(), -128);
         assert_eq!(wrap(-1, &int(8, false)).unwrap(), 255);
         assert_eq!(wrap(-1, &int(64, false)).unwrap(), (1i128 << 64) - 1);
-        assert_eq!(wrap(i64::MAX as i128 + 1, &int(64, true)).unwrap(), i64::MIN as i128);
+        assert_eq!(
+            wrap(i64::MAX as i128 + 1, &int(64, true)).unwrap(),
+            i64::MIN as i128
+        );
         assert_eq!(wrap(5, &int(32, true)).unwrap(), 5);
     }
 

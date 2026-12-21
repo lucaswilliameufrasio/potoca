@@ -157,7 +157,8 @@ enum Tok {
 }
 
 const SYMBOLS: &[&str] = &[
-    "=>", "==", "!=", "<=", ">=", "&&", "||", "..", "<", ">", "+", "-", "*", "/", "%", "!", "(", ")", "[", "]", ":",
+    "=>", "==", "!=", "<=", ">=", "&&", "||", "..", "<", ">", "+", "-", "*", "/", "%", "!", "(",
+    ")", "[", "]", ":",
 ];
 
 fn lex(src: &str) -> Result<Vec<(Tok, (usize, usize))>, ExprError> {
@@ -176,12 +177,10 @@ fn lex(src: &str) -> Result<Vec<(Tok, (usize, usize))>, ExprError> {
                 i += 1;
             }
             let text: String = src[start..i].chars().filter(|c| *c != '_').collect();
-            let v = text
-                .parse::<i128>()
-                .map_err(|_| ExprError {
-                    message: format!("integer literal {text} is too large"),
-                    span: (start, i),
-                })?;
+            let v = text.parse::<i128>().map_err(|_| ExprError {
+                message: format!("integer literal {text} is too large"),
+                span: (start, i),
+            })?;
             out.push((Tok::Int(v), (start, i)));
             continue;
         }
@@ -199,7 +198,10 @@ fn lex(src: &str) -> Result<Vec<(Tok, (usize, usize))>, ExprError> {
             continue;
         }
         let ch = src[i..].chars().next().unwrap_or('?');
-        return err(format!("unexpected character {ch:?}"), (i, i + ch.len_utf8()));
+        return err(
+            format!("unexpected character {ch:?}"),
+            (i, i + ch.len_utf8()),
+        );
     }
     out.push((Tok::Eof, (src.len(), src.len())));
     Ok(out)
@@ -354,7 +356,10 @@ impl Parser {
         self.bump();
         let r = self.add()?;
         if matches!(self.peek(), Tok::Sym("==" | "!=" | "<" | "<=" | ">" | ">=")) {
-            return err("comparisons do not chain; use `a <= b && b <= c`", self.span());
+            return err(
+                "comparisons do not chain; use `a <= b && b <= c`",
+                self.span(),
+            );
         }
         Ok(Self::bin(op, l, r))
     }
@@ -421,11 +426,23 @@ impl Parser {
     fn primary(&mut self) -> Result<Node, ExprError> {
         let (tok, span) = self.bump();
         match tok {
-            Tok::Int(v) => Ok(Node { syn: Syn::Int(v), span }),
+            Tok::Int(v) => Ok(Node {
+                syn: Syn::Int(v),
+                span,
+            }),
             Tok::Ident(name) => match name.as_str() {
-                "true" => Ok(Node { syn: Syn::Bool(true), span }),
-                "false" => Ok(Node { syn: Syn::Bool(false), span }),
-                "nil" => Ok(Node { syn: Syn::Nil, span }),
+                "true" => Ok(Node {
+                    syn: Syn::Bool(true),
+                    span,
+                }),
+                "false" => Ok(Node {
+                    syn: Syn::Bool(false),
+                    span,
+                }),
+                "nil" => Ok(Node {
+                    syn: Syn::Nil,
+                    span,
+                }),
                 "forall" | "exists" => {
                     let forall = name == "forall";
                     let (var, vspan) = match self.bump() {
@@ -459,7 +476,10 @@ impl Parser {
                     })
                 }
                 "in" => err("unexpected keyword `in`", span),
-                _ => Ok(Node { syn: Syn::Ident(name), span }),
+                _ => Ok(Node {
+                    syn: Syn::Ident(name),
+                    span,
+                }),
             },
             Tok::Sym("(") => {
                 self.enter()?;
@@ -483,7 +503,11 @@ fn parse(src: &str) -> Result<Node, ExprError> {
         return err("expression is longer than 4096 bytes", (0, src.len()));
     }
     let toks = lex(src)?;
-    let mut p = Parser { toks, pos: 0, depth: 0 };
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        depth: 0,
+    };
     let e = p.implies()?;
     if !matches!(p.peek(), Tok::Eof) {
         return err("unexpected trailing input", p.span());
@@ -501,7 +525,11 @@ pub fn compile(src: &str, module: &Module) -> Result<Expr, ExprError> {
 }
 
 fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprError> {
-    let mk = |kind, ty| Expr { kind, ty, span: n.span };
+    let mk = |kind, ty| Expr {
+        kind,
+        ty,
+        span: n.span,
+    };
     match &n.syn {
         Syn::Int(v) => Ok(mk(ExprKind::Int(*v), Ty::Int)),
         Syn::Bool(b) => Ok(mk(ExprKind::Bool(*b), Ty::Bool)),
@@ -514,14 +542,24 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprErro
             let constant = m.constant(name);
             match (field, constant) {
                 (Some(_), Some(_)) => err(
-                    format!("`{name}` is both a field and a constant of the package; rename one of them"),
+                    format!(
+                        "`{name}` is both a field and a constant of the package; rename one of them"
+                    ),
                     n.span,
                 ),
                 (Some(f), None) => match &f.kind {
-                    potoca_ir::FieldKind::Data { ty } => Ok(mk(ExprKind::Field(name.clone()), Ty::from_ir(ty))),
-                    potoca_ir::FieldKind::Mutex => err(format!("`{name}` is a mutex; contracts cannot read locks"), n.span),
+                    potoca_ir::FieldKind::Data { ty } => {
+                        Ok(mk(ExprKind::Field(name.clone()), Ty::from_ir(ty)))
+                    }
+                    potoca_ir::FieldKind::Mutex => err(
+                        format!("`{name}` is a mutex; contracts cannot read locks"),
+                        n.span,
+                    ),
                 },
-                (None, Some(c)) => Ok(mk(ExprKind::Constant(name.clone(), c.value.clone()), Ty::from_ir(&c.ty))),
+                (None, Some(c)) => Ok(mk(
+                    ExprKind::Constant(name.clone(), c.value.clone()),
+                    Ty::from_ir(&c.ty),
+                )),
                 (None, None) => {
                     let known: Vec<&str> = m
                         .state
@@ -545,7 +583,10 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprErro
             let b = check(base, m, scope)?;
             let i = check(idx, m, scope)?;
             let Ty::Array(elem, _) = b.ty.clone() else {
-                return err(format!("cannot index a value of type {}", b.ty.name()), base.span);
+                return err(
+                    format!("cannot index a value of type {}", b.ty.name()),
+                    base.span,
+                );
             };
             expect_ty(&i, &Ty::Int)?;
             Ok(mk(ExprKind::Index(Box::new(b), Box::new(i)), *elem))
@@ -579,7 +620,10 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprErro
                 }
                 Eq | Ne => {
                     if matches!(a.ty, Ty::Array(..)) {
-                        return err("arrays cannot be compared; compare elements with forall", a.span);
+                        return err(
+                            "arrays cannot be compared; compare elements with forall",
+                            a.span,
+                        );
                     }
                     expect_ty(&b, &a.ty)?;
                     Ty::Bool
@@ -600,7 +644,10 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprErro
             body,
         } => {
             if m.field(var).is_some() || m.constant(var).is_some() || scope.contains(var) {
-                return err(format!("quantifier variable `{var}` shadows an existing name"), n.span);
+                return err(
+                    format!("quantifier variable `{var}` shadows an existing name"),
+                    n.span,
+                );
             }
             let lo = check(lo, m, scope)?;
             let hi = check(hi, m, scope)?;
@@ -629,7 +676,10 @@ fn expect_ty(e: &Expr, ty: &Ty) -> Result<(), ExprError> {
     if &e.ty == ty {
         Ok(())
     } else {
-        err(format!("expected {}, found {}", ty.name(), e.ty.name()), e.span)
+        err(
+            format!("expected {}, found {}", ty.name(), e.ty.name()),
+            e.span,
+        )
     }
 }
 
@@ -683,7 +733,11 @@ pub fn eval(e: &Expr, state: &BTreeMap<String, Value>) -> Result<Val, EvalError>
     eval_in(e, state, &mut env)
 }
 
-fn eval_in(e: &Expr, st: &BTreeMap<String, Value>, env: &mut BTreeMap<String, i128>) -> Result<Val, EvalError> {
+fn eval_in(
+    e: &Expr,
+    st: &BTreeMap<String, Value>,
+    env: &mut BTreeMap<String, i128>,
+) -> Result<Val, EvalError> {
     let int = |v: Val| match v {
         Val::Int(i) => Ok(i),
         other => Err(EvalError(format!("expected int, got {other}"))),
@@ -712,7 +766,12 @@ fn eval_in(e: &Expr, st: &BTreeMap<String, Value>, env: &mut BTreeMap<String, i1
                 Val::Array(items) => usize::try_from(idx)
                     .ok()
                     .and_then(|k| items.get(k).cloned())
-                    .ok_or_else(|| EvalError(format!("index {idx} is out of bounds (length {})", items.len()))),
+                    .ok_or_else(|| {
+                        EvalError(format!(
+                            "index {idx} is out of bounds (length {})",
+                            items.len()
+                        ))
+                    }),
                 other => Err(EvalError(format!("cannot index {other}"))),
             }
         }
@@ -764,7 +823,9 @@ fn eval_in(e: &Expr, st: &BTreeMap<String, Value>, env: &mut BTreeMap<String, i1
             let lo = int(eval_in(lo, st, env)?)?;
             let hi = int(eval_in(hi, st, env)?)?;
             if hi - lo > MAX_QUANT_RANGE {
-                return Err(EvalError(format!("quantifier range {lo}..{hi} is too large")));
+                return Err(EvalError(format!(
+                    "quantifier range {lo}..{hi} is too large"
+                )));
             }
             let saved = env.get(var).copied();
             let mut result = *forall;
@@ -822,7 +883,9 @@ fn precedence(op: BinaryOp) -> u8 {
         BinaryOp::Implies => 1,
         BinaryOp::Or => 2,
         BinaryOp::And => 3,
-        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => 4,
+        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+            4
+        }
         BinaryOp::Add | BinaryOp::Sub => 5,
         BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => 6,
     }
@@ -840,13 +903,16 @@ pub fn pretty(e: &Expr) -> String {
                     _ => (p, p + 1),
                 };
                 let s = format!("{} {} {}", go(l, lp, false), op.symbol(), go(r, rp, true));
-                let needs = p < parent || (p == parent && right && !matches!(op, BinaryOp::Implies));
+                let needs =
+                    p < parent || (p == parent && right && !matches!(op, BinaryOp::Implies));
                 if needs { format!("({s})") } else { s }
             }
             ExprKind::Unary(UnaryOp::Neg, x) => format!("-{}", go(x, 7, false)),
             ExprKind::Unary(UnaryOp::Not, x) => format!("!{}", go(x, 7, false)),
             ExprKind::Index(b, i) => format!("{}[{}]", go(b, 8, false), go(i, 0, false)),
-            ExprKind::Quant { .. } => format!("({})", render(e).trim_matches(|c| c == '(' || c == ')')),
+            ExprKind::Quant { .. } => {
+                format!("({})", render(e).trim_matches(|c| c == '(' || c == ')'))
+            }
             _ => render(e),
         }
     }
@@ -863,7 +929,10 @@ pub fn interesting_terms(e: &Expr, out: &mut Vec<Expr>) {
             }
         }
         ExprKind::Binary(op, l, r) => {
-            if matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem) {
+            if matches!(
+                op,
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem
+            ) {
                 // Show the whole arithmetic term once, then its atoms.
                 if !out.iter().any(|x| render(x) == render(e)) {
                     out.push(e.clone());
@@ -993,7 +1062,10 @@ mod tests {
         s.insert("Available".into(), Value::Int(3));
         s.insert("Sold".into(), Value::Int(7));
         s.insert("Open".into(), Value::Bool(true));
-        s.insert("Seats".into(), Value::Array(vec![Value::Int(0), Value::Int(1), Value::Int(1)]));
+        s.insert(
+            "Seats".into(),
+            Value::Array(vec![Value::Int(0), Value::Int(1), Value::Int(1)]),
+        );
         s
     }
 
@@ -1022,12 +1094,32 @@ mod tests {
     #[test]
     fn rejects_unknown_names_and_type_errors() {
         let m = module();
-        assert!(compile("Reserved >= 0", &m).unwrap_err().message.contains("unknown name `Reserved`"));
+        assert!(
+            compile("Reserved >= 0", &m)
+                .unwrap_err()
+                .message
+                .contains("unknown name `Reserved`")
+        );
         assert!(compile("Open + 1", &m).is_err());
-        assert!(compile("mu == 0", &m).unwrap_err().message.contains("mutex"));
-        assert!(compile("Sold / Available", &m).unwrap_err().message.contains("divisor"));
+        assert!(
+            compile("mu == 0", &m)
+                .unwrap_err()
+                .message
+                .contains("mutex")
+        );
+        assert!(
+            compile("Sold / Available", &m)
+                .unwrap_err()
+                .message
+                .contains("divisor")
+        );
         assert!(compile("Sold / 0", &m).is_err());
-        assert!(compile("0 <= Sold <= 10", &m).unwrap_err().message.contains("chain"));
+        assert!(
+            compile("0 <= Sold <= 10", &m)
+                .unwrap_err()
+                .message
+                .contains("chain")
+        );
         assert!(compile("Seats == Seats", &m).is_err());
         assert!(compile("forall Sold in 0..1: true", &m).is_err());
     }
@@ -1035,7 +1127,19 @@ mod tests {
     #[test]
     fn rejects_garbage_without_panicking() {
         let m = module();
-        for src in ["", "(", ")", "Sold <=", "forall", "forall x in", "1 ..", "Sold[", "$", "a b", "((((("] {
+        for src in [
+            "",
+            "(",
+            ")",
+            "Sold <=",
+            "forall",
+            "forall x in",
+            "1 ..",
+            "Sold[",
+            "$",
+            "a b",
+            "(((((",
+        ] {
             assert!(compile(src, &m).is_err(), "{src:?} should fail");
         }
         let deep = "(".repeat(200) + "1" + &")".repeat(200);
@@ -1052,10 +1156,16 @@ mod tests {
     fn pretty_uses_minimal_parentheses() {
         let m = module();
         let p = |s: &str| pretty(&compile(s, &m).unwrap());
-        assert_eq!(p("Available + Sold + 1 == Capacity"), "Available + Sold + 1 == Capacity");
+        assert_eq!(
+            p("Available + Sold + 1 == Capacity"),
+            "Available + Sold + 1 == Capacity"
+        );
         assert_eq!(p("Available - (Sold - 1)"), "Available - (Sold - 1)");
         assert_eq!(p("(Available + Sold) * 2"), "(Available + Sold) * 2");
-        assert_eq!(p("Open && (Sold > 1 || Available < 2)"), "Open && (Sold > 1 || Available < 2)");
+        assert_eq!(
+            p("Open && (Sold > 1 || Available < 2)"),
+            "Open && (Sold > 1 || Available < 2)"
+        );
     }
 
     #[test]

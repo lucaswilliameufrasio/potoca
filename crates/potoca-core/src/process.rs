@@ -79,12 +79,18 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 /// Run `cmd` to completion or until `timeout`, capturing output.
-pub fn run(mut cmd: Command, timeout: Duration, cwd: Option<&Path>) -> Result<Output, ProcessError> {
+pub fn run(
+    mut cmd: Command,
+    timeout: Duration,
+    cwd: Option<&Path>,
+) -> Result<Output, ProcessError> {
     let program = format!("{:?}", cmd.get_program());
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let start = Instant::now();
     let mut child = cmd.spawn().map_err(|source| ProcessError::Spawn {
         program: program.clone(),
@@ -102,10 +108,12 @@ pub fn run(mut cmd: Command, timeout: Duration, cwd: Option<&Path>) -> Result<Ou
         let _ = err.read_to_end(&mut buf);
         buf
     });
-    let waited = child.wait_timeout(timeout).map_err(|source| ProcessError::Io {
-        program: program.clone(),
-        source,
-    })?;
+    let waited = child
+        .wait_timeout(timeout)
+        .map_err(|source| ProcessError::Io {
+            program: program.clone(),
+            source,
+        })?;
     let (status, timed_out) = match waited {
         Some(st) => (st.code(), false),
         None => {

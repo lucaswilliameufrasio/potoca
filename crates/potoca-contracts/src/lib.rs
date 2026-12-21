@@ -146,6 +146,10 @@ pub struct Checks {
     pub no_deadlock: bool,
     #[serde(default = "yes")]
     pub no_overflow: bool,
+    /// With several callers, report two unsynchronised accesses to the same
+    /// field, at least one a write (Go memory model data race).
+    #[serde(default = "yes")]
+    pub no_data_race: bool,
     /// Detect vacuous verification: actions that never change state,
     /// invariants that hold for every value of their fields.
     #[serde(default = "yes")]
@@ -162,6 +166,7 @@ impl Default for Checks {
             no_panic: true,
             no_deadlock: true,
             no_overflow: true,
+            no_data_race: true,
             vacuity: true,
         }
     }
@@ -198,7 +203,10 @@ pub fn parse(file: &str, text: &str) -> Result<ContractFile, ContractError> {
     if c.version != CONTRACT_VERSION {
         return Err(ContractError::Invalid {
             file: file.into(),
-            message: format!("unsupported contract version {} (this Potoca reads version {CONTRACT_VERSION})", c.version),
+            message: format!(
+                "unsupported contract version {} (this Potoca reads version {CONTRACT_VERSION})",
+                c.version
+            ),
         });
     }
     Ok(c)
@@ -278,7 +286,10 @@ fn literal_value(lit: &Literal, ty: &Type, what: &str) -> Result<Value, String> 
         }
         (Literal::List(items), Type::Array { len, elem }) => {
             if items.len() != *len as usize {
-                return Err(format!("{what}: expected {len} elements, found {}", items.len()));
+                return Err(format!(
+                    "{what}: expected {len} elements, found {}",
+                    items.len()
+                ));
             }
             let vals = items
                 .iter()
@@ -287,8 +298,13 @@ fn literal_value(lit: &Literal, ty: &Type, what: &str) -> Result<Value, String> 
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(Value::Array(vals))
         }
-        (_, Type::Error) => Err(format!("{what}: error values cannot be set from a contract")),
-        _ => Err(format!("{what}: expected a value of type {}", ty.describe())),
+        (_, Type::Error) => Err(format!(
+            "{what}: error values cannot be set from a contract"
+        )),
+        _ => Err(format!(
+            "{what}: expected a value of type {}",
+            ty.describe()
+        )),
     }
 }
 
@@ -326,7 +342,9 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
             ))
         })?;
         let FieldKind::Data { ty } = &field.kind else {
-            return Err(invalid(format!("initial: `{name}` is a mutex and starts unlocked")));
+            return Err(invalid(format!(
+                "initial: `{name}` is a mutex and starts unlocked"
+            )));
         };
         let v = literal_value(lit, ty, &format!("initial.{name}")).map_err(invalid)?;
         initial.insert(name.clone(), v);
@@ -343,9 +361,12 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
         if actions.iter().any(|x: &ResolvedAction| x.name == name) {
             return Err(invalid(format!("action `{name}` is listed twice")));
         }
-        let proc = m
-            .procedure(name)
-            .ok_or_else(|| invalid(format!("action `{name}` is not a method of *{}", m.state.name)))?;
+        let proc = m.procedure(name).ok_or_else(|| {
+            invalid(format!(
+                "action `{name}` is not a method of *{}",
+                m.state.name
+            ))
+        })?;
         let specs = match a {
             ActionSpec::Name(_) => BTreeMap::new(),
             ActionSpec::Full { params, .. } => params.clone(),
@@ -372,7 +393,9 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
                         return Err(invalid(format!("{what}: empty range [{lo}, {hi}]")));
                     }
                     if (hi - lo) as u64 >= MAX_DOMAIN as u64 {
-                        return Err(invalid(format!("{what}: range has more than {MAX_DOMAIN} values")));
+                        return Err(invalid(format!(
+                            "{what}: range has more than {MAX_DOMAIN} values"
+                        )));
                     }
                     (*lo..=*hi)
                         .map(|v| literal_value(&Literal::Int(v), &p.ty, &what))
@@ -381,7 +404,9 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
                 }
                 (None, Some(vals)) => {
                     if vals.is_empty() {
-                        return Err(invalid(format!("{what}: `values` is empty (the action could never be called)")));
+                        return Err(invalid(format!(
+                            "{what}: `values` is empty (the action could never be called)"
+                        )));
                     }
                     if vals.len() > MAX_DOMAIN {
                         return Err(invalid(format!("{what}: more than {MAX_DOMAIN} values")));
@@ -391,11 +416,17 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
                         .collect::<Result<_, _>>()
                         .map_err(invalid)?
                 }
-                _ => return Err(invalid(format!("{what}: give exactly one of `range` or `values`"))),
+                _ => {
+                    return Err(invalid(format!(
+                        "{what}: give exactly one of `range` or `values`"
+                    )));
+                }
             };
             if let Some(clock) = &spec.clock {
                 if !matches!(p.ty, Type::Int { .. }) {
-                    return Err(invalid(format!("{what}: only integer parameters can follow a clock")));
+                    return Err(invalid(format!(
+                        "{what}: only integer parameters can follow a clock"
+                    )));
                 }
                 let mut ints: Vec<i128> = values
                     .iter()
@@ -432,7 +463,9 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
     }
 
     if c.model.callers == 0 || c.model.callers > MAX_CALLERS {
-        return Err(invalid(format!("model.callers must be between 1 and {MAX_CALLERS}")));
+        return Err(invalid(format!(
+            "model.callers must be between 1 and {MAX_CALLERS}"
+        )));
     }
     if c.model.max_calls == Some(0) {
         return Err(invalid("model.max_calls must be at least 1".into()));
@@ -447,8 +480,14 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
                 inv.name
             )));
         }
-        if invariants.iter().any(|x: &ResolvedInvariant| x.name == inv.name) {
-            return Err(invalid(format!("invariant `{}` is declared twice", inv.name)));
+        if invariants
+            .iter()
+            .any(|x: &ResolvedInvariant| x.name == inv.name)
+        {
+            return Err(invalid(format!(
+                "invariant `{}` is declared twice",
+                inv.name
+            )));
         }
         let e = expr::compile(&inv.assert, m).map_err(|e| ContractError::Expression {
             file: file.into(),

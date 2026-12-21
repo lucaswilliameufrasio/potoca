@@ -20,7 +20,10 @@ pub fn data_dir() -> PathBuf {
 }
 
 pub fn default_jar_path() -> PathBuf {
-    data_dir().join("tools/tlc").join(tlc::TLC_VERSION).join("tla2tools.jar")
+    data_dir()
+        .join("tools/tlc")
+        .join(tlc::TLC_VERSION)
+        .join("tla2tools.jar")
 }
 
 pub fn sha256_file(p: &Path) -> std::io::Result<String> {
@@ -45,7 +48,11 @@ pub fn locate_jar(configured: Option<&str>, root: &Path) -> Option<PathBuf> {
 pub fn locate_java(configured: Option<&str>) -> Option<PathBuf> {
     if let Some(c) = configured {
         let p = PathBuf::from(c);
-        return if p.is_file() { Some(p) } else { process::which(c) };
+        return if p.is_file() {
+            Some(p)
+        } else {
+            process::which(c)
+        };
     }
     if let Some(home) = std::env::var_os("JAVA_HOME") {
         let p = PathBuf::from(home).join("bin/java");
@@ -65,13 +72,21 @@ pub fn java_major(java: &Path) -> Option<u32> {
     let quoted = text.split('"').nth(1)?;
     let mut parts = quoted.split('.');
     let first: u32 = parts.next()?.parse().ok()?;
-    if first == 1 { parts.next()?.parse().ok() } else { Some(first) }
+    if first == 1 {
+        parts.next()?.parse().ok()
+    } else {
+        Some(first)
+    }
 }
 
 /// Download the pinned TLC release and verify its SHA-256 digest.
 pub fn install_tlc() -> Result<PathBuf, String> {
     let dest = default_jar_path();
-    if dest.is_file() && sha256_file(&dest).map(|h| h == tlc::TLC_SHA256).unwrap_or(false) {
+    if dest.is_file()
+        && sha256_file(&dest)
+            .map(|h| h == tlc::TLC_SHA256)
+            .unwrap_or(false)
+    {
         return Ok(dest);
     }
     let curl = process::which("curl").ok_or("`curl` is required to download TLC")?;
@@ -79,9 +94,17 @@ pub fn install_tlc() -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let partial = dir.join("tla2tools.jar.partial");
     let mut cmd = process::command(curl);
-    cmd.args(["--fail", "--location", "--silent", "--show-error", "--proto", "=https", "--output"])
-        .arg(&partial)
-        .arg(tlc::TLC_URL);
+    cmd.args([
+        "--fail",
+        "--location",
+        "--silent",
+        "--show-error",
+        "--proto",
+        "=https",
+        "--output",
+    ])
+    .arg(&partial)
+    .arg(tlc::TLC_URL);
     let out = process::run(cmd, Duration::from_secs(600), None).map_err(|e| e.to_string())?;
     if !out.success() {
         let _ = std::fs::remove_file(&partial);

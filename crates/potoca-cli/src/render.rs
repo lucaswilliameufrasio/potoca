@@ -17,7 +17,11 @@ impl Style {
     }
 
     fn paint(&self, code: &str, s: &str) -> String {
-        if self.color { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() }
+        if self.color {
+            format!("\x1b[{code}m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
     }
 
     pub fn status(&self, s: Status) -> String {
@@ -41,7 +45,10 @@ impl Style {
 }
 
 fn kv(map: &std::collections::BTreeMap<String, String>) -> String {
-    map.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ")
+    map.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn changes(step: &TraceStep) -> String {
@@ -59,7 +66,14 @@ fn call_text(s: &TraceStep) -> String {
 
 /// Render a counterexample. Sequential traces are folded per call unless
 /// `detailed`; concurrent traces always show every atomic step.
-pub fn counterexample(out: &mut String, cx: &Counterexample, concurrent: bool, detailed: bool, st: &Style, indent: &str) {
+pub fn counterexample(
+    out: &mut String,
+    cx: &Counterexample,
+    concurrent: bool,
+    detailed: bool,
+    st: &Style,
+    indent: &str,
+) {
     let _ = writeln!(out, "{indent}initial: {}", kv(&cx.initial.fields));
     if concurrent || detailed {
         for s in &cx.steps {
@@ -70,7 +84,11 @@ pub fn counterexample(out: &mut String, cx: &Counterexample, concurrent: bool, d
                     s.action,
                     s.returned.clone().unwrap_or_default().join(", ")
                 ),
-                "panic" => format!("{} {}", s.action, s.returned.clone().unwrap_or_default().join(", ")),
+                "panic" => format!(
+                    "{} {}",
+                    s.action,
+                    s.returned.clone().unwrap_or_default().join(", ")
+                ),
                 _ => format!("{} step", s.action),
             };
             let loc = s
@@ -85,18 +103,44 @@ pub fn counterexample(out: &mut String, cx: &Counterexample, concurrent: bool, d
                 s.index,
                 s.caller,
                 st.dim(&loc),
-                if ch.is_empty() { String::new() } else { format!("  {ch}") }
+                if ch.is_empty() {
+                    String::new()
+                } else {
+                    format!("  {ch}")
+                }
             );
         }
     } else {
         let mut n = 0;
-        let mut cur: Option<(&TraceStep, Vec<String>, std::collections::BTreeMap<String, (String, String)>)> = None;
-        let flush = |out: &mut String, n: &mut usize, cur: &mut Option<(&TraceStep, Vec<String>, std::collections::BTreeMap<String, (String, String)>)>, ret: String| {
+        let mut cur: Option<(
+            &TraceStep,
+            Vec<String>,
+            std::collections::BTreeMap<String, (String, String)>,
+        )> = None;
+        let flush = |out: &mut String,
+                     n: &mut usize,
+                     cur: &mut Option<(
+            &TraceStep,
+            Vec<String>,
+            std::collections::BTreeMap<String, (String, String)>,
+        )>,
+                     ret: String| {
             if let Some((call, lines, ch)) = cur.take() {
                 *n += 1;
-                let ch: Vec<String> = ch.iter().map(|(k, (a, b))| format!("{k} {a}→{b}")).collect();
-                let file = call.location.as_ref().map(|l| l.file.clone()).unwrap_or_default();
-                let loc = if lines.is_empty() { String::new() } else { format!("{file}:{}", lines.join(",")) };
+                let ch: Vec<String> = ch
+                    .iter()
+                    .map(|(k, (a, b))| format!("{k} {a}→{b}"))
+                    .collect();
+                let file = call
+                    .location
+                    .as_ref()
+                    .map(|l| l.file.clone())
+                    .unwrap_or_default();
+                let loc = if lines.is_empty() {
+                    String::new()
+                } else {
+                    format!("{file}:{}", lines.join(","))
+                };
                 let _ = writeln!(
                     out,
                     "{indent}{:>3}. {:<26} → {:<28} {}  {}",
@@ -113,12 +157,12 @@ pub fn counterexample(out: &mut String, cx: &Counterexample, concurrent: bool, d
                 "call" => cur = Some((s, Vec::new(), Default::default())),
                 "step" | "return" | "panic" => {
                     if let Some((_, lines, ch)) = cur.as_mut() {
-                        if !s.changes.is_empty() {
-                            if let Some(l) = &s.location {
-                                let line = l.line.to_string();
-                                if !lines.contains(&line) {
-                                    lines.push(line);
-                                }
+                        if !s.changes.is_empty()
+                            && let Some(l) = &s.location
+                        {
+                            let line = l.line.to_string();
+                            if !lines.contains(&line) {
+                                lines.push(line);
                             }
                         }
                         for (k, (a, b)) in &s.changes {
@@ -138,14 +182,21 @@ pub fn counterexample(out: &mut String, cx: &Counterexample, concurrent: bool, d
         flush(out, &mut n, &mut cur, "(in progress)".into());
     }
     if !cx.evaluation.is_empty() {
-        let ev: Vec<String> = cx.evaluation.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+        let ev: Vec<String> = cx
+            .evaluation
+            .iter()
+            .map(|(k, v)| format!("{k} = {v}"))
+            .collect();
         let _ = writeln!(out, "{indent}in the violating state: {}", ev.join(", "));
     }
 }
 
 fn replay_text(r: &Replay, st: &Style) -> String {
     match r {
-        Replay::Confirmed { detail } => format!("{} — {detail}", st.paint("31;1", "CONFIRMED on the implementation")),
+        Replay::Confirmed { detail } => format!(
+            "{} — {detail}",
+            st.paint("31;1", "CONFIRMED on the implementation")
+        ),
         Replay::Diverged { detail } => format!(
             "{} — {detail} (the extracted model does not match the code: please report this)",
             st.paint("33", "DIVERGED")
@@ -155,8 +206,18 @@ fn replay_text(r: &Replay, st: &Style) -> String {
     }
 }
 
-pub fn property(out: &mut String, r: &ContractResult, p: &PropertyResult, st: &Style, detailed: bool) {
-    let expr = p.expression.as_deref().map(|e| format!("  {}", st.dim(e))).unwrap_or_default();
+pub fn property(
+    out: &mut String,
+    r: &ContractResult,
+    p: &PropertyResult,
+    st: &Style,
+    detailed: bool,
+) {
+    let expr = p
+        .expression
+        .as_deref()
+        .map(|e| format!("  {}", st.dim(e)))
+        .unwrap_or_default();
     let _ = writeln!(out, "  {} {}{expr}", st.status(p.status), p.name);
     if let Some(m) = &p.message {
         for line in m.lines() {
@@ -185,7 +246,13 @@ pub fn property(out: &mut String, r: &ContractResult, p: &PropertyResult, st: &S
 
 pub fn contract(r: &ContractResult, st: &Style, verbose: bool, detailed: bool) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "{} {}  {}", st.status(r.status), st.bold(&r.contract), st.dim(&r.contract_file));
+    let _ = writeln!(
+        out,
+        "{} {}  {}",
+        st.status(r.status),
+        st.bold(&r.contract),
+        st.dim(&r.contract_file)
+    );
     let _ = writeln!(
         out,
         "  {}",
@@ -200,8 +267,16 @@ pub fn contract(r: &ContractResult, st: &Style, verbose: bool, detailed: bool) -
     for p in &r.properties {
         property(&mut out, r, p, st, detailed);
     }
-    let errors: Vec<_> = r.diagnostics.iter().filter(|d| d.severity != "note").collect();
-    for d in if verbose { r.diagnostics.iter().collect() } else { errors } {
+    let errors: Vec<_> = r
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity != "note")
+        .collect();
+    for d in if verbose {
+        r.diagnostics.iter().collect()
+    } else {
+        errors
+    } {
         let loc = d
             .location
             .as_ref()
@@ -214,8 +289,12 @@ pub fn contract(r: &ContractResult, st: &Style, verbose: bool, detailed: bool) -
         let _ = writeln!(
             out,
             "  explored {} distinct states ({} generated), depth {}, {}, {} caller(s), {:.1}s",
-            e.distinct_states.map(|v| v.to_string()).unwrap_or("?".into()),
-            e.states_generated.map(|v| v.to_string()).unwrap_or("?".into()),
+            e.distinct_states
+                .map(|v| v.to_string())
+                .unwrap_or("?".into()),
+            e.states_generated
+                .map(|v| v.to_string())
+                .unwrap_or("?".into()),
             e.depth.map(|v| v.to_string()).unwrap_or("?".into()),
             match e.max_calls {
                 Some(n) => format!("bounded to {n} calls"),
@@ -231,7 +310,15 @@ pub fn contract(r: &ContractResult, st: &Style, verbose: bool, detailed: bool) -
             let _ = writeln!(out, "    - {a}");
         }
     } else if !r.assumptions.is_empty() {
-        let _ = writeln!(out, "  {}", st.dim(&format!("{} assumptions apply: potoca explain {}", r.assumptions.len(), r.id)));
+        let _ = writeln!(
+            out,
+            "  {}",
+            st.dim(&format!(
+                "{} assumptions apply: potoca explain {}",
+                r.assumptions.len(),
+                r.id
+            ))
+        );
     }
     if r.status == Status::Violated {
         let _ = writeln!(out, "  reproduce: {}", r.reproduce);

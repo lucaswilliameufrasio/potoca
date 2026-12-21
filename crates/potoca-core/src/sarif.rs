@@ -26,20 +26,19 @@ pub fn to_sarif(results: &[ContractResult], tool_version: &str) -> Value {
                 "shortDescription": { "text": p.expression.clone().unwrap_or_else(|| p.name.clone()) },
                 "properties": { "origin": p.origin, "contract_file": r.contract_file },
             }));
-            let Some(level) = level(p.status) else { continue };
+            let Some(level) = level(p.status) else {
+                continue;
+            };
             let mut text = format!("{} {}: {}", p.status, r.contract, p.name);
             if let Some(m) = &p.message {
                 text.push_str(&format!(" — {m}"));
             }
             text.push_str(&format!(" (reproduce: {})", r.reproduce));
-            let loc = p
-                .location
-                .clone()
-                .or_else(|| {
-                    p.counterexample
-                        .as_ref()
-                        .and_then(|c| c.steps.iter().rev().find_map(|s| s.location.clone()))
-                });
+            let loc = p.location.clone().or_else(|| {
+                p.counterexample
+                    .as_ref()
+                    .and_then(|c| c.steps.iter().rev().find_map(|s| s.location.clone()))
+            });
             let mut res = json!({
                 "ruleId": rule_id,
                 "level": level,

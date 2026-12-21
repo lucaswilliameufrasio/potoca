@@ -53,7 +53,10 @@ pub enum Type {
     /// An opaque error value: `nil` or a named error.
     Error,
     /// Fixed-length array of scalar elements.
-    Array { len: u32, elem: Box<Type> },
+    Array {
+        len: u32,
+        elem: Box<Type>,
+    },
 }
 
 impl Type {
@@ -287,10 +290,15 @@ pub struct Instr {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "place", rename_all = "snake_case")]
 pub enum Place {
-    Field { field: String },
+    Field {
+        field: String,
+    },
     /// `field[index]` on an array field. The frontend emits a bounds check
     /// (`panic_if`) before every indexed access.
-    Index { field: String, index: Expr },
+    Index {
+        field: String,
+        index: Expr,
+    },
 }
 
 impl Place {
@@ -476,7 +484,11 @@ pub enum ValidationError {
     #[error("unsupported protocol version {found} (expected {expected})")]
     Protocol { found: u32, expected: u32 },
     #[error("procedure {proc}: block {block} jumps to missing block {target}")]
-    MissingBlock { proc: String, block: u32, target: u32 },
+    MissingBlock {
+        proc: String,
+        block: u32,
+        target: u32,
+    },
     #[error("procedure {proc}: unknown register {reg}")]
     UnknownRegister { proc: String, reg: String },
     #[error("procedure {proc}: unknown local {local}")]
@@ -512,7 +524,9 @@ fn validate_procedure(m: &Module, p: &Procedure) -> Result<(), ValidationError> 
     let n = p.blocks.len() as u32;
     for (i, b) in p.blocks.iter().enumerate() {
         if b.id != i as u32 {
-            return Err(ValidationError::BlockOrder { proc: p.name.clone() });
+            return Err(ValidationError::BlockOrder {
+                proc: p.name.clone(),
+            });
         }
     }
     let check_target = |b: &Block, t: &Target| -> Result<(), ValidationError> {
@@ -605,10 +619,12 @@ fn check_local(p: &Procedure, id: &str) -> Result<(), ValidationError> {
 }
 
 fn check_place(m: &Module, p: &Procedure, place: &Place) -> Result<(), ValidationError> {
-    let field = m.field(place.field()).ok_or_else(|| ValidationError::UnknownField {
-        proc: p.name.clone(),
-        field: place.field().into(),
-    })?;
+    let field = m
+        .field(place.field())
+        .ok_or_else(|| ValidationError::UnknownField {
+            proc: p.name.clone(),
+            field: place.field().into(),
+        })?;
     if matches!(field.kind, FieldKind::Mutex) {
         return Err(ValidationError::UnknownField {
             proc: p.name.clone(),
@@ -638,6 +654,7 @@ fn check_mutex(m: &Module, p: &Procedure, name: &str) -> Result<(), ValidationEr
     }
 }
 
+#[allow(clippy::only_used_in_recursion)]
 fn check_expr(m: &Module, p: &Procedure, e: &Expr) -> Result<(), ValidationError> {
     match e {
         Expr::Const { .. } => Ok(()),

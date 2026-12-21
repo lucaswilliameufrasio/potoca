@@ -25,12 +25,25 @@ pub fn run(env: &Env, file: &Path, max: Option<usize>, min_score: u32) -> Result
     };
     let tlc_cfg = env.tlc.as_ref().map_err(|e| e.clone())?;
     let frontend = env.frontend.as_ref().map_err(|e| e.clone())?;
-    let actions: Vec<String> = prep.resolved.actions.iter().map(|a| a.name.clone()).collect();
+    let actions: Vec<String> = prep
+        .resolved
+        .actions
+        .iter()
+        .map(|a| a.name.clone())
+        .collect();
     let target = &prep.parsed.target;
     let mutants = frontend
-        .mutants(&env.project.root, &target.package, &target.type_name, &actions)
+        .mutants(
+            &env.project.root,
+            &target.package,
+            &target.type_name,
+            &actions,
+        )
         .map_err(|e| e.to_string())?;
-    let mutants: Vec<_> = mutants.into_iter().take(max.unwrap_or(usize::MAX)).collect();
+    let mutants: Vec<_> = mutants
+        .into_iter()
+        .take(max.unwrap_or(usize::MAX))
+        .collect();
     println!(
         "mutation testing {} ({} mutants of {}.{})",
         prep.rel,
@@ -39,7 +52,7 @@ pub fn run(env: &Env, file: &Path, max: Option<usize>, min_score: u32) -> Result
         prep.module.state.name
     );
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let (mut killed, mut survived, mut invalid) = (0, 0, 0);
+    let (mut killed, mut survived, mut invalid) = (0usize, 0usize, 0usize);
     for m in &mutants {
         let verdict = (|| -> Verdict {
             let Ok(src) = std::fs::read_to_string(&m.file) else {
@@ -52,10 +65,18 @@ pub fn run(env: &Env, file: &Path, max: Option<usize>, min_score: u32) -> Result
             if std::fs::write(&mfile, mutated).is_err() {
                 return Verdict::Invalid("cannot write mutant".into());
             }
-            let Ok(overlay) = potoca_go::write_overlay(tmp.path(), &[(PathBuf::from(&m.file), mfile)]) else {
+            let Ok(overlay) =
+                potoca_go::write_overlay(tmp.path(), &[(PathBuf::from(&m.file), mfile)])
+            else {
                 return Verdict::Invalid("cannot write overlay".into());
             };
-            let module = match frontend.extract(&env.project.root, &target.package, &target.type_name, &actions, Some(&overlay)) {
+            let module = match frontend.extract(
+                &env.project.root,
+                &target.package,
+                &target.type_name,
+                &actions,
+                Some(&overlay),
+            ) {
                 Ok(module) => module,
                 Err(e) => return Verdict::Invalid(first_line(&e.to_string())),
             };
@@ -77,9 +98,17 @@ pub fn run(env: &Env, file: &Path, max: Option<usize>, min_score: u32) -> Result
                 .map(|x| x.tla_name.as_str())
                 .collect();
             let dir = tmp.path().join(format!("tlc-{}", m.id));
-            match tlc::run(tlc_cfg, &dir, &model.module_name, &model.tla, &model.cfg(&names)) {
+            match tlc::run(
+                tlc_cfg,
+                &dir,
+                &model.module_name,
+                &model.tla,
+                &model.cfg(&names),
+            ) {
                 Ok(run) => match run.outcome {
-                    Outcome::Violated { invariant, .. } => Verdict::Killed(invariant.trim_start_matches("Inv_").to_string()),
+                    Outcome::Violated { invariant, .. } => {
+                        Verdict::Killed(invariant.trim_start_matches("Inv_").to_string())
+                    }
                     Outcome::NoError => Verdict::Survived,
                     Outcome::OutOfRange { .. } => Verdict::Killed("integer range exceeded".into()),
                     Outcome::Timeout => Verdict::Invalid(Status::Timeout.to_string()),
@@ -88,14 +117,22 @@ pub fn run(env: &Env, file: &Path, max: Option<usize>, min_score: u32) -> Result
                 Err(e) => Verdict::Invalid(e.to_string()),
             }
         })();
-        let rel = Path::new(&m.file).strip_prefix(&env.project.root).unwrap_or(Path::new(&m.file)).display().to_string();
+        let rel = Path::new(&m.file)
+            .strip_prefix(&env.project.root)
+            .unwrap_or(Path::new(&m.file))
+            .display()
+            .to_string();
         let desc = format!(
             "{}:{} {} `{}` → `{}`",
             rel,
             m.line,
             m.method,
             m.original.replace('\n', " "),
-            if m.replacement.is_empty() { "<deleted>" } else { &m.replacement }
+            if m.replacement.is_empty() {
+                "<deleted>"
+            } else {
+                &m.replacement
+            }
         );
         match &verdict {
             Verdict::Killed(by) => {
@@ -113,11 +150,18 @@ pub fn run(env: &Env, file: &Path, max: Option<usize>, min_score: u32) -> Result
         }
     }
     let valid = killed + survived;
-    let score = if valid == 0 { 100 } else { killed * 100 / valid };
-    println!("\nmutation score: {score}% ({killed} killed, {survived} survived, {invalid} invalid)");
+    let score = (killed * 100).checked_div(valid).unwrap_or(100);
+    println!(
+        "\nmutation score: {score}% ({killed} killed, {survived} survived, {invalid} invalid)"
+    );
     Ok(if score < min_score as usize { 1 } else { 0 })
 }
 
 fn first_line(s: &str) -> String {
-    s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(160).collect()
+    s.lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .chars()
+        .take(160)
+        .collect()
 }

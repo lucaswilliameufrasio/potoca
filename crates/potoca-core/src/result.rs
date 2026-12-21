@@ -48,7 +48,10 @@ impl Status {
     pub fn is_success(self) -> bool {
         matches!(
             self,
-            Status::Proven | Status::ModelChecked | Status::BoundedVerified | Status::PropertyTested
+            Status::Proven
+                | Status::ModelChecked
+                | Status::BoundedVerified
+                | Status::PropertyTested
         )
     }
 
@@ -56,7 +59,10 @@ impl Status {
     /// 0 = holds, 1 = violated, 2 = no verdict, 4 = tool error.
     pub fn exit_code(self) -> i32 {
         match self {
-            Status::Proven | Status::ModelChecked | Status::BoundedVerified | Status::PropertyTested => 0,
+            Status::Proven
+            | Status::ModelChecked
+            | Status::BoundedVerified
+            | Status::PropertyTested => 0,
             Status::Violated => 1,
             Status::Inconclusive | Status::Unsupported | Status::Timeout => 2,
             Status::Error => 4,
@@ -138,13 +144,21 @@ impl Counterexample {
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Replay {
     /// The implementation reached the same violation.
-    Confirmed { detail: String },
+    Confirmed {
+        detail: String,
+    },
     /// The implementation diverged from the model (a frontend bug).
-    Diverged { detail: String },
+    Diverged {
+        detail: String,
+    },
     /// Replay is not possible for this trace (e.g. it needs a specific
     /// interleaving of concurrent calls).
-    NotReplayable { reason: String },
-    NotRun { reason: String },
+    NotReplayable {
+        reason: String,
+    },
+    NotRun {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -214,8 +228,14 @@ impl ContractResult {
     /// Aggregate status: the worst property status, where an error beats a
     /// timeout, which beats an unsupported construct, which beats a violation...
     pub fn aggregate(properties: &[PropertyResult]) -> Status {
+        // A passing conformance test is a separate signal about the
+        // extraction; it must not downgrade an exhaustive verdict. A failing
+        // one does count.
         properties
             .iter()
+            .filter(|p| {
+                !(p.name == "Conformance" && p.origin == "builtin" && p.status.is_success())
+            })
             .map(|p| p.status)
             .max_by_key(|s| s.severity_rank())
             .unwrap_or(Status::Inconclusive)
@@ -259,14 +279,16 @@ mod tests {
 
     #[test]
     fn inconclusive_never_aggregates_to_success() {
-        let s = ContractResult::aggregate(&[prop(Status::ModelChecked), prop(Status::Inconclusive)]);
+        let s =
+            ContractResult::aggregate(&[prop(Status::ModelChecked), prop(Status::Inconclusive)]);
         assert_eq!(s, Status::Inconclusive);
         assert!(!s.is_success());
     }
 
     #[test]
     fn bounded_never_upgrades_to_exhaustive() {
-        let s = ContractResult::aggregate(&[prop(Status::ModelChecked), prop(Status::BoundedVerified)]);
+        let s =
+            ContractResult::aggregate(&[prop(Status::ModelChecked), prop(Status::BoundedVerified)]);
         assert_eq!(s, Status::BoundedVerified);
     }
 
@@ -278,12 +300,31 @@ mod tests {
     }
 
     #[test]
+    fn passing_conformance_does_not_downgrade() {
+        let mut c = prop(Status::PropertyTested);
+        c.name = "Conformance".into();
+        c.origin = "builtin".into();
+        assert_eq!(
+            ContractResult::aggregate(&[prop(Status::ModelChecked), c.clone()]),
+            Status::ModelChecked
+        );
+        c.status = Status::Error;
+        assert_eq!(
+            ContractResult::aggregate(&[prop(Status::ModelChecked), c]),
+            Status::Error
+        );
+    }
+
+    #[test]
     fn empty_is_inconclusive() {
         assert_eq!(ContractResult::aggregate(&[]), Status::Inconclusive);
     }
 
     #[test]
     fn statuses_serialize_in_screaming_case() {
-        assert_eq!(serde_json::to_string(&Status::BoundedVerified).unwrap(), "\"BOUNDED_VERIFIED\"");
+        assert_eq!(
+            serde_json::to_string(&Status::BoundedVerified).unwrap(),
+            "\"BOUNDED_VERIFIED\""
+        );
     }
 }

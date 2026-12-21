@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use potoca_contracts::{ContractFile, Resolved, expr};
 use potoca_core::{
-    ContractResult, Counterexample, Diagnostic, Exploration, PropertyResult, RESULT_FORMAT_VERSION, Replay, SourceLocation,
-    Status, Subject,
+    ContractResult, Counterexample, Diagnostic, Exploration, PropertyResult, RESULT_FORMAT_VERSION,
+    Replay, SourceLocation, Status, Subject,
 };
 use potoca_go::Frontend;
 use potoca_ir::{Module, Severity};
@@ -33,7 +33,6 @@ pub struct Env {
 
 /// A contract loaded and checked against its code.
 pub struct Prepared {
-    pub file: PathBuf,
     pub rel: String,
     pub text: String,
     pub parsed: ContractFile,
@@ -89,7 +88,15 @@ pub fn reproduce_cmd(id: &str) -> String {
     format!("potoca reproduce {id}")
 }
 
-fn bare_result(rel: &str, name: &str, target: &str, id: String, status: Status, message: String, diags: Vec<Diagnostic>) -> ContractResult {
+fn bare_result(
+    rel: &str,
+    name: &str,
+    target: &str,
+    id: String,
+    status: Status,
+    message: String,
+    diags: Vec<Diagnostic>,
+) -> ContractResult {
     ContractResult {
         format_version: RESULT_FORMAT_VERSION,
         reproduce: reproduce_cmd(&id),
@@ -121,21 +128,32 @@ fn bare_result(rel: &str, name: &str, target: &str, id: String, status: Status, 
 /// Load a contract, extract its target and resolve every reference.
 pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
     let rel = env.project.relative(file);
-    let fail = |status: Status, name: &str, target: &str, message: String, diags: Vec<Diagnostic>| {
-        let id = result_id(&message, "", &env.tlc_fingerprint);
-        PrepareError::Result(Box::new(bare_result(&rel, name, target, id, status, message, diags)))
-    };
+    let fail =
+        |status: Status, name: &str, target: &str, message: String, diags: Vec<Diagnostic>| {
+            let id = result_id(&message, "", &env.tlc_fingerprint);
+            PrepareError::Result(Box::new(bare_result(
+                &rel, name, target, id, status, message, diags,
+            )))
+        };
     let default_name = potoca_contracts::default_name(&rel);
-    let text = std::fs::read_to_string(file).map_err(|e| fail(Status::Error, &default_name, "", e.to_string(), vec![]))?;
-    let parsed = potoca_contracts::parse(&rel, &text).map_err(|e| fail(Status::Error, &default_name, "", e.to_string(), vec![]))?;
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| fail(Status::Error, &default_name, "", e.to_string(), vec![]))?;
+    let parsed = potoca_contracts::parse(&rel, &text)
+        .map_err(|e| fail(Status::Error, &default_name, "", e.to_string(), vec![]))?;
     let name = parsed.name.clone().unwrap_or(default_name);
-    let target = format!("{}.{} ({})", parsed.target.package, parsed.target.type_name, parsed.target.language);
+    let target = format!(
+        "{}.{} ({})",
+        parsed.target.package, parsed.target.type_name, parsed.target.language
+    );
     if parsed.target.language != "go" {
         return Err(fail(
             Status::Unsupported,
             &name,
             &target,
-            format!("language `{}` has no frontend yet (V0.1 supports go)", parsed.target.language),
+            format!(
+                "language `{}` has no frontend yet (V0.1 supports go)",
+                parsed.target.language
+            ),
             vec![],
         ));
     }
@@ -143,9 +161,19 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
         .frontend
         .as_ref()
         .map_err(|e| fail(Status::Error, &name, &target, e.clone(), vec![]))?;
-    let actions: Vec<String> = parsed.actions.iter().map(|a| a.name().to_string()).collect();
+    let actions: Vec<String> = parsed
+        .actions
+        .iter()
+        .map(|a| a.name().to_string())
+        .collect();
     let module = frontend
-        .extract(&env.project.root, &parsed.target.package, &parsed.target.type_name, &actions, None)
+        .extract(
+            &env.project.root,
+            &parsed.target.package,
+            &parsed.target.type_name,
+            &actions,
+            None,
+        )
         .map_err(|e| fail(Status::Error, &name, &target, e.to_string(), vec![]))?;
     let diags = module_diagnostics(&module, &actions);
     let unsupported: Vec<String> = module
@@ -160,19 +188,33 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
             "action(s) {} use Go constructs outside the supported subset; nothing was verified (see diagnostics)",
             unsupported.join(", ")
         );
-        return Err(PrepareError::Result(Box::new(bare_result(&rel, &name, &target, id, Status::Unsupported, msg, diags))));
+        return Err(PrepareError::Result(Box::new(bare_result(
+            &rel,
+            &name,
+            &target,
+            id,
+            Status::Unsupported,
+            msg,
+            diags,
+        ))));
     }
     let resolved = potoca_contracts::resolve(&rel, &parsed, &module).map_err(|e| {
         let msg = match &e {
             potoca_contracts::ContractError::Expression {
-                source_text, span, message, ..
-            } => format!("{e}\n    {source_text}\n    {}{} {message}", " ".repeat(span.0), "^".repeat((span.1 - span.0).max(1))),
+                source_text,
+                span,
+                message,
+                ..
+            } => format!(
+                "{e}\n    {source_text}\n    {}{} {message}",
+                " ".repeat(span.0),
+                "^".repeat((span.1 - span.0).max(1))
+            ),
             _ => e.to_string(),
         };
         fail(Status::Error, &name, &target, msg, diags.clone())
     })?;
     Ok(Prepared {
-        file: file.to_path_buf(),
         rel,
         text,
         parsed,
@@ -184,7 +226,12 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
 fn describe_domain(d: &potoca_contracts::Domain) -> String {
     let vals: Vec<String> = d.values.iter().map(|v| v.to_string()).collect();
     let mut s = if vals.len() > 6 {
-        format!("{{{}, …, {}}} ({} values)", vals[0], vals[vals.len() - 1], vals.len())
+        format!(
+            "{{{}, …, {}}} ({} values)",
+            vals[0],
+            vals[vals.len() - 1],
+            vals.len()
+        )
     } else {
         format!("{{{}}}", vals.join(", "))
     };
@@ -215,16 +262,28 @@ pub fn assumptions(p: &Prepared) -> Vec<String> {
         if act.params.is_empty() {
             doms.push(format!("{}()", act.name));
         } else {
-            let ps: Vec<String> = act.params.iter().map(|(n, d)| format!("{n} ∈ {}", describe_domain(d))).collect();
+            let ps: Vec<String> = act
+                .params
+                .iter()
+                .map(|(n, d)| format!("{n} ∈ {}", describe_domain(d)))
+                .collect();
             doms.push(format!("{}({})", act.name, ps.join(", ")));
         }
     }
-    a.push(format!("Clients call only these actions, with these arguments: {}.", doms.join("; ")));
+    a.push(format!(
+        "Clients call only these actions, with these arguments: {}.",
+        doms.join("; ")
+    ));
     let init: Vec<String> = r.initial.iter().map(|(k, v)| format!("{k}={v}")).collect();
     a.push(format!("Initial state: {}.", init.join(", ")));
     match r.max_calls {
-        Some(n) => a.push(format!("Exploration is bounded to {n} calls in total: longer behaviours were not checked.")),
-        None => a.push("Exploration is exhaustive over every reachable state of the model (no call bound).".into()),
+        Some(n) => a.push(format!(
+            "Exploration is bounded to {n} calls in total: longer behaviours were not checked."
+        )),
+        None => a.push(
+            "Exploration is exhaustive over every reachable state of the model (no call bound)."
+                .into(),
+        ),
     }
     a.push("Contract invariants are checked between calls (no call in progress) and before any crash; built-in properties are checked in every state.".into());
     a.push("Integers follow Go's fixed-width semantics; a value outside TLC's 32-bit range stops the run with an INCONCLUSIVE verdict.".into());
@@ -240,7 +299,10 @@ pub fn assumptions(p: &Prepared) -> Vec<String> {
 }
 
 /// Values of interesting sub-terms of a violated invariant in the final state.
-fn evaluate_terms(e: &expr::Expr, st: &BTreeMap<String, potoca_ir::Value>) -> Vec<(String, String)> {
+fn evaluate_terms(
+    e: &expr::Expr,
+    st: &BTreeMap<String, potoca_ir::Value>,
+) -> Vec<(String, String)> {
     let mut terms = Vec::new();
     expr::interesting_terms(e, &mut terms);
     let mut out = Vec::new();
@@ -253,7 +315,10 @@ fn evaluate_terms(e: &expr::Expr, st: &BTreeMap<String, potoca_ir::Value>) -> Ve
 }
 
 /// Parse the rendered final state of a trace back into IR values.
-fn trace_state_values(cx: &Counterexample, m: &Module) -> Option<BTreeMap<String, potoca_ir::Value>> {
+fn trace_state_values(
+    cx: &Counterexample,
+    m: &Module,
+) -> Option<BTreeMap<String, potoca_ir::Value>> {
     let last = cx.steps.last().map(|s| &s.state).unwrap_or(&cx.initial);
     potoca_go::harness::parse_state(&last.fields, m)
 }
@@ -277,28 +342,79 @@ fn check_properties(
 ) {
     let _ = env;
     let r = &p.resolved;
-    let success = if r.max_calls.is_some() { Status::BoundedVerified } else { Status::ModelChecked };
-    let mut remaining: Vec<&codegen::Property> = model.properties.iter().filter(|x| !matches!(x.kind, PropertyKind::Witness(_))).collect();
+    let mut success = if r.max_calls.is_some() {
+        Status::BoundedVerified
+    } else {
+        Status::ModelChecked
+    };
+    let mut remaining: Vec<codegen::Property> = model
+        .properties
+        .iter()
+        .filter(|x| !matches!(x.kind, PropertyKind::Witness(_)))
+        .cloned()
+        .collect();
+    let mut current = model.clone();
     let mut run_no = 0;
     let mut pruned: Vec<String> = Vec::new();
     let mut pruned_labels: Vec<String> = Vec::new();
+    let mut longest_trace = 0usize;
+    let mut auto_bound: Option<u32> = None;
+    let mut raced = false;
     while !remaining.is_empty() {
         run_no += 1;
+        // With concurrent callers, buggy code can diverge without ever
+        // returning to a quiescent state, so pruning at quiescent states may
+        // not terminate. Re-runs after a violation are then bounded.
+        if !pruned.is_empty() && r.callers > 1 && r.max_calls.is_none() && auto_bound.is_none() {
+            let bound = ((longest_trace * 2).max(6)) as u32;
+            if let Ok(m) = codegen::generate(
+                &p.module,
+                r,
+                codegen::Options {
+                    track_changes: false,
+                    max_calls: Some(bound),
+                },
+            ) {
+                current = m;
+                auto_bound = Some(bound);
+                success = Status::BoundedVerified;
+            }
+        }
+        let model = &current;
         let names: Vec<&str> = remaining.iter().map(|x| x.tla_name.as_str()).collect();
         let prune: Vec<&str> = pruned.iter().map(String::as_str).collect();
         let cfg = model.cfg_pruned(&names, &prune);
-        let conditional = (!pruned_labels.is_empty()).then(|| {
-            format!(
-                "conditional: checked on every behaviour up to the point where it first violates {}",
-                pruned_labels.join(", ")
-            )
+        let conditional = (!pruned_labels.is_empty() || raced).then(|| {
+            let mut parts = Vec::new();
+            if !pruned_labels.is_empty() {
+                let mut m = format!(
+                    "checked on every behaviour up to the point where it first violates {}",
+                    pruned_labels.join(", ")
+                );
+                if let Some(b) = auto_bound {
+                    m.push_str(&format!("; bounded to {b} calls after that violation"));
+                }
+                parts.push(m);
+            }
+            if raced {
+                parts.push(
+                    "the code has a data race, so this covers sequentially consistent interleavings only; Go may produce other results".to_string(),
+                );
+            }
+            format!("conditional: {}", parts.join("; "))
         });
         let dir = workdir.join(format!("run{run_no}"));
         let run = match tlc::run(tlc_cfg, &dir, &model.module_name, &model.tla, &cfg) {
             Ok(run) => run,
             Err(e) => {
                 for prop in remaining.drain(..) {
-                    results.push(prop_result(p, prop, Status::Error, Some(e.to_string()), None));
+                    results.push(prop_result(
+                        p,
+                        &prop,
+                        Status::Error,
+                        Some(e.to_string()),
+                        None,
+                    ));
                 }
                 break;
             }
@@ -311,50 +427,83 @@ fn check_properties(
             ex.distinct_states = run.stats.distinct.or(ex.distinct_states);
             ex.depth = run.stats.depth.or(ex.depth);
         }
-        if let Some(fp) = &run.stats.fingerprint_collision {
-            if !summary.notes.iter().any(|n| n.contains("fingerprint")) {
-                summary.notes.push(format!("TLC fingerprint collision probability: {fp}"));
-            }
+        if let Some(fp) = &run.stats.fingerprint_collision
+            && !summary.notes.iter().any(|n| n.contains("fingerprint"))
+        {
+            summary
+                .notes
+                .push(format!("TLC fingerprint collision probability: {fp}"));
         }
         if !run.sandboxed && !summary.notes.iter().any(|n| n.contains("sandbox")) {
-            summary.notes.push("TLC ran without the network sandbox (unshare unavailable or disabled).".into());
+            summary.notes.push(
+                "TLC ran without the network sandbox (unshare unavailable or disabled).".into(),
+            );
         }
         match run.outcome {
             Outcome::NoError => {
                 for prop in remaining.drain(..) {
-                    results.push(prop_result(p, prop, success, conditional.clone(), None));
+                    results.push(prop_result(p, &prop, success, conditional.clone(), None));
                 }
             }
             Outcome::Violated { invariant, trace } => {
                 let Some(idx) = remaining.iter().position(|x| x.tla_name == invariant) else {
                     for prop in remaining.drain(..) {
-                        results.push(prop_result(p, prop, Status::Error, Some(format!("TLC reported unknown invariant {invariant}")), None));
+                        results.push(prop_result(
+                            p,
+                            &prop,
+                            Status::Error,
+                            Some(format!("TLC reported unknown invariant {invariant}")),
+                            None,
+                        ));
                     }
                     break;
                 };
                 let prop = remaining.remove(idx);
-                pruned.push(prop.tla_name.clone());
-                pruned_labels.push(prop.tla_name.trim_start_matches("Inv_").to_string());
+                let prop = &prop;
+                // A race is a fact about the schedule, not a bad state: keep
+                // exploring racy behaviours so their consequences show up.
+                if prop.tla_name == "NoDataRace" {
+                    raced = true;
+                } else {
+                    pruned.push(prop.tla_name.clone());
+                    pruned_labels.push(prop.tla_name.trim_start_matches("Inv_").to_string());
+                }
                 let cx = potoca_tlaplus::trace::convert(&trace, &p.module, r.callers > 1);
                 match cx {
                     Ok(mut cx) => {
+                        longest_trace = longest_trace.max(cx.calls().len());
                         let mut message = None;
-                        if let PropertyKind::Contract(name) = &prop.kind {
-                            if let (Some(inv), Some(st)) = (r.invariants.iter().find(|i| &i.name == name), trace_state_values(&cx, &p.module)) {
-                                cx.evaluation = evaluate_terms(&inv.expr, &st);
-                            }
+                        if let PropertyKind::Contract(name) = &prop.kind
+                            && let (Some(inv), Some(st)) = (
+                                r.invariants.iter().find(|i| &i.name == name),
+                                trace_state_values(&cx, &p.module),
+                            )
+                        {
+                            cx.evaluation = evaluate_terms(&inv.expr, &st);
                         }
                         if let PropertyKind::Builtin(b) = &prop.kind {
                             message = Some(builtin_message(b, &cx));
                         }
                         results.push(prop_result(p, prop, Status::Violated, message, Some(cx)));
                     }
-                    Err(e) => results.push(prop_result(p, prop, Status::Error, Some(format!("violated, but the trace could not be read: {e}")), None)),
+                    Err(e) => results.push(prop_result(
+                        p,
+                        prop,
+                        Status::Error,
+                        Some(format!("violated, but the trace could not be read: {e}")),
+                        None,
+                    )),
                 }
             }
             Outcome::OutOfRange { message } => {
                 for prop in remaining.drain(..) {
-                    results.push(prop_result(p, prop, Status::Inconclusive, Some(message.clone()), None));
+                    results.push(prop_result(
+                        p,
+                        &prop,
+                        Status::Inconclusive,
+                        Some(message.clone()),
+                        None,
+                    ));
                 }
             }
             Outcome::Timeout => {
@@ -363,13 +512,19 @@ fn check_properties(
                     tlc_cfg.timeout.as_secs()
                 );
                 for prop in remaining.drain(..) {
-                    results.push(prop_result(p, prop, Status::Timeout, Some(msg.clone()), None));
+                    results.push(prop_result(
+                        p,
+                        &prop,
+                        Status::Timeout,
+                        Some(msg.clone()),
+                        None,
+                    ));
                 }
             }
             Outcome::Error { message } => {
                 let m = format!("{message}\n(model kept in {})", dir.display());
                 for prop in remaining.drain(..) {
-                    results.push(prop_result(p, prop, Status::Error, Some(m.clone()), None));
+                    results.push(prop_result(p, &prop, Status::Error, Some(m.clone()), None));
                 }
             }
         }
@@ -386,23 +541,37 @@ fn builtin_message(name: &str, cx: &Counterexample) -> String {
         "NoOverflow" => "an integer operation overflows (Go wraps silently)".into(),
         "NoDeadlock" => "every running call is blocked on a mutex".into(),
         "NoLockLeak" => "a call returned while still holding a mutex".into(),
+        "NoDataRace" => "two calls can access the same field at the same time, at least one of them writing, with no synchronisation between them (a data race: Go does not guarantee the result)".into(),
         _ => name.into(),
     }
 }
 
-fn prop_result(p: &Prepared, prop: &codegen::Property, status: Status, message: Option<String>, cx: Option<Counterexample>) -> PropertyResult {
+fn prop_result(
+    p: &Prepared,
+    prop: &codegen::Property,
+    status: Status,
+    message: Option<String>,
+    cx: Option<Counterexample>,
+) -> PropertyResult {
     let (name, origin, expression) = match &prop.kind {
         PropertyKind::Contract(n) => (
             n.clone(),
             "contract",
-            p.resolved.invariants.iter().find(|i| &i.name == n).map(|i| i.source.clone()),
+            p.resolved
+                .invariants
+                .iter()
+                .find(|i| &i.name == n)
+                .map(|i| i.source.clone()),
         ),
         PropertyKind::Builtin(b) => (b.to_string(), "builtin", None),
         PropertyKind::Witness(a) => (format!("ActionEffective({a})"), "vacuity", None),
     };
     let location = match &prop.kind {
         PropertyKind::Contract(_) => None,
-        _ => cx.as_ref().and_then(|c| c.steps.last()).and_then(|s| s.location.clone()),
+        _ => cx
+            .as_ref()
+            .and_then(|c| c.steps.last())
+            .and_then(|s| s.location.clone()),
     };
     PropertyResult {
         name,
@@ -431,13 +600,21 @@ pub fn trivial_invariants(r: &Resolved, m: &Module) -> Vec<Diagnostic> {
         let mut ok = true;
         for f in &fields {
             let Some(field) = m.field(f) else { continue };
-            let potoca_ir::FieldKind::Data { ty } = &field.kind else { continue };
+            let potoca_ir::FieldKind::Data { ty } = &field.kind else {
+                continue;
+            };
             let vals: Vec<potoca_ir::Value> = match ty {
                 potoca_ir::Type::Int { .. } => {
                     let (lo, hi) = ty.int_range().expect("int");
-                    candidates.iter().filter(|v| **v >= lo && **v <= hi).map(|v| potoca_ir::Value::Int(*v)).collect()
+                    candidates
+                        .iter()
+                        .filter(|v| **v >= lo && **v <= hi)
+                        .map(|v| potoca_ir::Value::Int(*v))
+                        .collect()
                 }
-                potoca_ir::Type::Bool => vec![potoca_ir::Value::Bool(false), potoca_ir::Value::Bool(true)],
+                potoca_ir::Type::Bool => {
+                    vec![potoca_ir::Value::Bool(false), potoca_ir::Value::Bool(true)]
+                }
                 _ => {
                     ok = false;
                     break;
@@ -492,7 +669,11 @@ pub fn trivial_invariants(r: &Resolved, m: &Module) -> Vec<Diagnostic> {
             out.push(Diagnostic {
                 code: "contract.unsatisfiable-invariant".into(),
                 severity: "warning".into(),
-                message: format!("invariant {} is false for every sampled value of {}", inv.name, fields.join(", ")),
+                message: format!(
+                    "invariant {} is false for every sampled value of {}",
+                    inv.name,
+                    fields.join(", ")
+                ),
                 location: None,
             });
         }
@@ -519,21 +700,23 @@ fn collect_literals(e: &expr::Expr, out: &mut Vec<i128>) {
     }
 }
 
-pub struct VerifyOptions {
-    pub keep_models: bool,
-}
-
 /// Verify one prepared contract.
-pub fn verify(env: &Env, p: &Prepared, _opts: &VerifyOptions) -> ContractResult {
+pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
     let started = Instant::now();
     let r = &p.resolved;
     let actions: Vec<String> = r.actions.iter().map(|a| a.name.clone()).collect();
     let id = result_id(&p.text, &p.module.source_hash, &env.tlc_fingerprint);
-    let target = format!("{}.{} ({})", p.parsed.target.package, p.parsed.target.type_name, p.parsed.target.language);
+    let target = format!(
+        "{}.{} ({})",
+        p.parsed.target.package, p.parsed.target.type_name, p.parsed.target.language
+    );
     let mut diagnostics = module_diagnostics(&p.module, &actions);
     diagnostics.extend(trivial_invariants(r, &p.module));
     let mut inputs = BTreeMap::new();
-    inputs.insert("contract".into(), format!("sha256:{}", hex::encode(Sha256::digest(p.text.as_bytes()))));
+    inputs.insert(
+        "contract".into(),
+        format!("sha256:{}", hex::encode(Sha256::digest(p.text.as_bytes()))),
+    );
     inputs.insert("source".into(), p.module.source_hash.clone());
     inputs.insert("tlc".into(), env.tlc_fingerprint.clone());
     inputs.insert("potoca".into(), env!("CARGO_PKG_VERSION").into());
@@ -551,7 +734,10 @@ pub fn verify(env: &Env, p: &Prepared, _opts: &VerifyOptions) -> ContractResult 
     let workdir = env.project.output_dir().join("models").join(&r.name);
     let _ = std::fs::remove_dir_all(&workdir);
 
-    match (&env.tlc, codegen::generate(&p.module, r, codegen::Options::default())) {
+    match (
+        &env.tlc,
+        codegen::generate(&p.module, r, codegen::Options::default()),
+    ) {
         (Err(e), _) => {
             properties.push(PropertyResult {
                 name: "backend".into(),
@@ -580,10 +766,28 @@ pub fn verify(env: &Env, p: &Prepared, _opts: &VerifyOptions) -> ContractResult 
         }
         (Ok(tlc_cfg), Ok(model)) => {
             let _ = std::fs::create_dir_all(&workdir);
-            let _ = std::fs::write(workdir.join(format!("{}.tla", model.module_name)), &model.tla);
-            let all: Vec<&str> = model.properties.iter().map(|x| x.tla_name.as_str()).collect();
-            let _ = std::fs::write(workdir.join(format!("{}.cfg", model.module_name)), model.cfg(&all));
-            check_properties(env, tlc_cfg, p, &model, &workdir, &mut properties, &mut summary);
+            let _ = std::fs::write(
+                workdir.join(format!("{}.tla", model.module_name)),
+                &model.tla,
+            );
+            let all: Vec<&str> = model
+                .properties
+                .iter()
+                .map(|x| x.tla_name.as_str())
+                .collect();
+            let _ = std::fs::write(
+                workdir.join(format!("{}.cfg", model.module_name)),
+                model.cfg(&all),
+            );
+            check_properties(
+                env,
+                tlc_cfg,
+                p,
+                &model,
+                &workdir,
+                &mut properties,
+                &mut summary,
+            );
 
             // Vacuity guards against false confidence, so it only matters when
             // every property holds.
@@ -597,14 +801,14 @@ pub fn verify(env: &Env, p: &Prepared, _opts: &VerifyOptions) -> ContractResult 
     // Replay counterexamples on the implementation.
     if env.allow_exec {
         for prop in properties.iter_mut() {
-            if prop.status == Status::Violated {
-                if let Some(cx) = &prop.counterexample {
-                    let rep = replay::replay(env, p, &prop.name, cx);
-                    if matches!(rep, Replay::Confirmed { .. }) {
-                        prop.subject = Subject::Implementation;
-                    }
-                    prop.replay = Some(rep);
+            if prop.status == Status::Violated
+                && let Some(cx) = &prop.counterexample
+            {
+                let rep = replay::replay(env, p, &prop.name, cx);
+                if matches!(rep, Replay::Confirmed { .. }) {
+                    prop.subject = Subject::Implementation;
                 }
+                prop.replay = Some(rep);
             }
         }
         if env.conformance {
@@ -644,8 +848,21 @@ pub fn verify(env: &Env, p: &Prepared, _opts: &VerifyOptions) -> ContractResult 
 
 /// Vacuity: an action that never changes state in any reachable behaviour
 /// usually means the contract's domains or initial state make it useless.
-fn vacuity(tlc_cfg: &TlcConfig, p: &Prepared, workdir: &Path, results: &mut Vec<PropertyResult>, summary: &mut TlcSummary) {
-    let model = match codegen::generate(&p.module, &p.resolved, codegen::Options { track_changes: true }) {
+fn vacuity(
+    tlc_cfg: &TlcConfig,
+    p: &Prepared,
+    workdir: &Path,
+    results: &mut Vec<PropertyResult>,
+    summary: &mut TlcSummary,
+) {
+    let model = match codegen::generate(
+        &p.module,
+        &p.resolved,
+        codegen::Options {
+            track_changes: true,
+            max_calls: None,
+        },
+    ) {
         Ok(m) => m,
         Err(_) => return,
     };
@@ -659,7 +876,15 @@ fn vacuity(tlc_cfg: &TlcConfig, p: &Prepared, workdir: &Path, results: &mut Vec<
         run_no += 1;
         let names: Vec<&str> = remaining.iter().map(|x| x.tla_name.as_str()).collect();
         let dir = workdir.join(format!("vacuity{run_no}"));
-        let Ok(run) = tlc::run(tlc_cfg, &dir, &model.module_name, &model.tla, &model.cfg(&names)) else { return };
+        let Ok(run) = tlc::run(
+            tlc_cfg,
+            &dir,
+            &model.module_name,
+            &model.tla,
+            &model.cfg(&names),
+        ) else {
+            return;
+        };
         summary.exploration.duration_ms += run.elapsed.as_millis();
         match run.outcome {
             Outcome::Violated { invariant, .. } => {

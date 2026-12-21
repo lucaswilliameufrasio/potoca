@@ -30,7 +30,9 @@ pub struct Change {
 
 fn domain_set(d: &DomainSpec) -> Option<BTreeSet<String>> {
     match (&d.range, &d.values) {
-        (Some([lo, hi]), None) if hi >= lo && (hi - lo) < 100_000 => Some((*lo..=*hi).map(|v| v.to_string()).collect()),
+        (Some([lo, hi]), None) if hi >= lo && (hi - lo) < 100_000 => {
+            Some((*lo..=*hi).map(|v| v.to_string()).collect())
+        }
         (None, Some(vals)) => Some(vals.iter().map(lit).collect()),
         _ => None,
     }
@@ -41,7 +43,9 @@ fn lit(l: &Literal) -> String {
         Literal::Bool(b) => b.to_string(),
         Literal::Int(i) => i.to_string(),
         Literal::UInt(u) => u.to_string(),
-        Literal::List(items) => format!("[{}]", items.iter().map(lit).collect::<Vec<_>>().join(",")),
+        Literal::List(items) => {
+            format!("[{}]", items.iter().map(lit).collect::<Vec<_>>().join(","))
+        }
     }
 }
 
@@ -58,12 +62,21 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
     let mut push = |impact, what: String| out.push(Change { impact, what });
 
     if old.target != new.target {
-        push(Impact::Modified, format!("target changed from {:?} to {:?}", old.target, new.target));
+        push(
+            Impact::Modified,
+            format!("target changed from {:?} to {:?}", old.target, new.target),
+        );
     }
     for (k, v) in &old.initial {
         match new.initial.get(k) {
-            None => push(Impact::Modified, format!("initial value of {k} removed (now the zero value)")),
-            Some(n) if n != v => push(Impact::Modified, format!("initial value of {k} changed from {} to {}", lit(v), lit(n))),
+            None => push(
+                Impact::Modified,
+                format!("initial value of {k} removed (now the zero value)"),
+            ),
+            Some(n) if n != v => push(
+                Impact::Modified,
+                format!("initial value of {k} changed from {} to {}", lit(v), lit(n)),
+            ),
             _ => {}
         }
     }
@@ -73,13 +86,22 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
 
     for a in &old.actions {
         let Some(b) = new.actions.iter().find(|b| b.name() == a.name()) else {
-            push(Impact::Weakening, format!("action {} removed: its behaviours are no longer explored", a.name()));
+            push(
+                Impact::Weakening,
+                format!(
+                    "action {} removed: its behaviours are no longer explored",
+                    a.name()
+                ),
+            );
             continue;
         };
         let (pa, pb) = (params(a), params(b));
         for (p, da) in &pa {
             let Some(db) = pb.get(p) else {
-                push(Impact::Modified, format!("action {}: domain of {p} removed", a.name()));
+                push(
+                    Impact::Modified,
+                    format!("action {}: domain of {p} removed", a.name()),
+                );
                 continue;
             };
             match (domain_set(da), domain_set(db)) {
@@ -89,46 +111,84 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
                     if !lost.is_empty() {
                         push(
                             Impact::Weakening,
-                            format!("action {}: values of {p} no longer explored: {}", a.name(), lost.join(", ")),
+                            format!(
+                                "action {}: values of {p} no longer explored: {}",
+                                a.name(),
+                                lost.join(", ")
+                            ),
                         );
                     }
                     if !gained.is_empty() {
                         push(
                             Impact::Strengthening,
-                            format!("action {}: new values of {p}: {}", a.name(), gained.join(", ")),
+                            format!(
+                                "action {}: new values of {p}: {}",
+                                a.name(),
+                                gained.join(", ")
+                            ),
                         );
                     }
                 }
-                _ => push(Impact::Modified, format!("action {}: domain of {p} changed", a.name())),
+                _ => push(
+                    Impact::Modified,
+                    format!("action {}: domain of {p} changed", a.name()),
+                ),
             }
             if da.clock != db.clock {
                 push(
                     Impact::Modified,
-                    format!("action {}: clock of {p} changed from {:?} to {:?}", a.name(), da.clock, db.clock),
+                    format!(
+                        "action {}: clock of {p} changed from {:?} to {:?}",
+                        a.name(),
+                        da.clock,
+                        db.clock
+                    ),
                 );
             }
         }
     }
-    for b in new.actions.iter().filter(|b| !old.actions.iter().any(|a| a.name() == b.name())) {
+    for b in new
+        .actions
+        .iter()
+        .filter(|b| !old.actions.iter().any(|a| a.name() == b.name()))
+    {
         push(Impact::Strengthening, format!("action {} added", b.name()));
     }
 
     if new.model.callers < old.model.callers {
         push(
             Impact::Weakening,
-            format!("concurrent callers reduced from {} to {}", old.model.callers, new.model.callers),
+            format!(
+                "concurrent callers reduced from {} to {}",
+                old.model.callers, new.model.callers
+            ),
         );
     } else if new.model.callers > old.model.callers {
         push(
             Impact::Strengthening,
-            format!("concurrent callers increased from {} to {}", old.model.callers, new.model.callers),
+            format!(
+                "concurrent callers increased from {} to {}",
+                old.model.callers, new.model.callers
+            ),
         );
     }
     match (old.model.max_calls, new.model.max_calls) {
-        (None, Some(n)) => push(Impact::Weakening, format!("exploration bounded to {n} calls (was exhaustive)")),
-        (Some(a), Some(b)) if b < a => push(Impact::Weakening, format!("call bound reduced from {a} to {b}")),
-        (Some(a), Some(b)) if b > a => push(Impact::Strengthening, format!("call bound increased from {a} to {b}")),
-        (Some(a), None) => push(Impact::Strengthening, format!("call bound {a} removed (now exhaustive)")),
+        (None, Some(n)) => push(
+            Impact::Weakening,
+            format!("exploration bounded to {n} calls (was exhaustive)"),
+        ),
+        (Some(a), Some(b)) if b < a => push(
+            Impact::Weakening,
+            format!("call bound reduced from {a} to {b}"),
+        ),
+        (Some(a), Some(b)) if b > a => push(
+            Impact::Strengthening,
+            format!("call bound increased from {a} to {b}"),
+        ),
+        (Some(a), None) => push(
+            Impact::Strengthening,
+            format!("call bound {a} removed (now exhaustive)"),
+        ),
         _ => {}
     }
 
@@ -137,32 +197,63 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
             None => push(Impact::Weakening, format!("invariant {} removed", inv.name)),
             Some(n) if normalize(&n.assert) != normalize(&inv.assert) => push(
                 Impact::Modified,
-                format!("invariant {} changed from `{}` to `{}`", inv.name, inv.assert, n.assert),
+                format!(
+                    "invariant {} changed from `{}` to `{}`",
+                    inv.name, inv.assert, n.assert
+                ),
             ),
             _ => {}
         }
     }
-    for n in new.invariants.iter().filter(|n| !old.invariants.iter().any(|o| o.name == n.name)) {
+    for n in new
+        .invariants
+        .iter()
+        .filter(|n| !old.invariants.iter().any(|o| o.name == n.name))
+    {
         push(Impact::Strengthening, format!("invariant {} added", n.name));
     }
 
     let checks = [
         ("no_panic", old.checks.no_panic, new.checks.no_panic),
-        ("no_deadlock", old.checks.no_deadlock, new.checks.no_deadlock),
-        ("no_overflow", old.checks.no_overflow, new.checks.no_overflow),
+        (
+            "no_deadlock",
+            old.checks.no_deadlock,
+            new.checks.no_deadlock,
+        ),
+        (
+            "no_overflow",
+            old.checks.no_overflow,
+            new.checks.no_overflow,
+        ),
+        (
+            "no_data_race",
+            old.checks.no_data_race,
+            new.checks.no_data_race,
+        ),
         ("vacuity", old.checks.vacuity, new.checks.vacuity),
     ];
     for (name, a, b) in checks {
         if a && !b {
             push(Impact::Weakening, format!("built-in check {name} disabled"));
         } else if !a && b {
-            push(Impact::Strengthening, format!("built-in check {name} enabled"));
+            push(
+                Impact::Strengthening,
+                format!("built-in check {name} enabled"),
+            );
         }
     }
-    for a in new.assumptions.iter().filter(|a| !old.assumptions.contains(a)) {
+    for a in new
+        .assumptions
+        .iter()
+        .filter(|a| !old.assumptions.contains(a))
+    {
         push(Impact::Weakening, format!("assumption added: {a}"));
     }
-    for a in old.assumptions.iter().filter(|a| !new.assumptions.contains(a)) {
+    for a in old
+        .assumptions
+        .iter()
+        .filter(|a| !new.assumptions.contains(a))
+    {
         push(Impact::Strengthening, format!("assumption removed: {a}"));
     }
     out.sort_by(|a, b| a.impact.cmp(&b.impact).then(a.what.cmp(&b.what)));
@@ -207,19 +298,36 @@ invariants:
             .replace("range: [1, 3]", "range: [1, 1]")
             .replace("  - Confirm\n", "")
             .replace("callers: 2", "callers: 1, max_calls: 4")
-            .replace("  - { name: NonNegative, assert: \"Available >= 0\" }\n", "")
+            .replace(
+                "  - { name: NonNegative, assert: \"Available >= 0\" }\n",
+                "",
+            )
             .replace("Sold <= 3", "Sold <= 30")
             + "checks: { no_overflow: false }\nassumptions: [\"never called\"]\n";
         let cs = changes(&weakened);
-        let weak: Vec<_> = cs.iter().filter(|c| c.impact == Impact::Weakening).map(|c| c.what.as_str()).collect();
-        assert!(weak.iter().any(|w| w.contains("values of qty no longer explored: 2, 3")), "{weak:?}");
+        let weak: Vec<_> = cs
+            .iter()
+            .filter(|c| c.impact == Impact::Weakening)
+            .map(|c| c.what.as_str())
+            .collect();
+        assert!(
+            weak.iter()
+                .any(|w| w.contains("values of qty no longer explored: 2, 3")),
+            "{weak:?}"
+        );
         assert!(weak.iter().any(|w| w.contains("action Confirm removed")));
         assert!(weak.iter().any(|w| w.contains("callers reduced")));
         assert!(weak.iter().any(|w| w.contains("bounded to 4 calls")));
-        assert!(weak.iter().any(|w| w.contains("invariant NonNegative removed")));
+        assert!(
+            weak.iter()
+                .any(|w| w.contains("invariant NonNegative removed"))
+        );
         assert!(weak.iter().any(|w| w.contains("no_overflow disabled")));
         assert!(weak.iter().any(|w| w.contains("assumption added")));
-        assert!(cs.iter().any(|c| c.impact == Impact::Modified && c.what.contains("NoOverselling changed")));
+        assert!(
+            cs.iter()
+                .any(|c| c.impact == Impact::Modified && c.what.contains("NoOverselling changed"))
+        );
     }
 
     #[test]

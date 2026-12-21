@@ -25,15 +25,35 @@ pub fn render(v: &J, module: &Module) -> String {
             },
             None => format!("{s:?}"),
         },
-        J::Array(items) => format!("[{}]", items.iter().map(|x| render(x, module)).collect::<Vec<_>>().join(", ")),
+        J::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(|x| render(x, module))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         J::Object(map) => {
             // A Go array is a function 0..n-1 in TLA+, dumped as {"0": .., "1": ..}.
             if map.keys().all(|k| k.parse::<usize>().is_ok()) {
-                let mut items: Vec<(usize, &J)> = map.iter().map(|(k, v)| (k.parse().unwrap_or(0), v)).collect();
+                let mut items: Vec<(usize, &J)> = map
+                    .iter()
+                    .map(|(k, v)| (k.parse().unwrap_or(0), v))
+                    .collect();
                 items.sort_by_key(|(k, _)| *k);
-                format!("[{}]", items.iter().map(|(_, x)| render(x, module)).collect::<Vec<_>>().join(", "))
+                format!(
+                    "[{}]",
+                    items
+                        .iter()
+                        .map(|(_, x)| render(x, module))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             } else {
-                let parts: Vec<String> = map.iter().map(|(k, v)| format!("{k}: {}", render(v, module))).collect();
+                let parts: Vec<String> = map
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {}", render(v, module)))
+                    .collect();
                 format!("{{{}}}", parts.join(", "))
             }
         }
@@ -70,7 +90,11 @@ fn callers(fr: &J) -> BTreeMap<String, String> {
 }
 
 /// Convert a TLC JSON trace dump into a counterexample.
-pub fn convert(trace: &J, module: &Module, multi_caller: bool) -> Result<Counterexample, TraceError> {
+pub fn convert(
+    trace: &J,
+    module: &Module,
+    multi_caller: bool,
+) -> Result<Counterexample, TraceError> {
     let states = trace
         .get("counterexample")
         .and_then(|c| c.get("state"))
@@ -84,7 +108,9 @@ pub fn convert(trace: &J, module: &Module, multi_caller: bool) -> Result<Counter
             .ok_or_else(|| TraceError("state entry is not [index, {..}]".into()))?;
         parsed.push(obj);
     }
-    let first = parsed.first().ok_or_else(|| TraceError("empty trace".into()))?;
+    let first = parsed
+        .first()
+        .ok_or_else(|| TraceError("empty trace".into()))?;
     let state_of = |o: &J| TraceState {
         fields: fields(o.get("st").unwrap_or(&J::Null), module),
         callers: if multi_caller {
@@ -97,15 +123,24 @@ pub fn convert(trace: &J, module: &Module, multi_caller: bool) -> Result<Counter
     let mut steps = Vec::new();
     let mut prev = initial.clone();
     for (i, o) in parsed.iter().enumerate().skip(1) {
-        let last = o.get("last").ok_or_else(|| TraceError("state without `last`".into()))?;
+        let last = o
+            .get("last")
+            .ok_or_else(|| TraceError("state without `last`".into()))?;
         let st = state_of(o);
         let mut changes = BTreeMap::new();
         for (k, v) in &st.fields {
             if prev.fields.get(k) != Some(v) {
-                changes.insert(k.clone(), (prev.fields.get(k).cloned().unwrap_or_default(), v.clone()));
+                changes.insert(
+                    k.clone(),
+                    (prev.fields.get(k).cloned().unwrap_or_default(), v.clone()),
+                );
             }
         }
-        let event = last.get("ev").and_then(J::as_str).unwrap_or("?").to_string();
+        let event = last
+            .get("ev")
+            .and_then(J::as_str)
+            .unwrap_or("?")
+            .to_string();
         let mut args = BTreeMap::new();
         if let Some(pairs) = last.get("args").and_then(J::as_array) {
             for p in pairs {
@@ -132,17 +167,21 @@ pub fn convert(trace: &J, module: &Module, multi_caller: bool) -> Result<Counter
             index: i,
             caller: last.get("c").and_then(J::as_u64).unwrap_or(0) as u32,
             event: event.clone(),
-            action: last.get("act").and_then(J::as_str).unwrap_or("").to_string(),
+            action: last
+                .get("act")
+                .and_then(J::as_str)
+                .unwrap_or("")
+                .to_string(),
             args,
             returned,
             location,
             changes,
             state: st.clone(),
         };
-        if event == "panic" {
-            if let Some(msg) = o.get("pnc").and_then(|p| p.get("msg")).and_then(J::as_str) {
-                step.returned = Some(vec![format!("panic: {msg}")]);
-            }
+        if event == "panic"
+            && let Some(msg) = o.get("pnc").and_then(|p| p.get("msg")).and_then(J::as_str)
+        {
+            step.returned = Some(vec![format!("panic: {msg}")]);
         }
         steps.push(step);
         prev = st;
