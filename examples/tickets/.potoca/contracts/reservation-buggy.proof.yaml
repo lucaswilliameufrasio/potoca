@@ -32,3 +32,16 @@ invariants:
     assert: Status == Expired => (TicketsIssued == 0 && Charges == 0)
   - name: UsedTicketWasIssued
     assert: Status == Used => (Uses == 1 && TicketsIssued == 1)
+  # Each status matches exactly the money and ticket effects that led to it.
+  # (Added after `potoca mutate` showed mutants that broke these links but
+  # survived the properties above.)
+  - name: StatusMatchesEffects
+    assert: >-
+      (Status == None => (HeldAt == 0 && Charges == 0)) &&
+      (Status == Held => Charges == 0) &&
+      (Status == PaymentPending => Charges == 0) &&
+      (Status == Confirmed => (Charges == 1 && TicketsIssued == 1 && Refunds == 0)) &&
+      (Status == Refunded => (Charges == 1 && Refunds == 1 && TicketsIssued == 0))
+  - name: ExpiredOnlyAfterDeadline
+    description: "The clock never passes minute 15 here, so only holds placed at minute 5 or earlier can have expired (Expire must wait the full 10 minutes)."
+    assert: Status == Expired => HeldAt + HoldMinutes <= 15
