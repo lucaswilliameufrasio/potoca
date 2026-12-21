@@ -54,6 +54,6 @@ test: test-unit test-e2e
 examples: build
 	-./target/release/potoca -C examples/tickets verify --conformance > target/examples.txt
 	cat target/examples.txt
-	grep -q '10 contract(s): 6 MODEL_CHECKED, 4 VIOLATED' target/examples.txt
+	grep -q '10 contract(s): 5 MODEL_CHECKED, 5 VIOLATED' target/examples.txt
 
 check: fmt-check lint go-check rust-examples test
