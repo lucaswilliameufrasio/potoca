@@ -1,0 +1,53 @@
+// Package sample exercises the Go frontend: supported constructs on Counter,
+// one unsupported construct per method on Odd.
+package sample
+
+import (
+	"errors"
+	"sync"
+)
+
+var ErrFull = errors.New("full")
+
+const Limit = 3
+
+type Counter struct {
+	mu    sync.Mutex
+	N     int
+	Small uint8
+	Flags [2]bool
+}
+
+func (c *Counter) Inc(by int) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.N+by > Limit {
+		return ErrFull
+	}
+	for i := 0; i < by; i++ {
+		c.N++
+	}
+	c.Small += uint8(by)
+	c.Flags[by%2] = true
+	return nil
+}
+
+func (c *Counter) Half() int {
+	return c.N / 2
+}
+
+type Odd struct {
+	M  map[int]int
+	Ch chan int
+	N  int
+}
+
+func helper(x int) int { return x + 1 }
+
+func (o *Odd) UsesMap()     { o.M[1] = 2 }
+func (o *Odd) UsesChannel() { o.Ch <- 1 }
+func (o *Odd) CallsHelper() { o.N = helper(o.N) }
+func (o *Odd) Bitwise()     { o.N = o.N & 1 }
+func (o *Odd) StartsGoroutine() {
+	go func() { o.N = 1 }()
+}
