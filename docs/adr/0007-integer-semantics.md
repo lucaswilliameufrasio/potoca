@@ -1,0 +1,31 @@
+# 0007. Exact Go integers, INCONCLUSIVE outside TLC's range
+
+Date: 2026-12-21 · Status: Accepted
+
+## Context
+
+Go integers are fixed-width two's-complement and wrap silently. TLC integers
+are Java `int`s (verified: `IntValue.val` is `int`), and arithmetic outside
+32 bits raises an evaluation error (message 2178). TLA+ `\div` and `%` floor,
+while Go truncates.
+
+## Decision
+
+- Types of 16 bits or fewer: wrap exactly, `Wrap(x, lo, 2^n)`.
+- 32- and 64-bit types: use TLC integers as they are. If a value leaves
+  TLC's range, TLC stops, and the result is `INCONCLUSIVE` with the reason.
+  It is never a wrong verdict.
+- Unsigned types: a result that would go negative is an overflow
+  (`NoOverflow`). It is clamped to keep exploring when the check is on, or
+  reported as unrepresentable (`INCONCLUSIVE`) when the contract disables it.
+- Division and remainder: `GoDiv`/`GoRem` (truncation, dividend sign). The
+  frontend emits the division-by-zero and bounds-check panics before the
+  operation.
+- The contract language uses unbounded integers with checked evaluation.
+
+## Consequences
+
+- Wrap-around bugs in narrow types are found exactly.
+- Code that relies on 64-bit wrap-around cannot be verified by TLC.
+  Bit-precise backends (Kani for Rust, an SMT encoding) are the plan for
+  that.
