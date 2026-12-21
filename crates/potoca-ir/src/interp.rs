@@ -1,0 +1,369 @@
+//! Reference interpreter for the IR.
+//!
+//! Executes one procedure call atomically on a state, with exact source-language
+//! integer semantics (two's-complement wrapping for every width, truncating
+//! division). It is the oracle for differential tests: the real implementation
+//! and the IR must agree on every sampled call sequence. It is *not* a verifier.
+
+use std::collections::BTreeMap;
+
+use crate::{BinOp, Expr, FieldKind, InstrKind, Module, Place, Procedure, Terminator, Type, UnOp, Value};
+
+/// Shared state: data fields plus the holder of each mutex.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct State {
+    pub fields: BTreeMap<String, Value>,
+    pub mutexes: BTreeMap<String, bool>,
+}
+
+impl State {
+    /// Zero-valued state for a module (Go zero values).
+    pub fn zero(module: &Module) -> State {
+        let mut s = State::default();
+        for f in &module.state.fields {
+            match &f.kind {
+                FieldKind::Data { ty } => {
+                    s.fields.insert(f.name.clone(), Value::zero(ty));
+                }
+                FieldKind::Mutex => {
+                    s.mutexes.insert(f.name.clone(), false);
+                }
+            }
+        }
+        s
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Returned(Vec<Value>),
+    Panicked { message: String, span: crate::Span },
+    /// A single thread blocked on a mutex it can never acquire.
+    Deadlock { mutex: String },
+    /// The step budget ran out (unbounded loop).
+    OutOfFuel,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum InterpError {
+    #[error("unknown procedure {0}")]
+    UnknownProcedure(String),
+    #[error("procedure {0} is not supported by the frontend")]
+    Unsupported(String),
+    #[error("wrong number of arguments for {proc}: expected {expected}, got {got}")]
+    Arity { proc: String, expected: usize, got: usize },
+    #[error("type error: {0}")]
+    Type(String),
+}
+
+/// Wrap an integer into the range of `ty` (Go conversion/arithmetic semantics).
+pub fn wrap(x: i128, ty: &Type) -> Result<i128, InterpError> {
+    match ty {
+        Type::Int { bits, signed, .. } => {
+            let bits = u32::from(*bits);
+            let modulus = 1i128 << bits;
+            let mut v = x.rem_euclid(modulus);
+            if *signed && v >= (1i128 << (bits - 1)) {
+                v -= modulus;
+            }
+            Ok(v)
+        }
+        other => Err(InterpError::Type(format!("cannot wrap into {}", other.describe()))),
+    }
+}
+
+struct Frame<'a> {
+    proc: &'a Procedure,
+    args: BTreeMap<&'a str, Value>,
+    regs: BTreeMap<String, Value>,
+    locals: BTreeMap<String, Value>,
+    defers: Vec<String>,
+}
+
+/// Call `name` with `args` on `state`, mutating it. Returns the outcome.
+pub fn call(module: &Module, state: &mut State, name: &str, args: &[Value], fuel: usize) -> Result<Outcome, InterpError> {
+    let proc = module.procedure(name).ok_or_else(|| InterpError::UnknownProcedure(name.into()))?;
+    if !proc.supported {
+        return Err(InterpError::Unsupported(name.into()));
+    }
+    if proc.params.len() != args.len() {
+        return Err(InterpError::Arity {
+            proc: name.into(),
+            expected: proc.params.len(),
+            got: args.len(),
+        });
+    }
+    let mut frame = Frame {
+        proc,
+        args: proc.params.iter().map(|p| p.name.as_str()).zip(args.iter().cloned()).collect(),
+        regs: proc.registers.iter().map(|r| (r.id.clone(), Value::zero(&r.ty))).collect(),
+        locals: proc.locals.iter().map(|l| (l.id.clone(), Value::zero(&l.ty))).collect(),
+        defers: Vec::new(),
+    };
+    let mut block = 0u32;
+    let mut budget = fuel;
+    loop {
+        let b = &frame.proc.blocks[block as usize];
+        for ins in &b.instrs {
+            if budget == 0 {
+                return Ok(Outcome::OutOfFuel);
+            }
+            budget -= 1;
+            match &ins.kind {
+                InstrKind::Let { dst, value } => {
+                    let v = eval(&frame, value)?;
+                    frame.regs.insert(dst.clone(), v);
+                }
+                InstrKind::Load { dst, place } => {
+                    let v = read_place(&frame, state, place)?;
+                    frame.regs.insert(dst.clone(), v);
+                }
+                InstrKind::Store { place, value } => {
+                    let v = eval(&frame, value)?;
+                    write_place(&frame, state, place, v)?;
+                }
+                InstrKind::LoadLocal { dst, local } => {
+                    let v = frame.locals[local].clone();
+                    frame.regs.insert(dst.clone(), v);
+                }
+                InstrKind::StoreLocal { local, value } => {
+                    let v = eval(&frame, value)?;
+                    frame.locals.insert(local.clone(), v);
+                }
+                InstrKind::Lock { mutex } => {
+                    let held = state.mutexes.entry(mutex.clone()).or_insert(false);
+                    if *held {
+                        return Ok(Outcome::Deadlock { mutex: mutex.clone() });
+                    }
+                    *held = true;
+                }
+                InstrKind::Unlock { mutex } => {
+                    if let Some(o) = unlock(state, mutex, &ins.span) {
+                        return Ok(o);
+                    }
+                }
+                InstrKind::DeferUnlock { mutex } => frame.defers.push(mutex.clone()),
+                InstrKind::RunDefers => {
+                    while let Some(m) = frame.defers.pop() {
+                        if let Some(o) = unlock(state, &m, &ins.span) {
+                            return Ok(o);
+                        }
+                    }
+                }
+                InstrKind::PanicIf { cond, message } => {
+                    if as_bool(&eval(&frame, cond)?)? {
+                        return Ok(Outcome::Panicked {
+                            message: message.clone(),
+                            span: ins.span.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        match &b.term {
+            Terminator::Jump { target, .. } => {
+                apply_moves(&mut frame, &target.moves)?;
+                block = target.block;
+            }
+            Terminator::Branch {
+                cond,
+                then_target,
+                else_target,
+                ..
+            } => {
+                let t = if as_bool(&eval(&frame, cond)?)? { then_target } else { else_target };
+                apply_moves(&mut frame, &t.moves)?;
+                block = t.block;
+            }
+            Terminator::Return { values, .. } => {
+                let vals = values.iter().map(|v| eval(&frame, v)).collect::<Result<Vec<_>, _>>()?;
+                return Ok(Outcome::Returned(vals));
+            }
+            Terminator::Panic { message, span } => {
+                return Ok(Outcome::Panicked {
+                    message: message.clone(),
+                    span: span.clone(),
+                });
+            }
+        }
+        if budget == 0 {
+            return Ok(Outcome::OutOfFuel);
+        }
+        budget -= 1;
+    }
+}
+
+fn unlock(state: &mut State, mutex: &str, span: &crate::Span) -> Option<Outcome> {
+    let held = state.mutexes.entry(mutex.to_string()).or_insert(false);
+    if !*held {
+        return Some(Outcome::Panicked {
+            message: "sync: unlock of unlocked mutex".into(),
+            span: span.clone(),
+        });
+    }
+    *held = false;
+    None
+}
+
+fn apply_moves(frame: &mut Frame<'_>, moves: &[crate::Move]) -> Result<(), InterpError> {
+    // Parallel assignment: evaluate all sources first.
+    let vals = moves.iter().map(|m| eval(frame, &m.value)).collect::<Result<Vec<_>, _>>()?;
+    for (m, v) in moves.iter().zip(vals) {
+        frame.regs.insert(m.dst.clone(), v);
+    }
+    Ok(())
+}
+
+fn read_place(frame: &Frame<'_>, state: &State, place: &Place) -> Result<Value, InterpError> {
+    let base = state
+        .fields
+        .get(place.field())
+        .ok_or_else(|| InterpError::Type(format!("unknown field {}", place.field())))?;
+    match place {
+        Place::Field { .. } => Ok(base.clone()),
+        Place::Index { index, .. } => {
+            let i = as_int(&eval(frame, index)?)?;
+            match base {
+                Value::Array(items) => usize::try_from(i)
+                    .ok()
+                    .and_then(|i| items.get(i).cloned())
+                    .ok_or_else(|| InterpError::Type(format!("index {i} out of range (missing bounds check)"))),
+                _ => Err(InterpError::Type("indexing a non-array".into())),
+            }
+        }
+    }
+}
+
+fn write_place(frame: &Frame<'_>, state: &mut State, place: &Place, v: Value) -> Result<(), InterpError> {
+    match place {
+        Place::Field { field } => {
+            state.fields.insert(field.clone(), v);
+            Ok(())
+        }
+        Place::Index { field, index } => {
+            let i = as_int(&eval(frame, index)?)?;
+            match state.fields.get_mut(field) {
+                Some(Value::Array(items)) => {
+                    let slot = usize::try_from(i)
+                        .ok()
+                        .and_then(|i| items.get_mut(i))
+                        .ok_or_else(|| InterpError::Type(format!("index {i} out of range (missing bounds check)")))?;
+                    *slot = v;
+                    Ok(())
+                }
+                _ => Err(InterpError::Type("indexing a non-array".into())),
+            }
+        }
+    }
+}
+
+fn as_int(v: &Value) -> Result<i128, InterpError> {
+    match v {
+        Value::Int(i) => Ok(*i),
+        other => Err(InterpError::Type(format!("expected int, got {other}"))),
+    }
+}
+
+fn as_bool(v: &Value) -> Result<bool, InterpError> {
+    match v {
+        Value::Bool(b) => Ok(*b),
+        other => Err(InterpError::Type(format!("expected bool, got {other}"))),
+    }
+}
+
+fn eval(frame: &Frame<'_>, e: &Expr) -> Result<Value, InterpError> {
+    match e {
+        Expr::Const { value, .. } => Ok(value.clone()),
+        Expr::Reg { id } => frame
+            .regs
+            .get(id)
+            .cloned()
+            .ok_or_else(|| InterpError::Type(format!("unknown register {id}"))),
+        Expr::Param { name } => frame
+            .args
+            .get(name.as_str())
+            .cloned()
+            .ok_or_else(|| InterpError::Type(format!("unknown parameter {name}"))),
+        Expr::Unary { op, ty, operand } => {
+            let v = eval(frame, operand)?;
+            match op {
+                UnOp::Neg => Ok(Value::Int(wrap(-as_int(&v)?, ty)?)),
+                UnOp::Not => Ok(Value::Bool(!as_bool(&v)?)),
+            }
+        }
+        Expr::Convert { to, operand } => {
+            let v = as_int(&eval(frame, operand)?)?;
+            Ok(Value::Int(wrap(v, to)?))
+        }
+        Expr::Binary { op, ty, lhs, rhs } => {
+            let a = eval(frame, lhs)?;
+            match op {
+                BinOp::And => {
+                    // Not short-circuiting at IR level: SSA already lowered
+                    // short-circuit control flow into branches.
+                    let b = eval(frame, rhs)?;
+                    return Ok(Value::Bool(as_bool(&a)? && as_bool(&b)?));
+                }
+                BinOp::Or => {
+                    let b = eval(frame, rhs)?;
+                    return Ok(Value::Bool(as_bool(&a)? || as_bool(&b)?));
+                }
+                _ => {}
+            }
+            let b = eval(frame, rhs)?;
+            match op {
+                BinOp::Eq => return Ok(Value::Bool(a == b)),
+                BinOp::Ne => return Ok(Value::Bool(a != b)),
+                _ => {}
+            }
+            let (x, y) = (as_int(&a)?, as_int(&b)?);
+            let v = match op {
+                BinOp::Add => Value::Int(wrap(x + y, ty)?),
+                BinOp::Sub => Value::Int(wrap(x - y, ty)?),
+                BinOp::Mul => Value::Int(wrap(x * y, ty)?),
+                BinOp::Div => {
+                    if y == 0 {
+                        return Err(InterpError::Type("division by zero without panic_if guard".into()));
+                    }
+                    Value::Int(wrap(x / y, ty)?)
+                }
+                BinOp::Rem => {
+                    if y == 0 {
+                        return Err(InterpError::Type("division by zero without panic_if guard".into()));
+                    }
+                    Value::Int(wrap(x % y, ty)?)
+                }
+                BinOp::Lt => Value::Bool(x < y),
+                BinOp::Le => Value::Bool(x <= y),
+                BinOp::Gt => Value::Bool(x > y),
+                BinOp::Ge => Value::Bool(x >= y),
+                BinOp::Eq | BinOp::Ne | BinOp::And | BinOp::Or => unreachable!(),
+            };
+            Ok(v)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn int(bits: u8, signed: bool) -> Type {
+        Type::Int { bits, signed, name: None }
+    }
+
+    #[test]
+    fn wraps_like_go() {
+        assert_eq!(wrap(128, &int(8, true)).unwrap(), -128);
+        assert_eq!(wrap(-1, &int(8, false)).unwrap(), 255);
+        assert_eq!(wrap(-1, &int(64, false)).unwrap(), (1i128 << 64) - 1);
+        assert_eq!(wrap(i64::MAX as i128 + 1, &int(64, true)).unwrap(), i64::MIN as i128);
+        assert_eq!(wrap(5, &int(32, true)).unwrap(), 5);
+    }
+
+    #[test]
+    fn truncating_division() {
+        assert_eq!(-7i128 / 2, -3);
+        assert_eq!(-7i128 % 2, -1);
+    }
+}

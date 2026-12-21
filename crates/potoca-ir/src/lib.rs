@@ -1,0 +1,655 @@
+//! Potoca intermediate representation (IR).
+//!
+//! The IR is the language-independent, backend-independent description of the
+//! code under verification. Frontends (Go today, Rust later) produce it; backends
+//! (TLA+/TLC today) consume it. It is exchanged as JSON between processes, so
+//! every change to its shape must bump [`PROTOCOL_VERSION`].
+//!
+//! Design rules (see `docs/ir.md`):
+//!
+//! * Every instruction keeps the source location it came from.
+//! * Shared-memory effects (field loads/stores, locks) are explicit instructions;
+//!   pure computations are expressions over thread-local registers. Backends use
+//!   this split to decide atomicity: the IR never merges two shared effects.
+//! * Anything the frontend cannot translate faithfully becomes an
+//!   `unsupported` diagnostic. Nothing is dropped silently.
+//! * Integer types carry their width and signedness; arithmetic follows the
+//!   source language's rules for that type (Go: two's-complement wrapping).
+
+use serde::{Deserialize, Serialize};
+
+pub mod interp;
+
+/// Version of the JSON protocol between frontends and the core.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// A position in an original source file. Lines and columns are 1-based.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub struct Span {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+impl std::fmt::Display for Span {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}:{}", self.file, self.line, self.column)
+    }
+}
+
+/// Value types supported by the IR.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Type {
+    /// Fixed-width integer. `name` is the source-level named type, if any
+    /// (for example `Status` for `type Status int`).
+    Int {
+        bits: u8,
+        signed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    Bool,
+    /// An opaque error value: `nil` or a named error.
+    Error,
+    /// Fixed-length array of scalar elements.
+    Array { len: u32, elem: Box<Type> },
+}
+
+impl Type {
+    /// Inclusive range of an integer type, as i128.
+    pub fn int_range(&self) -> Option<(i128, i128)> {
+        match self {
+            Type::Int { bits, signed, .. } => {
+                let bits = u32::from(*bits);
+                if *signed {
+                    Some((-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1))
+                } else {
+                    Some((0, (1i128 << bits) - 1))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        match self {
+            Type::Int { bits, signed, name } => {
+                let base = format!("{}{}", if *signed { "int" } else { "uint" }, bits);
+                match name {
+                    Some(n) => format!("{n} ({base})"),
+                    None => base,
+                }
+            }
+            Type::Bool => "bool".into(),
+            Type::Error => "error".into(),
+            Type::Array { len, elem } => format!("[{len}]{}", elem.describe()),
+        }
+    }
+}
+
+/// A concrete value. Integers are stored as decimal strings in JSON so that
+/// 64-bit unsigned values survive every JSON implementation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum Value {
+    Int(#[serde(with = "int_as_string")] i128),
+    Bool(bool),
+    /// `None` is `nil`; `Some(id)` names an error (see [`ErrorDecl`]).
+    Error(Option<String>),
+    Array(Vec<Value>),
+}
+
+impl Value {
+    pub fn zero(ty: &Type) -> Value {
+        match ty {
+            Type::Int { .. } => Value::Int(0),
+            Type::Bool => Value::Bool(false),
+            Type::Error => Value::Error(None),
+            Type::Array { len, elem } => Value::Array(vec![Value::zero(elem); *len as usize]),
+        }
+    }
+}
+
+impl std::fmt::Display for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Value::Int(i) => write!(f, "{i}"),
+            Value::Bool(b) => write!(f, "{b}"),
+            Value::Error(None) => write!(f, "nil"),
+            Value::Error(Some(e)) => write!(f, "error({e})"),
+            Value::Array(items) => {
+                write!(f, "[")?;
+                for (i, v) in items.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{v}")?;
+                }
+                write!(f, "]")
+            }
+        }
+    }
+}
+
+mod int_as_string {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &i128, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&v.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<i128, D::Error> {
+        let raw = String::deserialize(d)?;
+        raw.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// The whole output of a frontend for one target type.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Module {
+    pub protocol_version: u32,
+    /// Source language, e.g. `go`.
+    pub language: String,
+    /// Language-level package identifier (Go import path).
+    pub package: String,
+    /// Fingerprint of the analysed sources, computed by the frontend.
+    pub source_hash: String,
+    /// The state type whose methods are verified.
+    pub state: StateType,
+    pub procedures: Vec<Procedure>,
+    /// Named constants of supported types declared in the package
+    /// (enum-like values contracts may reference).
+    #[serde(default)]
+    pub constants: Vec<Constant>,
+    /// Error values the code can produce.
+    #[serde(default)]
+    pub errors: Vec<ErrorDecl>,
+    /// Diagnostics. Any `unsupported` diagnostic attached to a procedure that a
+    /// contract uses makes verification of that contract UNSUPPORTED.
+    #[serde(default)]
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Module {
+    pub fn procedure(&self, name: &str) -> Option<&Procedure> {
+        self.procedures.iter().find(|p| p.name == name)
+    }
+
+    pub fn field(&self, name: &str) -> Option<&Field> {
+        self.state.fields.iter().find(|f| f.name == name)
+    }
+
+    pub fn constant(&self, name: &str) -> Option<&Constant> {
+        self.constants.iter().find(|c| c.name == name)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StateType {
+    pub name: String,
+    pub fields: Vec<Field>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Field {
+    pub name: String,
+    #[serde(flatten)]
+    pub kind: FieldKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "field_kind", rename_all = "snake_case")]
+pub enum FieldKind {
+    /// Plain data visible to contracts.
+    Data { ty: Type },
+    /// A mutual-exclusion lock (Go `sync.Mutex`).
+    Mutex,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Constant {
+    pub name: String,
+    pub ty: Type,
+    pub value: Value,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ErrorDecl {
+    /// Stable identifier used in [`Value::Error`].
+    pub id: String,
+    /// Human-readable message, when known statically.
+    pub message: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Procedure {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub results: Vec<Type>,
+    /// Thread-local mutable variables (Go non-escaping `Alloc`s).
+    #[serde(default)]
+    pub locals: Vec<Local>,
+    /// Typed registers (SSA values). Each register is assigned once per path.
+    #[serde(default)]
+    pub registers: Vec<Register>,
+    /// Basic blocks; block 0 is the entry.
+    pub blocks: Vec<Block>,
+    pub span: Span,
+    /// True when the procedure was translated completely.
+    pub supported: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Param {
+    pub name: String,
+    pub ty: Type,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Local {
+    pub id: String,
+    pub name: String,
+    pub ty: Type,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Register {
+    pub id: String,
+    pub ty: Type,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Block {
+    pub id: u32,
+    pub instrs: Vec<Instr>,
+    pub term: Terminator,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Instr {
+    #[serde(flatten)]
+    pub kind: InstrKind,
+    pub span: Span,
+}
+
+/// A location in shared state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "place", rename_all = "snake_case")]
+pub enum Place {
+    Field { field: String },
+    /// `field[index]` on an array field. The frontend emits a bounds check
+    /// (`panic_if`) before every indexed access.
+    Index { field: String, index: Expr },
+}
+
+impl Place {
+    pub fn field(&self) -> &str {
+        match self {
+            Place::Field { field } | Place::Index { field, .. } => field,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum InstrKind {
+    /// Pure computation into a register.
+    Let { dst: String, value: Expr },
+    /// Read shared state into a register (a visible effect).
+    Load { dst: String, place: Place },
+    /// Write shared state (a visible effect).
+    Store { place: Place, value: Expr },
+    /// Read a thread-local variable.
+    LoadLocal { dst: String, local: String },
+    /// Write a thread-local variable.
+    StoreLocal { local: String, value: Expr },
+    /// Acquire a mutex field; blocks while it is held (a visible effect).
+    Lock { mutex: String },
+    /// Release a mutex field; releasing an unlocked mutex is a fatal error.
+    Unlock { mutex: String },
+    /// Register a deferred unlock (Go `defer mu.Unlock()`).
+    DeferUnlock { mutex: String },
+    /// Run deferred calls in LIFO order (Go `rundefers`).
+    RunDefers,
+    /// Panic when `cond` holds (division by zero, index out of range, ...).
+    PanicIf { cond: Expr, message: String },
+}
+
+impl InstrKind {
+    /// Whether this instruction touches state another thread can observe.
+    pub fn is_visible(&self) -> bool {
+        matches!(
+            self,
+            InstrKind::Load { .. }
+                | InstrKind::Store { .. }
+                | InstrKind::Lock { .. }
+                | InstrKind::Unlock { .. }
+                | InstrKind::RunDefers
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Move {
+    pub dst: String,
+    pub value: Expr,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Target {
+    pub block: u32,
+    /// Parallel assignments performed on this edge (SSA phi resolution).
+    #[serde(default)]
+    pub moves: Vec<Move>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "term", rename_all = "snake_case")]
+pub enum Terminator {
+    Jump {
+        target: Target,
+        span: Span,
+    },
+    Branch {
+        cond: Expr,
+        then_target: Target,
+        else_target: Target,
+        span: Span,
+    },
+    Return {
+        values: Vec<Expr>,
+        span: Span,
+    },
+    Panic {
+        message: String,
+        span: Span,
+    },
+}
+
+impl Terminator {
+    pub fn span(&self) -> &Span {
+        match self {
+            Terminator::Jump { span, .. }
+            | Terminator::Branch { span, .. }
+            | Terminator::Return { span, .. }
+            | Terminator::Panic { span, .. } => span,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    /// Truncating division (Go semantics). Division by zero must be guarded by
+    /// a preceding `panic_if`.
+    Div,
+    /// Remainder with the sign of the dividend (Go semantics).
+    Rem,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnOp {
+    Neg,
+    Not,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "expr", rename_all = "snake_case")]
+pub enum Expr {
+    Const {
+        value: Value,
+        ty: Type,
+    },
+    Reg {
+        id: String,
+    },
+    Param {
+        name: String,
+    },
+    /// `ty` is the operand type for arithmetic (result wraps to it) and the
+    /// operand type for comparisons (result is bool).
+    Binary {
+        op: BinOp,
+        ty: Type,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    Unary {
+        op: UnOp,
+        ty: Type,
+        operand: Box<Expr>,
+    },
+    /// Integer conversion; wraps to the target type.
+    Convert {
+        to: Type,
+        operand: Box<Expr>,
+    },
+}
+
+/// Severity of a diagnostic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Error,
+    Warning,
+    Note,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    /// Stable code, e.g. `go.unsupported.call`.
+    pub code: String,
+    pub severity: Severity,
+    pub message: String,
+    pub span: Span,
+    /// Procedure the diagnostic belongs to, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub procedure: Option<String>,
+}
+
+/// Errors detected while checking a module for internal consistency.
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum ValidationError {
+    #[error("unsupported protocol version {found} (expected {expected})")]
+    Protocol { found: u32, expected: u32 },
+    #[error("procedure {proc}: block {block} jumps to missing block {target}")]
+    MissingBlock { proc: String, block: u32, target: u32 },
+    #[error("procedure {proc}: unknown register {reg}")]
+    UnknownRegister { proc: String, reg: String },
+    #[error("procedure {proc}: unknown local {local}")]
+    UnknownLocal { proc: String, local: String },
+    #[error("procedure {proc}: unknown parameter {name}")]
+    UnknownParam { proc: String, name: String },
+    #[error("procedure {proc}: unknown field {field}")]
+    UnknownField { proc: String, field: String },
+    #[error("procedure {proc}: {field} is not a mutex")]
+    NotAMutex { proc: String, field: String },
+    #[error("procedure {proc}: block ids must be 0..n in order")]
+    BlockOrder { proc: String },
+}
+
+impl Module {
+    /// Check internal references. Frontends are separate processes, so the core
+    /// never trusts their output blindly.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.protocol_version != PROTOCOL_VERSION {
+            return Err(ValidationError::Protocol {
+                found: self.protocol_version,
+                expected: PROTOCOL_VERSION,
+            });
+        }
+        for p in self.procedures.iter().filter(|p| p.supported) {
+            validate_procedure(self, p)?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_procedure(m: &Module, p: &Procedure) -> Result<(), ValidationError> {
+    let n = p.blocks.len() as u32;
+    for (i, b) in p.blocks.iter().enumerate() {
+        if b.id != i as u32 {
+            return Err(ValidationError::BlockOrder { proc: p.name.clone() });
+        }
+    }
+    let check_target = |b: &Block, t: &Target| -> Result<(), ValidationError> {
+        if t.block >= n {
+            return Err(ValidationError::MissingBlock {
+                proc: p.name.clone(),
+                block: b.id,
+                target: t.block,
+            });
+        }
+        for mv in &t.moves {
+            check_reg(p, &mv.dst)?;
+            check_expr(m, p, &mv.value)?;
+        }
+        Ok(())
+    };
+    for b in &p.blocks {
+        for ins in &b.instrs {
+            match &ins.kind {
+                InstrKind::Let { dst, value } => {
+                    check_reg(p, dst)?;
+                    check_expr(m, p, value)?;
+                }
+                InstrKind::Load { dst, place } => {
+                    check_reg(p, dst)?;
+                    check_place(m, p, place)?;
+                }
+                InstrKind::Store { place, value } => {
+                    check_place(m, p, place)?;
+                    check_expr(m, p, value)?;
+                }
+                InstrKind::LoadLocal { dst, local } => {
+                    check_reg(p, dst)?;
+                    check_local(p, local)?;
+                }
+                InstrKind::StoreLocal { local, value } => {
+                    check_local(p, local)?;
+                    check_expr(m, p, value)?;
+                }
+                InstrKind::Lock { mutex }
+                | InstrKind::Unlock { mutex }
+                | InstrKind::DeferUnlock { mutex } => check_mutex(m, p, mutex)?,
+                InstrKind::RunDefers => {}
+                InstrKind::PanicIf { cond, .. } => check_expr(m, p, cond)?,
+            }
+        }
+        match &b.term {
+            Terminator::Jump { target, .. } => check_target(b, target)?,
+            Terminator::Branch {
+                cond,
+                then_target,
+                else_target,
+                ..
+            } => {
+                check_expr(m, p, cond)?;
+                check_target(b, then_target)?;
+                check_target(b, else_target)?;
+            }
+            Terminator::Return { values, .. } => {
+                for v in values {
+                    check_expr(m, p, v)?;
+                }
+            }
+            Terminator::Panic { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+fn check_reg(p: &Procedure, id: &str) -> Result<(), ValidationError> {
+    if p.registers.iter().any(|r| r.id == id) {
+        Ok(())
+    } else {
+        Err(ValidationError::UnknownRegister {
+            proc: p.name.clone(),
+            reg: id.into(),
+        })
+    }
+}
+
+fn check_local(p: &Procedure, id: &str) -> Result<(), ValidationError> {
+    if p.locals.iter().any(|l| l.id == id) {
+        Ok(())
+    } else {
+        Err(ValidationError::UnknownLocal {
+            proc: p.name.clone(),
+            local: id.into(),
+        })
+    }
+}
+
+fn check_place(m: &Module, p: &Procedure, place: &Place) -> Result<(), ValidationError> {
+    let field = m.field(place.field()).ok_or_else(|| ValidationError::UnknownField {
+        proc: p.name.clone(),
+        field: place.field().into(),
+    })?;
+    if matches!(field.kind, FieldKind::Mutex) {
+        return Err(ValidationError::UnknownField {
+            proc: p.name.clone(),
+            field: place.field().into(),
+        });
+    }
+    if let Place::Index { index, .. } = place {
+        check_expr(m, p, index)?;
+    }
+    Ok(())
+}
+
+fn check_mutex(m: &Module, p: &Procedure, name: &str) -> Result<(), ValidationError> {
+    match m.field(name) {
+        Some(Field {
+            kind: FieldKind::Mutex,
+            ..
+        }) => Ok(()),
+        Some(_) => Err(ValidationError::NotAMutex {
+            proc: p.name.clone(),
+            field: name.into(),
+        }),
+        None => Err(ValidationError::UnknownField {
+            proc: p.name.clone(),
+            field: name.into(),
+        }),
+    }
+}
+
+fn check_expr(m: &Module, p: &Procedure, e: &Expr) -> Result<(), ValidationError> {
+    match e {
+        Expr::Const { .. } => Ok(()),
+        Expr::Reg { id } => check_reg(p, id),
+        Expr::Param { name } => {
+            if p.params.iter().any(|x| &x.name == name) {
+                Ok(())
+            } else {
+                Err(ValidationError::UnknownParam {
+                    proc: p.name.clone(),
+                    name: name.clone(),
+                })
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            check_expr(m, p, lhs)?;
+            check_expr(m, p, rhs)
+        }
+        Expr::Unary { operand, .. } | Expr::Convert { operand, .. } => check_expr(m, p, operand),
+    }
+}
