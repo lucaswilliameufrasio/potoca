@@ -472,12 +472,22 @@ fn store(p: &Project, results: &[ContractResult]) -> Result<(), Failure> {
     std::fs::create_dir_all(&dir).map_err(|e| tool(e.to_string()))?;
     for r in results {
         let text = serde_json::to_string_pretty(r).map_err(|e| tool(e.to_string()))?;
-        std::fs::write(dir.join(format!("{}.json", r.id)), text)
-            .map_err(|e| tool(e.to_string()))?;
+        atomic_write(&dir.join(format!("{}.json", r.id)), &text)?;
     }
     let text = serde_json::to_string_pretty(results).map_err(|e| tool(e.to_string()))?;
-    std::fs::write(p.output_dir().join("last.json"), text).map_err(|e| tool(e.to_string()))?;
+    atomic_write(&p.output_dir().join("last.json"), &text)?;
     Ok(())
+}
+
+/// Write via a temporary file and rename, so readers and concurrent runs
+/// never see a partial file.
+fn atomic_write(path: &Path, text: &str) -> Result<(), Failure> {
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    std::fs::write(&tmp, text).map_err(|e| tool(e.to_string()))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        tool(e.to_string())
+    })
 }
 
 fn load_results(p: &Project, which: &str) -> Result<Vec<ContractResult>, Failure> {

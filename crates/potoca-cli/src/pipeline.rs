@@ -731,8 +731,19 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
         },
         notes: Vec::new(),
     };
-    let workdir = env.project.output_dir().join("models").join(&r.name);
-    let _ = std::fs::remove_dir_all(&workdir);
+    // Work in a private directory so concurrent runs on the same project do
+    // not collide; publish it as models/<name> at the end.
+    let models = env.project.output_dir().join("models");
+    let final_dir = models.join(&r.name);
+    let workdir = models.join(format!(
+        ".{}.{}-{}",
+        r.name,
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
 
     match (
         &env.tlc,
@@ -821,6 +832,13 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
                     reason: "executing project code is disabled (execution.allow = false); run `potoca reproduce` to replay".into(),
                 });
             }
+        }
+    }
+
+    if workdir.exists() {
+        let _ = std::fs::remove_dir_all(&final_dir);
+        if std::fs::rename(&workdir, &final_dir).is_err() {
+            let _ = std::fs::remove_dir_all(&workdir);
         }
     }
 

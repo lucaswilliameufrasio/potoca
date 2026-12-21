@@ -593,6 +593,12 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprErro
         }
         Syn::Unary(op, e) => {
             let x = check(e, m, scope)?;
+            // Fold `-literal` so a negative divisor counts as a literal.
+            if let (UnaryOp::Neg, ExprKind::Int(v)) = (op, &x.kind)
+                && let Some(n) = v.checked_neg()
+            {
+                return Ok(mk(ExprKind::Int(n), Ty::Int));
+            }
             let ty = match op {
                 UnaryOp::Neg => Ty::Int,
                 UnaryOp::Not => Ty::Bool,
@@ -1174,5 +1180,106 @@ mod tests {
         let e = compile("forall s in 0..2: Seats[s] <= 1 && Sold - 1 >= -3", &m).unwrap();
         let again = compile(&render(&e), &m).unwrap();
         assert_eq!(render(&e), render(&again));
+    }
+
+    mod props {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn int_expr() -> impl Strategy<Value = String> {
+            let leaf = prop_oneof![
+                Just("Available".to_string()),
+                Just("Sold".to_string()),
+                (-5i64..5).prop_map(|v| v.to_string()),
+                (0i64..3).prop_map(|i| format!("Seats[{i}]")),
+            ];
+            leaf.prop_recursive(4, 24, 2, |inner| {
+                prop_oneof![
+                    (
+                        inner.clone(),
+                        inner.clone(),
+                        prop::sample::select(vec!["+", "-", "*"])
+                    )
+                        .prop_map(|(a, b, op)| format!("({a} {op} {b})")),
+                    (
+                        inner.clone(),
+                        prop::sample::select(vec![1i64, 2, 3, -2]),
+                        prop::sample::select(vec!["/", "%"])
+                    )
+                        .prop_map(|(a, d, op)| format!("({a} {op} {d})")),
+                    inner.prop_map(|a| format!("-({a})")),
+                ]
+            })
+        }
+
+        fn bool_expr() -> impl Strategy<Value = String> {
+            let cmp = (
+                int_expr(),
+                int_expr(),
+                prop::sample::select(vec!["<", "<=", ">", ">=", "==", "!="]),
+            )
+                .prop_map(|(a, b, op)| format!("{a} {op} {b}"));
+            let leaf = prop_oneof![cmp, Just("Open".to_string())];
+            leaf.prop_recursive(3, 12, 2, |inner| {
+                prop_oneof![
+                    (
+                        inner.clone(),
+                        inner.clone(),
+                        prop::sample::select(vec!["&&", "||", "=>"])
+                    )
+                        .prop_map(|(a, b, op)| format!("({a}) {op} ({b})")),
+                    inner.prop_map(|a| format!("!({a})")),
+                ]
+            })
+        }
+
+        fn state() -> impl Strategy<Value = BTreeMap<String, Value>> {
+            (
+                -20i128..20,
+                -20i128..20,
+                any::<bool>(),
+                prop::array::uniform3(-3i128..3),
+            )
+                .prop_map(|(a, s, o, seats)| {
+                    let mut m = BTreeMap::new();
+                    m.insert("Available".into(), Value::Int(a));
+                    m.insert("Sold".into(), Value::Int(s));
+                    m.insert("Open".into(), Value::Bool(o));
+                    m.insert(
+                        "Seats".into(),
+                        Value::Array(seats.iter().map(|v| Value::Int(*v)).collect()),
+                    );
+                    m.insert("Capacity".into(), Value::Int(10));
+                    m
+                })
+        }
+
+        proptest! {
+            /// Rendering (canonical and pretty) and re-parsing preserves meaning.
+            #[test]
+            fn render_and_pretty_preserve_meaning(src in bool_expr(), st in state()) {
+                let m = module();
+                let e = compile(&src, &m).unwrap();
+                let canon = compile(&render(&e), &m).unwrap();
+                let pretty_e = compile(&pretty(&e), &m).unwrap();
+                let v = eval(&e, &st).ok();
+                prop_assert_eq!(&v, &eval(&canon, &st).ok());
+                prop_assert_eq!(&v, &eval(&pretty_e, &st).ok());
+            }
+
+            /// Integer division and remainder follow Go: truncation toward
+            /// zero, remainder takes the dividend's sign.
+            #[test]
+            fn division_matches_go(a in -50i128..50, d in prop::sample::select(vec![1i128, 2, 3, -2, -3])) {
+                let m = module();
+                let mut st = BTreeMap::new();
+                st.insert("Sold".to_string(), Value::Int(a));
+                let q = eval(&compile(&format!("Sold / {d}"), &m).unwrap(), &st).unwrap();
+                let r = eval(&compile(&format!("Sold % {d}"), &m).unwrap(), &st).unwrap();
+                // Rust's i128 `/` and `%` have Go's semantics.
+                prop_assert_eq!(q, Val::Int(a / d));
+                prop_assert_eq!(r, Val::Int(a % d));
+            }
+        }
     }
 }

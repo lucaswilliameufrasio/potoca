@@ -1,0 +1,99 @@
+//! Golden tests: the TLA+ generated for fixed IR and contracts. A change in
+//! the snapshots is a change in the semantics Potoca checks, so review it as
+//! such (`cargo insta review`).
+
+use potoca_ir::Module;
+use potoca_tlaplus::{Options, generate};
+
+fn module(name: &str) -> Module {
+    let path = format!(
+        "{}/tests/fixtures/{name}.ir.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let m: Module = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    m.validate().unwrap();
+    m
+}
+
+fn model(ir: &str, contract: &str) -> potoca_tlaplus::GeneratedModel {
+    let m = module(ir);
+    let c = potoca_contracts::parse("contract.proof.yaml", contract).unwrap();
+    let r = potoca_contracts::resolve("contract.proof.yaml", &c, &m).unwrap();
+    generate(&m, &r, Options::default()).unwrap()
+}
+
+const PAYMENT: &str = r#"
+version: 1
+target: { language: go, package: ./correct/payment, type: Payment }
+actions:
+  - name: Handle
+    params:
+      seq: { range: [1, 3] }
+      kind: { range: [0, 4] }
+invariants:
+  - name: SingleCapture
+    assert: Captures <= 1
+  - name: BalanceMatchesEffects
+    assert: Balance == Captures - Refunds
+"#;
+
+const INVENTORY: &str = r#"
+version: 1
+target: { language: go, package: ./correct/inventory, type: Inventory }
+initial: { Capacity: 2, Available: 2 }
+actions:
+  - name: Reserve
+    params: { qty: { range: [1, 2] } }
+  - name: Expire
+    params: { qty: { range: [1, 2] } }
+model: { callers: 2 }
+invariants:
+  - name: StockConsistency
+    assert: Available + Reserved + Sold + Refunded == Capacity
+"#;
+
+#[test]
+fn payment_single_caller() {
+    let g = model("payment", PAYMENT);
+    insta::assert_snapshot!("payment_tla", g.tla);
+    let names: Vec<&str> = g.properties.iter().map(|p| p.tla_name.as_str()).collect();
+    insta::assert_snapshot!("payment_cfg", g.cfg(&names));
+}
+
+#[test]
+fn inventory_two_callers_with_mutex() {
+    let g = model("inventory", INVENTORY);
+    insta::assert_snapshot!("inventory_tla", g.tla);
+    // Mutex and race properties are generated for concurrent models.
+    for p in [
+        "NoDeadlock",
+        "NoLockLeak",
+        "NoDataRace",
+        "Inv_StockConsistency",
+    ] {
+        assert!(g.properties.iter().any(|x| x.tla_name == p), "missing {p}");
+    }
+}
+
+#[test]
+fn generation_is_deterministic() {
+    assert_eq!(model("payment", PAYMENT).tla, model("payment", PAYMENT).tla);
+    assert_eq!(
+        model("inventory", INVENTORY).tla,
+        model("inventory", INVENTORY).tla
+    );
+}
+
+#[test]
+fn reserved_words_are_rejected_not_emitted() {
+    let mut m = module("payment");
+    m.state.fields[0].name = "ENABLED".into();
+    let c = potoca_contracts::parse("c.proof.yaml", PAYMENT).unwrap();
+    // Resolution or generation must fail loudly rather than emit a module TLC
+    // would misparse.
+    let failed = match potoca_contracts::resolve("c.proof.yaml", &c, &m) {
+        Err(_) => true,
+        Ok(r) => generate(&m, &r, Options::default()).is_err(),
+    };
+    assert!(failed);
+}

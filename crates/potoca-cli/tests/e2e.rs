@@ -1,0 +1,293 @@
+//! End-to-end tests: the real CLI, the real Go frontend, official TLC, and
+//! the unmodified example Go code. They need Go, Java 11+ and TLC
+//! (`potoca tools install tlc`). Without them each test prints why it is
+//! skipped; set POTOCA_REQUIRE_E2E=1 (as CI does) to make that a failure.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use assert_cmd::cargo::cargo_bin_cmd;
+use serde_json::Value;
+
+fn examples() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/tickets")
+}
+
+fn ready() -> bool {
+    let ok = cargo_bin_cmd!("potoca")
+        .arg("-C")
+        .arg(examples())
+        .arg("doctor")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ok {
+        if std::env::var_os("POTOCA_REQUIRE_E2E").is_some() {
+            panic!("e2e prerequisites missing (run `potoca doctor`)");
+        }
+        eprintln!("SKIPPED: Go, Java or TLC missing (run `potoca doctor`)");
+    }
+    ok
+}
+
+fn potoca(args: &[&str]) -> (i32, String, String) {
+    let out = cargo_bin_cmd!("potoca")
+        .arg("-C")
+        .arg(examples())
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn json(args: &[&str]) -> (i32, Vec<Value>) {
+    let mut a = args.to_vec();
+    a.extend(["--format", "json"]);
+    let (code, out, err) = potoca(&a);
+    let v: Vec<Value> =
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("bad JSON ({e}): {out}\n{err}"));
+    (code, v)
+}
+
+fn prop<'a>(r: &'a Value, name: &str) -> &'a Value {
+    r["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == name)
+        .unwrap_or_else(|| panic!("no property {name} in {r}"))
+}
+
+#[test]
+fn buggy_inventory_violation_is_found_and_confirmed_on_real_go() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json(&["verify", "inventory-buggy"]);
+    assert_eq!(code, 1, "exit code 1 = violated");
+    let r = &rs[0];
+    assert_eq!(r["status"], "VIOLATED");
+    let p = prop(r, "NoOverselling");
+    assert_eq!(p["status"], "VIOLATED");
+    let steps = p["counterexample"]["steps"].as_array().unwrap();
+    assert!(!steps.is_empty());
+    // The counterexample points into the real source file.
+    assert!(
+        steps
+            .iter()
+            .any(|s| s["location"]["file"] == "buggy/inventory/inventory.go")
+    );
+    // Replayed against the unmodified Go code with `go test -overlay`.
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+    assert_eq!(prop(r, "StockConsistency")["status"], "VIOLATED");
+    // Results are content-addressed and reproducible.
+    assert!(r["id"].as_str().unwrap().starts_with("r-"));
+    assert!(
+        r["reproduce"]
+            .as_str()
+            .unwrap()
+            .contains("potoca reproduce")
+    );
+}
+
+#[test]
+fn correct_inventory_is_model_checked_and_conforms() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json(&["verify", "inventory", "--conformance"]);
+    let r = &rs[0];
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(r["status"], "MODEL_CHECKED");
+    for p in [
+        "NoOverselling",
+        "StockConsistency",
+        "NonNegativeStock",
+        "NoPanic",
+        "NoOverflow",
+    ] {
+        assert_eq!(prop(r, p)["status"], "MODEL_CHECKED", "{p}");
+    }
+    // Differential test: the extracted model and the real Go code agree on
+    // random call sequences.
+    assert_eq!(prop(r, "Conformance")["status"], "PROPERTY_TESTED");
+    assert!(r["exploration"]["distinct_states"].as_u64().unwrap() > 100);
+}
+
+#[test]
+fn race_without_mutex_is_reported() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json(&["verify", "inventory-racy"]);
+    assert_eq!(code, 1);
+    let r = &rs[0];
+    assert_eq!(prop(r, "NoDataRace")["status"], "VIOLATED");
+    assert_eq!(prop(r, "NoOverselling")["status"], "VIOLATED");
+    // Concurrent traces cannot be forced in a plain test; say so.
+    assert_eq!(
+        prop(r, "NoOverselling")["replay"]["outcome"],
+        "not_replayable"
+    );
+    // Anything that passes after a race is explicitly conditional.
+    let np = prop(r, "NoPanic");
+    assert_ne!(np["status"], "MODEL_CHECKED");
+    assert!(np["message"].as_str().unwrap_or("").contains("data race"));
+}
+
+#[test]
+fn late_and_duplicate_webhooks() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json(&["verify", "payment-buggy"]);
+    assert_eq!(code, 1);
+    let p = prop(&rs[0], "SingleCapture");
+    assert_eq!(p["status"], "VIOLATED");
+    assert_eq!(p["replay"]["outcome"], "confirmed");
+    let (code, rs) = json(&["verify", "payment"]);
+    assert_eq!(code, 0);
+    assert_eq!(rs[0]["status"], "MODEL_CHECKED");
+}
+
+#[test]
+fn reproduce_reruns_the_counterexample() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json(&["verify", "reservation-buggy"]);
+    assert_eq!(code, 1);
+    // By id rather than `last`: other tests run in parallel on this project.
+    let id = rs[0]["id"].as_str().unwrap().to_string();
+    let (code, out, err) = potoca(&["reproduce", &id]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.contains("REPRODUCED"), "{out}");
+}
+
+#[test]
+fn sarif_output_is_valid_enough() {
+    if !ready() {
+        return;
+    }
+    let (code, out, _) = potoca(&["verify", "payment-buggy", "--format", "sarif"]);
+    assert_eq!(code, 1);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["version"], "2.1.0");
+    let res = v["runs"][0]["results"].as_array().unwrap();
+    assert!(
+        res.iter()
+            .any(|r| r["ruleId"] == "payment-buggy/SingleCapture")
+    );
+    assert!(
+        res[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+            .as_str()
+            .unwrap()
+            .ends_with(".go")
+    );
+}
+
+#[test]
+fn mutation_testing_kills_mutants() {
+    if !ready() {
+        return;
+    }
+    let (code, out, err) = potoca(&[
+        "mutate",
+        ".potoca/contracts/inventory.proof.yaml",
+        "--max",
+        "8",
+        "--min-score",
+        "50",
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("mutation score"), "{out}");
+    assert!(out.contains("killed"), "{out}");
+}
+
+#[test]
+fn contract_errors_are_usage_errors_not_crashes() {
+    // Needs no external tools.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("potoca.toml"), "version = 1\n").unwrap();
+    std::fs::create_dir_all(dir.path().join(".potoca/contracts")).unwrap();
+    std::fs::write(
+        dir.path().join(".potoca/contracts/bad.proof.yaml"),
+        "version: 1\ntarget: { language: go, package: ./x, type: T }\nactions: [A]\ninvariants:\n  - name: Bad\n    assert: \"a <= \"\n",
+    )
+    .unwrap();
+    let out = cargo_bin_cmd!("potoca")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["check"])
+        .output()
+        .unwrap();
+    let code = out.status.code().unwrap();
+    assert!(
+        code == 3 || code == 4 || code == 2,
+        "unexpected exit {code}: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("panicked"));
+}
+
+#[test]
+fn weakening_a_contract_is_flagged() {
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let ok = Command::new("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(ok, "git {args:?}");
+    };
+    if Command::new("git").arg("--version").output().is_err() {
+        eprintln!("SKIPPED: git missing");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::write(d.join("potoca.toml"), "version = 1\n").unwrap();
+    std::fs::create_dir_all(d.join(".potoca/contracts")).unwrap();
+    let c = d.join(".potoca/contracts/stock.proof.yaml");
+    std::fs::write(
+        &c,
+        "version: 1\ntarget: { language: go, package: ./x, type: T }\nactions:\n  - name: Reserve\n    params: { qty: { range: [0, 3] } }\ninvariants:\n  - name: NoOverselling\n    assert: Sold <= Capacity\n",
+    )
+    .unwrap();
+    git(d, &["init", "-q"]);
+    git(d, &["add", "."]);
+    git(d, &["commit", "-qm", "init"]);
+    // Narrow the domain and drop the invariant.
+    std::fs::write(
+        &c,
+        "version: 1\ntarget: { language: go, package: ./x, type: T }\nactions:\n  - name: Reserve\n    params: { qty: { range: [0, 1] } }\ninvariants: []\n",
+    )
+    .unwrap();
+    let out = cargo_bin_cmd!("potoca")
+        .arg("-C")
+        .arg(d)
+        .args(["contracts", "diff", "--strict"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(5),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("NoOverselling"), "{stdout}");
+}

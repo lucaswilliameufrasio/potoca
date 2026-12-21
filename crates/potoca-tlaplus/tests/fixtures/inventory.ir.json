@@ -1,0 +1,2652 @@
+{
+  "protocol_version": 1,
+  "language": "go",
+  "package": "github.com/lucaswilliameufrasio/potoca/examples/tickets/correct/inventory",
+  "package_name": "inventory",
+  "package_dir": "correct/inventory",
+  "source_hash": "sha256:aa0f44d75ad77afd47538730e05ed46257fff1cda57be290c03e9d7eb3a01b93",
+  "state": {
+    "name": "Inventory",
+    "fields": [
+      {
+        "name": "mu",
+        "field_kind": "mutex",
+        "span": {
+          "file": "correct/inventory/inventory.go",
+          "line": 20,
+          "column": 2
+        }
+      },
+      {
+        "name": "Capacity",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "correct/inventory/inventory.go",
+          "line": 21,
+          "column": 2
+        }
+      },
+      {
+        "name": "Available",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "correct/inventory/inventory.go",
+          "line": 22,
+          "column": 2
+        }
+      },
+      {
+        "name": "Reserved",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "correct/inventory/inventory.go",
+          "line": 23,
+          "column": 2
+        }
+      },
+      {
+        "name": "Sold",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "correct/inventory/inventory.go",
+          "line": 24,
+          "column": 2
+        }
+      },
+      {
+        "name": "Refunded",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "correct/inventory/inventory.go",
+          "line": 25,
+          "column": 2
+        }
+      }
+    ],
+    "span": {
+      "file": "correct/inventory/inventory.go",
+      "line": 19,
+      "column": 6
+    }
+  },
+  "procedures": [
+    {
+      "name": "Reserve",
+      "params": [
+        {
+          "name": "qty",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "results": [
+        {
+          "kind": "error"
+        }
+      ],
+      "locals": [
+        {
+          "id": "l0",
+          "name": "",
+          "ty": {
+            "kind": "error"
+          }
+        }
+      ],
+      "registers": [
+        {
+          "id": "t4",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t6",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t7",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t9",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t10",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t11",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t12",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t14",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t15",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t18",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t19",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t21",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t5",
+          "ty": {
+            "kind": "error"
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 29,
+                "column": 40
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": null
+                }
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 30,
+                "column": 13
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "defer_unlock",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 31,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t4",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 32,
+                "column": 9
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "op": "le",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "0"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t4"
+            },
+            "else_target": {
+              "block": 3,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 32,
+              "column": 9
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 2,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [
+            {
+              "dst": "t5",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 32,
+                "column": 9
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 32,
+              "column": 9
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t5"
+              }
+            ]
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "dst": "t6",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 33,
+                "column": 10
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": "ErrInvalidQuantity"
+                }
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 33,
+                "column": 3
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t6"
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 33,
+                "column": 3
+              }
+            },
+            {
+              "dst": "t7",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 33,
+                "column": 3
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 33,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t7"
+              }
+            ]
+          }
+        },
+        {
+          "id": 3,
+          "instrs": [
+            {
+              "dst": "t9",
+              "op": "load",
+              "place": {
+                "field": "Available",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 35,
+                "column": 9
+              }
+            },
+            {
+              "dst": "t10",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 35,
+                "column": 19
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t9"
+                },
+                "op": "lt",
+                "rhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t10"
+            },
+            "else_target": {
+              "block": 5,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 35,
+              "column": 19
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 4,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 4,
+          "instrs": [
+            {
+              "dst": "t11",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 36,
+                "column": 10
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": "ErrSoldOut"
+                }
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 36,
+                "column": 3
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t11"
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 36,
+                "column": 3
+              }
+            },
+            {
+              "dst": "t12",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 36,
+                "column": 3
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 36,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t12"
+              }
+            ]
+          }
+        },
+        {
+          "id": 5,
+          "instrs": [
+            {
+              "dst": "t14",
+              "op": "load",
+              "place": {
+                "field": "Available",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 38,
+                "column": 6
+              }
+            },
+            {
+              "dst": "t15",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 38,
+                "column": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t14"
+                },
+                "op": "sub",
+                "rhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Available",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 38,
+                "column": 6
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t15"
+              }
+            },
+            {
+              "dst": "t18",
+              "op": "load",
+              "place": {
+                "field": "Reserved",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 39,
+                "column": 6
+              }
+            },
+            {
+              "dst": "t19",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 39,
+                "column": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t18"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Reserved",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 39,
+                "column": 6
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t19"
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 40,
+                "column": 2
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": null
+                }
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 40,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t21",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 40,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 40,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t21"
+              }
+            ]
+          }
+        }
+      ],
+      "span": {
+        "file": "correct/inventory/inventory.go",
+        "line": 29,
+        "column": 23
+      },
+      "supported": true
+    },
+    {
+      "name": "Confirm",
+      "params": [
+        {
+          "name": "qty",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "results": [
+        {
+          "kind": "error"
+        }
+      ],
+      "locals": [
+        {
+          "id": "l0",
+          "name": "",
+          "ty": {
+            "kind": "error"
+          }
+        }
+      ],
+      "registers": [
+        {
+          "id": "t4",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t6",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t7",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t9",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t10",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t11",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t12",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t14",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t15",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t18",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t19",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t21",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t5",
+          "ty": {
+            "kind": "error"
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 44,
+                "column": 40
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": null
+                }
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 45,
+                "column": 13
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "defer_unlock",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 46,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t4",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 47,
+                "column": 9
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "op": "le",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "0"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t4"
+            },
+            "else_target": {
+              "block": 3,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 47,
+              "column": 9
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 2,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [
+            {
+              "dst": "t5",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 47,
+                "column": 9
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 47,
+              "column": 9
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t5"
+              }
+            ]
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "dst": "t6",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 48,
+                "column": 10
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": "ErrInvalidQuantity"
+                }
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 48,
+                "column": 3
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t6"
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 48,
+                "column": 3
+              }
+            },
+            {
+              "dst": "t7",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 48,
+                "column": 3
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 48,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t7"
+              }
+            ]
+          }
+        },
+        {
+          "id": 3,
+          "instrs": [
+            {
+              "dst": "t9",
+              "op": "load",
+              "place": {
+                "field": "Reserved",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 50,
+                "column": 9
+              }
+            },
+            {
+              "dst": "t10",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 50,
+                "column": 18
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t9"
+                },
+                "op": "lt",
+                "rhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t10"
+            },
+            "else_target": {
+              "block": 5,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 50,
+              "column": 18
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 4,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 4,
+          "instrs": [
+            {
+              "dst": "t11",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 51,
+                "column": 10
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": "ErrNoReservation"
+                }
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 51,
+                "column": 3
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t11"
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 51,
+                "column": 3
+              }
+            },
+            {
+              "dst": "t12",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 51,
+                "column": 3
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 51,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t12"
+              }
+            ]
+          }
+        },
+        {
+          "id": 5,
+          "instrs": [
+            {
+              "dst": "t14",
+              "op": "load",
+              "place": {
+                "field": "Reserved",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 53,
+                "column": 6
+              }
+            },
+            {
+              "dst": "t15",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 53,
+                "column": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t14"
+                },
+                "op": "sub",
+                "rhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Reserved",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 53,
+                "column": 6
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t15"
+              }
+            },
+            {
+              "dst": "t18",
+              "op": "load",
+              "place": {
+                "field": "Sold",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 54,
+                "column": 6
+              }
+            },
+            {
+              "dst": "t19",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 54,
+                "column": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t18"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Sold",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 54,
+                "column": 6
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t19"
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 55,
+                "column": 2
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": null
+                }
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 55,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t21",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 55,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 55,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t21"
+              }
+            ]
+          }
+        }
+      ],
+      "span": {
+        "file": "correct/inventory/inventory.go",
+        "line": 44,
+        "column": 23
+      },
+      "supported": true
+    },
+    {
+      "name": "Expire",
+      "params": [
+        {
+          "name": "qty",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "results": [
+        {
+          "kind": "error"
+        }
+      ],
+      "locals": [
+        {
+          "id": "l0",
+          "name": "",
+          "ty": {
+            "kind": "error"
+          }
+        }
+      ],
+      "registers": [
+        {
+          "id": "t4",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t6",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t7",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t9",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t10",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t11",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t12",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t14",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t15",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t18",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t19",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t21",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t5",
+          "ty": {
+            "kind": "error"
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 59,
+                "column": 39
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": null
+                }
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 60,
+                "column": 13
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "defer_unlock",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 61,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t4",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 62,
+                "column": 9
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "op": "le",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "0"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t4"
+            },
+            "else_target": {
+              "block": 3,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 62,
+              "column": 9
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 2,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [
+            {
+              "dst": "t5",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 62,
+                "column": 9
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 62,
+              "column": 9
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t5"
+              }
+            ]
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "dst": "t6",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 63,
+                "column": 10
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": "ErrInvalidQuantity"
+                }
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 63,
+                "column": 3
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t6"
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 63,
+                "column": 3
+              }
+            },
+            {
+              "dst": "t7",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 63,
+                "column": 3
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 63,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t7"
+              }
+            ]
+          }
+        },
+        {
+          "id": 3,
+          "instrs": [
+            {
+              "dst": "t9",
+              "op": "load",
+              "place": {
+                "field": "Reserved",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 65,
+                "column": 9
+              }
+            },
+            {
+              "dst": "t10",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 65,
+                "column": 18
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t9"
+                },
+                "op": "lt",
+                "rhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t10"
+            },
+            "else_target": {
+              "block": 5,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 65,
+              "column": 18
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 4,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 4,
+          "instrs": [
+            {
+              "dst": "t11",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 66,
+                "column": 10
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": "ErrNoReservation"
+                }
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 66,
+                "column": 3
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t11"
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 66,
+                "column": 3
+              }
+            },
+            {
+              "dst": "t12",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 66,
+                "column": 3
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 66,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t12"
+              }
+            ]
+          }
+        },
+        {
+          "id": 5,
+          "instrs": [
+            {
+              "dst": "t14",
+              "op": "load",
+              "place": {
+                "field": "Reserved",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 68,
+                "column": 6
+              }
+            },
+            {
+              "dst": "t15",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 68,
+                "column": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t14"
+                },
+                "op": "sub",
+                "rhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Reserved",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 68,
+                "column": 6
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t15"
+              }
+            },
+            {
+              "dst": "t18",
+              "op": "load",
+              "place": {
+                "field": "Available",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 69,
+                "column": 6
+              }
+            },
+            {
+              "dst": "t19",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 69,
+                "column": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t18"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Available",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 69,
+                "column": 6
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t19"
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 70,
+                "column": 2
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": null
+                }
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 70,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t21",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 70,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 70,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t21"
+              }
+            ]
+          }
+        }
+      ],
+      "span": {
+        "file": "correct/inventory/inventory.go",
+        "line": 59,
+        "column": 23
+      },
+      "supported": true
+    },
+    {
+      "name": "Refund",
+      "params": [
+        {
+          "name": "qty",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "results": [
+        {
+          "kind": "error"
+        }
+      ],
+      "locals": [
+        {
+          "id": "l0",
+          "name": "",
+          "ty": {
+            "kind": "error"
+          }
+        }
+      ],
+      "registers": [
+        {
+          "id": "t4",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t6",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t7",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t9",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t10",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t11",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t12",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t14",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t15",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t18",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t19",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t21",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t5",
+          "ty": {
+            "kind": "error"
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 74,
+                "column": 39
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": null
+                }
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 75,
+                "column": 13
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "defer_unlock",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 76,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t4",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 77,
+                "column": 9
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "op": "le",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "0"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t4"
+            },
+            "else_target": {
+              "block": 3,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 77,
+              "column": 9
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 2,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [
+            {
+              "dst": "t5",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 77,
+                "column": 9
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 77,
+              "column": 9
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t5"
+              }
+            ]
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "dst": "t6",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 78,
+                "column": 10
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": "ErrInvalidQuantity"
+                }
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 78,
+                "column": 3
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t6"
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 78,
+                "column": 3
+              }
+            },
+            {
+              "dst": "t7",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 78,
+                "column": 3
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 78,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t7"
+              }
+            ]
+          }
+        },
+        {
+          "id": 3,
+          "instrs": [
+            {
+              "dst": "t9",
+              "op": "load",
+              "place": {
+                "field": "Sold",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 80,
+                "column": 9
+              }
+            },
+            {
+              "dst": "t10",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 80,
+                "column": 14
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t9"
+                },
+                "op": "lt",
+                "rhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t10"
+            },
+            "else_target": {
+              "block": 5,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 80,
+              "column": 14
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 4,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 4,
+          "instrs": [
+            {
+              "dst": "t11",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 81,
+                "column": 10
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": "ErrNothingSold"
+                }
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 81,
+                "column": 3
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t11"
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 81,
+                "column": 3
+              }
+            },
+            {
+              "dst": "t12",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 81,
+                "column": 3
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 81,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t12"
+              }
+            ]
+          }
+        },
+        {
+          "id": 5,
+          "instrs": [
+            {
+              "dst": "t14",
+              "op": "load",
+              "place": {
+                "field": "Sold",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 83,
+                "column": 6
+              }
+            },
+            {
+              "dst": "t15",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 83,
+                "column": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t14"
+                },
+                "op": "sub",
+                "rhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Sold",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 83,
+                "column": 6
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t15"
+              }
+            },
+            {
+              "dst": "t18",
+              "op": "load",
+              "place": {
+                "field": "Refunded",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 84,
+                "column": 6
+              }
+            },
+            {
+              "dst": "t19",
+              "op": "let",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 84,
+                "column": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t18"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Refunded",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 84,
+                "column": 6
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t19"
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 85,
+                "column": 2
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": null
+                }
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 85,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t21",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "correct/inventory/inventory.go",
+                "line": 85,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/inventory/inventory.go",
+              "line": 85,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t21"
+              }
+            ]
+          }
+        }
+      ],
+      "span": {
+        "file": "correct/inventory/inventory.go",
+        "line": 74,
+        "column": 23
+      },
+      "supported": true
+    }
+  ],
+  "constants": [],
+  "errors": [
+    {
+      "id": "ErrInvalidQuantity",
+      "message": "quantity must be positive",
+      "span": {
+        "file": "correct/inventory/inventory.go",
+        "line": 12,
+        "column": 2
+      }
+    },
+    {
+      "id": "ErrSoldOut",
+      "message": "not enough tickets available",
+      "span": {
+        "file": "correct/inventory/inventory.go",
+        "line": 13,
+        "column": 2
+      }
+    },
+    {
+      "id": "ErrNoReservation",
+      "message": "not enough reserved tickets",
+      "span": {
+        "file": "correct/inventory/inventory.go",
+        "line": 14,
+        "column": 2
+      }
+    },
+    {
+      "id": "ErrNothingSold",
+      "message": "not enough sold tickets to refund",
+      "span": {
+        "file": "correct/inventory/inventory.go",
+        "line": 15,
+        "column": 2
+      }
+    }
+  ],
+  "diagnostics": [
+    {
+      "code": "go.assumption.sentinel",
+      "severity": "note",
+      "message": "assumes exported error variable ErrInvalidQuantity is never reassigned by other packages",
+      "span": {
+        "file": "correct/inventory/inventory.go",
+        "line": 12,
+        "column": 2
+      }
+    },
+    {
+      "code": "go.assumption.sentinel",
+      "severity": "note",
+      "message": "assumes exported error variable ErrSoldOut is never reassigned by other packages",
+      "span": {
+        "file": "correct/inventory/inventory.go",
+        "line": 13,
+        "column": 2
+      }
+    },
+    {
+      "code": "go.assumption.sentinel",
+      "severity": "note",
+      "message": "assumes exported error variable ErrNoReservation is never reassigned by other packages",
+      "span": {
+        "file": "correct/inventory/inventory.go",
+        "line": 14,
+        "column": 2
+      }
+    },
+    {
+      "code": "go.assumption.sentinel",
+      "severity": "note",
+      "message": "assumes exported error variable ErrNothingSold is never reassigned by other packages",
+      "span": {
+        "file": "correct/inventory/inventory.go",
+        "line": 15,
+        "column": 2
+      }
+    }
+  ]
+}

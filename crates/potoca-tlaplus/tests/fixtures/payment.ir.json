@@ -1,0 +1,1599 @@
+{
+  "protocol_version": 1,
+  "language": "go",
+  "package": "github.com/lucaswilliameufrasio/potoca/examples/tickets/correct/payment",
+  "package_name": "payment",
+  "package_dir": "correct/payment",
+  "source_hash": "sha256:e08065be2dfd46ebdd8e434bc2b2f126b720f7a526c521ce28e600fdfced1c6d",
+  "state": {
+    "name": "Payment",
+    "fields": [
+      {
+        "name": "State",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "name": "State",
+          "signed": true
+        },
+        "span": {
+          "file": "correct/payment/payment.go",
+          "line": 28,
+          "column": 2
+        }
+      },
+      {
+        "name": "LastSeq",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "correct/payment/payment.go",
+          "line": 29,
+          "column": 2
+        }
+      },
+      {
+        "name": "Captures",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "correct/payment/payment.go",
+          "line": 30,
+          "column": 2
+        }
+      },
+      {
+        "name": "Refunds",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "correct/payment/payment.go",
+          "line": 31,
+          "column": 2
+        }
+      },
+      {
+        "name": "Balance",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "correct/payment/payment.go",
+          "line": 33,
+          "column": 2
+        }
+      }
+    ],
+    "span": {
+      "file": "correct/payment/payment.go",
+      "line": 27,
+      "column": 6
+    }
+  },
+  "procedures": [
+    {
+      "name": "Handle",
+      "params": [
+        {
+          "name": "seq",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "name": "kind",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "name": "Event",
+            "signed": true
+          }
+        }
+      ],
+      "results": [
+        {
+          "kind": "error"
+        }
+      ],
+      "locals": [],
+      "registers": [
+        {
+          "id": "t0",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t1",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t5",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t3",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t4",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t7",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t9",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "name": "State",
+            "signed": true
+          }
+        },
+        {
+          "id": "t10",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t14",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t12",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "name": "State",
+            "signed": true
+          }
+        },
+        {
+          "id": "t13",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t22",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t23",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t26",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t27",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t30",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "name": "State",
+            "signed": true
+          }
+        },
+        {
+          "id": "t31",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t19",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t17",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "name": "State",
+            "signed": true
+          }
+        },
+        {
+          "id": "t18",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t34",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t35",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t38",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t39",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "dst": "t0",
+              "op": "let",
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 39,
+                "column": 10
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "param",
+                  "name": "kind"
+                },
+                "op": "lt",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "name": "Event",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "name": "Event",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t0"
+            },
+            "else_target": {
+              "block": 3,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/payment/payment.go",
+              "line": 39,
+              "column": 10
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 1,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [
+            {
+              "dst": "t1",
+              "op": "let",
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 40,
+                "column": 10
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": "ErrUnknownEvent"
+                }
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/payment/payment.go",
+              "line": 40,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t1"
+              }
+            ]
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "dst": "t3",
+              "op": "load",
+              "place": {
+                "field": "LastSeq",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 42,
+                "column": 14
+              }
+            },
+            {
+              "dst": "t4",
+              "op": "let",
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 42,
+                "column": 9
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "param",
+                  "name": "seq"
+                },
+                "op": "le",
+                "rhs": {
+                  "expr": "reg",
+                  "id": "t3"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t4"
+            },
+            "else_target": {
+              "block": 5,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/payment/payment.go",
+              "line": 42,
+              "column": 9
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 4,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 3,
+          "instrs": [
+            {
+              "dst": "t5",
+              "op": "let",
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 39,
+                "column": 33
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "param",
+                  "name": "kind"
+                },
+                "op": "gt",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "name": "Event",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "3"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "name": "Event",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t5"
+            },
+            "else_target": {
+              "block": 2,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/payment/payment.go",
+              "line": 39,
+              "column": 33
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 1,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 4,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "correct/payment/payment.go",
+              "line": 43,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": null
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": 5,
+          "instrs": [
+            {
+              "op": "store",
+              "place": {
+                "field": "LastSeq",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 45,
+                "column": 4
+              },
+              "value": {
+                "expr": "param",
+                "name": "seq"
+              }
+            },
+            {
+              "dst": "t7",
+              "op": "let",
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 47,
+                "column": 7
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "param",
+                  "name": "kind"
+                },
+                "op": "eq",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "name": "Event",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "name": "Event",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t7"
+            },
+            "else_target": {
+              "block": 9,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/payment/payment.go",
+              "line": 47,
+              "column": 7
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 7,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 6,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "correct/payment/payment.go",
+              "line": 64,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": null
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": 7,
+          "instrs": [
+            {
+              "dst": "t9",
+              "op": "load",
+              "place": {
+                "field": "State",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 48,
+                "column": 8
+              }
+            },
+            {
+              "dst": "t10",
+              "op": "let",
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 48,
+                "column": 14
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t9"
+                },
+                "op": "eq",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "name": "State",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "0"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "name": "State",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t10"
+            },
+            "else_target": {
+              "block": 6,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/payment/payment.go",
+              "line": 48,
+              "column": 14
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 10,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 8,
+          "instrs": [
+            {
+              "dst": "t12",
+              "op": "load",
+              "place": {
+                "field": "State",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 52,
+                "column": 8
+              }
+            },
+            {
+              "dst": "t13",
+              "op": "let",
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 52,
+                "column": 14
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t12"
+                },
+                "op": "eq",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "name": "State",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "0"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "name": "State",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t13"
+            },
+            "else_target": {
+              "block": 14,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/payment/payment.go",
+              "line": 52,
+              "column": 14
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 13,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 9,
+          "instrs": [
+            {
+              "dst": "t14",
+              "op": "let",
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 51,
+                "column": 7
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "param",
+                  "name": "kind"
+                },
+                "op": "eq",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "name": "Event",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "2"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "name": "Event",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t14"
+            },
+            "else_target": {
+              "block": 12,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/payment/payment.go",
+              "line": 51,
+              "column": 7
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 8,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 10,
+          "instrs": [
+            {
+              "op": "store",
+              "place": {
+                "field": "State",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 49,
+                "column": 6
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "name": "State",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "1"
+                }
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/payment/payment.go",
+              "line": 49,
+              "column": 6
+            },
+            "target": {
+              "block": 6,
+              "moves": []
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 11,
+          "instrs": [
+            {
+              "dst": "t17",
+              "op": "load",
+              "place": {
+                "field": "State",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 58,
+                "column": 8
+              }
+            },
+            {
+              "dst": "t18",
+              "op": "let",
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 58,
+                "column": 14
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t17"
+                },
+                "op": "eq",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "name": "State",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "2"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "name": "State",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t18"
+            },
+            "else_target": {
+              "block": 6,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/payment/payment.go",
+              "line": 58,
+              "column": 14
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 15,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 12,
+          "instrs": [
+            {
+              "dst": "t19",
+              "op": "let",
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 57,
+                "column": 7
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "param",
+                  "name": "kind"
+                },
+                "op": "eq",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "name": "Event",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "3"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "name": "Event",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t19"
+            },
+            "else_target": {
+              "block": 6,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/payment/payment.go",
+              "line": 57,
+              "column": 7
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 11,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 13,
+          "instrs": [
+            {
+              "op": "store",
+              "place": {
+                "field": "State",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 53,
+                "column": 6
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "name": "State",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "2"
+                }
+              }
+            },
+            {
+              "dst": "t22",
+              "op": "load",
+              "place": {
+                "field": "Captures",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 54,
+                "column": 6
+              }
+            },
+            {
+              "dst": "t23",
+              "op": "let",
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 54,
+                "column": 4
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t22"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Captures",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 54,
+                "column": 6
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t23"
+              }
+            },
+            {
+              "dst": "t26",
+              "op": "load",
+              "place": {
+                "field": "Balance",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 55,
+                "column": 6
+              }
+            },
+            {
+              "dst": "t27",
+              "op": "let",
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 55,
+                "column": 4
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t26"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Balance",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 55,
+                "column": 6
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t27"
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/payment/payment.go",
+              "line": 55,
+              "column": 6
+            },
+            "target": {
+              "block": 6,
+              "moves": []
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 14,
+          "instrs": [
+            {
+              "dst": "t30",
+              "op": "load",
+              "place": {
+                "field": "State",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 52,
+                "column": 30
+              }
+            },
+            {
+              "dst": "t31",
+              "op": "let",
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 52,
+                "column": 36
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t30"
+                },
+                "op": "eq",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "name": "State",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "name": "State",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t31"
+            },
+            "else_target": {
+              "block": 6,
+              "moves": []
+            },
+            "span": {
+              "file": "correct/payment/payment.go",
+              "line": 52,
+              "column": 36
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 13,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 15,
+          "instrs": [
+            {
+              "op": "store",
+              "place": {
+                "field": "State",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 59,
+                "column": 6
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "name": "State",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "3"
+                }
+              }
+            },
+            {
+              "dst": "t34",
+              "op": "load",
+              "place": {
+                "field": "Refunds",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 60,
+                "column": 6
+              }
+            },
+            {
+              "dst": "t35",
+              "op": "let",
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 60,
+                "column": 4
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t34"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Refunds",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 60,
+                "column": 6
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t35"
+              }
+            },
+            {
+              "dst": "t38",
+              "op": "load",
+              "place": {
+                "field": "Balance",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 61,
+                "column": 6
+              }
+            },
+            {
+              "dst": "t39",
+              "op": "let",
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 61,
+                "column": 4
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t38"
+                },
+                "op": "sub",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Balance",
+                "place": "field"
+              },
+              "span": {
+                "file": "correct/payment/payment.go",
+                "line": 61,
+                "column": 6
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t39"
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "correct/payment/payment.go",
+              "line": 61,
+              "column": 6
+            },
+            "target": {
+              "block": 6,
+              "moves": []
+            },
+            "term": "jump"
+          }
+        }
+      ],
+      "span": {
+        "file": "correct/payment/payment.go",
+        "line": 38,
+        "column": 19
+      },
+      "supported": true
+    }
+  ],
+  "constants": [
+    {
+      "name": "Authorized",
+      "ty": {
+        "bits": 64,
+        "kind": "int",
+        "name": "State",
+        "signed": true
+      },
+      "value": {
+        "kind": "int",
+        "value": "1"
+      },
+      "span": {
+        "file": "correct/payment/payment.go",
+        "line": 12,
+        "column": 2
+      }
+    },
+    {
+      "name": "Captured",
+      "ty": {
+        "bits": 64,
+        "kind": "int",
+        "name": "State",
+        "signed": true
+      },
+      "value": {
+        "kind": "int",
+        "value": "2"
+      },
+      "span": {
+        "file": "correct/payment/payment.go",
+        "line": 13,
+        "column": 2
+      }
+    },
+    {
+      "name": "EvAuthorized",
+      "ty": {
+        "bits": 64,
+        "kind": "int",
+        "name": "Event",
+        "signed": true
+      },
+      "value": {
+        "kind": "int",
+        "value": "1"
+      },
+      "span": {
+        "file": "correct/payment/payment.go",
+        "line": 20,
+        "column": 2
+      }
+    },
+    {
+      "name": "EvCaptured",
+      "ty": {
+        "bits": 64,
+        "kind": "int",
+        "name": "Event",
+        "signed": true
+      },
+      "value": {
+        "kind": "int",
+        "value": "2"
+      },
+      "span": {
+        "file": "correct/payment/payment.go",
+        "line": 21,
+        "column": 2
+      }
+    },
+    {
+      "name": "EvRefunded",
+      "ty": {
+        "bits": 64,
+        "kind": "int",
+        "name": "Event",
+        "signed": true
+      },
+      "value": {
+        "kind": "int",
+        "value": "3"
+      },
+      "span": {
+        "file": "correct/payment/payment.go",
+        "line": 22,
+        "column": 2
+      }
+    },
+    {
+      "name": "Pending",
+      "ty": {
+        "bits": 64,
+        "kind": "int",
+        "name": "State",
+        "signed": true
+      },
+      "value": {
+        "kind": "int",
+        "value": "0"
+      },
+      "span": {
+        "file": "correct/payment/payment.go",
+        "line": 11,
+        "column": 2
+      }
+    },
+    {
+      "name": "Refunded",
+      "ty": {
+        "bits": 64,
+        "kind": "int",
+        "name": "State",
+        "signed": true
+      },
+      "value": {
+        "kind": "int",
+        "value": "3"
+      },
+      "span": {
+        "file": "correct/payment/payment.go",
+        "line": 14,
+        "column": 2
+      }
+    }
+  ],
+  "errors": [
+    {
+      "id": "ErrUnknownEvent",
+      "message": "unknown event kind",
+      "span": {
+        "file": "correct/payment/payment.go",
+        "line": 25,
+        "column": 5
+      }
+    }
+  ],
+  "diagnostics": [
+    {
+      "code": "go.assumption.sentinel",
+      "severity": "note",
+      "message": "assumes exported error variable ErrUnknownEvent is never reassigned by other packages",
+      "span": {
+        "file": "correct/payment/payment.go",
+        "line": 25,
+        "column": 5
+      }
+    }
+  ]
+}

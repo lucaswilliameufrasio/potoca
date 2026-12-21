@@ -436,3 +436,44 @@ mod tests {
         assert_eq!(-7i128 % 2, -1);
     }
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn ty(bits: u8, signed: bool) -> Type {
+        Type::Int {
+            bits,
+            signed,
+            name: None,
+        }
+    }
+
+    proptest! {
+        /// `wrap` agrees with two's-complement truncation (Rust `as` casts
+        /// have exactly Go's conversion semantics).
+        #[test]
+        fn wrap_matches_twos_complement(x in any::<i64>()) {
+            let x128 = x as i128;
+            prop_assert_eq!(wrap(x128, &ty(8, true)).unwrap(), (x as i8) as i128);
+            prop_assert_eq!(wrap(x128, &ty(8, false)).unwrap(), (x as u8) as i128);
+            prop_assert_eq!(wrap(x128, &ty(16, true)).unwrap(), (x as i16) as i128);
+            prop_assert_eq!(wrap(x128, &ty(16, false)).unwrap(), (x as u16) as i128);
+            prop_assert_eq!(wrap(x128, &ty(32, true)).unwrap(), (x as i32) as i128);
+            prop_assert_eq!(wrap(x128, &ty(32, false)).unwrap(), (x as u32) as i128);
+            prop_assert_eq!(wrap(x128, &ty(64, true)).unwrap(), x as i128);
+            prop_assert_eq!(wrap(x128, &ty(64, false)).unwrap(), (x as u64) as i128);
+        }
+
+        /// Wrapping is idempotent and lands in the type's range.
+        #[test]
+        fn wrap_is_idempotent(x in any::<i64>(), bits in prop::sample::select(vec![8u8, 16, 32, 64]), signed in any::<bool>()) {
+            let t = ty(bits, signed);
+            let w = wrap(x as i128, &t).unwrap();
+            prop_assert_eq!(wrap(w, &t).unwrap(), w);
+            let (lo, hi) = if signed { (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1) } else { (0, (1i128 << bits) - 1) };
+            prop_assert!(lo <= w && w <= hi);
+        }
+    }
+}

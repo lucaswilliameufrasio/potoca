@@ -1,0 +1,11 @@
+---
+source: crates/potoca-tlaplus/tests/golden.rs
+expression: g.cfg(&names)
+---
+INIT Init
+NEXT Next
+VIEW View
+INVARIANT NoPanic
+INVARIANT NoOverflow
+INVARIANT Inv_SingleCapture
+INVARIANT Inv_BalanceMatchesEffects
