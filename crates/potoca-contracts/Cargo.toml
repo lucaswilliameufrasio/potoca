@@ -1,0 +1,14 @@
+[package]
+name = "potoca-contracts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+potoca-ir = { version = "0.1.0", path = "../potoca-ir" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde-saphyr = "3.1.0"
+thiserror = "2.0.21"
