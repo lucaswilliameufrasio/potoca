@@ -817,6 +817,42 @@ pub fn render(e: &Expr) -> String {
     }
 }
 
+fn precedence(op: BinaryOp) -> u8 {
+    match op {
+        BinaryOp::Implies => 1,
+        BinaryOp::Or => 2,
+        BinaryOp::And => 3,
+        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => 4,
+        BinaryOp::Add | BinaryOp::Sub => 5,
+        BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => 6,
+    }
+}
+
+/// Render with the minimum parentheses needed (for messages).
+pub fn pretty(e: &Expr) -> String {
+    fn go(e: &Expr, parent: u8, right: bool) -> String {
+        match &e.kind {
+            ExprKind::Binary(op, l, r) => {
+                let p = precedence(*op);
+                // Left-associative except `=>`; comparisons do not chain.
+                let (lp, rp) = match op {
+                    BinaryOp::Implies => (p + 1, p),
+                    _ => (p, p + 1),
+                };
+                let s = format!("{} {} {}", go(l, lp, false), op.symbol(), go(r, rp, true));
+                let needs = p < parent || (p == parent && right && !matches!(op, BinaryOp::Implies));
+                if needs { format!("({s})") } else { s }
+            }
+            ExprKind::Unary(UnaryOp::Neg, x) => format!("-{}", go(x, 7, false)),
+            ExprKind::Unary(UnaryOp::Not, x) => format!("!{}", go(x, 7, false)),
+            ExprKind::Index(b, i) => format!("{}[{}]", go(b, 8, false), go(i, 0, false)),
+            ExprKind::Quant { .. } => format!("({})", render(e).trim_matches(|c| c == '(' || c == ')')),
+            _ => render(e),
+        }
+    }
+    go(e, 0, false)
+}
+
 /// Atomic sub-expressions worth showing when a property fails: fields,
 /// indexed elements and arithmetic terms.
 pub fn interesting_terms(e: &Expr, out: &mut Vec<Expr>) {
@@ -827,13 +863,34 @@ pub fn interesting_terms(e: &Expr, out: &mut Vec<Expr>) {
             }
         }
         ExprKind::Binary(op, l, r) => {
-            if matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul) && !out.iter().any(|x| render(x) == render(e)) {
-                out.push(e.clone());
+            if matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem) {
+                // Show the whole arithmetic term once, then its atoms.
+                if !out.iter().any(|x| render(x) == render(e)) {
+                    out.push(e.clone());
+                }
+                atoms(e, out);
+                return;
             }
             interesting_terms(l, out);
             interesting_terms(r, out);
         }
         ExprKind::Unary(_, x) => interesting_terms(x, out),
+        _ => {}
+    }
+}
+
+fn atoms(e: &Expr, out: &mut Vec<Expr>) {
+    match &e.kind {
+        ExprKind::Field(_) | ExprKind::Index(..) => {
+            if !out.iter().any(|x| render(x) == render(e)) {
+                out.push(e.clone());
+            }
+        }
+        ExprKind::Binary(_, l, r) => {
+            atoms(l, out);
+            atoms(r, out);
+        }
+        ExprKind::Unary(_, x) => atoms(x, out),
         _ => {}
     }
 }
@@ -895,6 +952,8 @@ mod tests {
             protocol_version: potoca_ir::PROTOCOL_VERSION,
             language: "go".into(),
             package: "x".into(),
+            package_name: "x".into(),
+            package_dir: "x".into(),
             source_hash: String::new(),
             state: StateType {
                 name: "Inventory".into(),
@@ -987,6 +1046,16 @@ mod tests {
     fn spans_point_at_the_problem() {
         let e = compile("Sold <= Missing", &module()).unwrap_err();
         assert_eq!(e.span, (8, 15));
+    }
+
+    #[test]
+    fn pretty_uses_minimal_parentheses() {
+        let m = module();
+        let p = |s: &str| pretty(&compile(s, &m).unwrap());
+        assert_eq!(p("Available + Sold + 1 == Capacity"), "Available + Sold + 1 == Capacity");
+        assert_eq!(p("Available - (Sold - 1)"), "Available - (Sold - 1)");
+        assert_eq!(p("(Available + Sold) * 2"), "(Available + Sold) * 2");
+        assert_eq!(p("Open && (Sold > 1 || Available < 2)"), "Open && (Sold > 1 || Available < 2)");
     }
 
     #[test]

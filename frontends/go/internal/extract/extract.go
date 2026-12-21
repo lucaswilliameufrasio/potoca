@@ -154,6 +154,8 @@ func (x *extractor) run() (*ir.Module, error) {
 		ProtocolVersion: ir.ProtocolVersion,
 		Language:        "go",
 		Package:         x.pkg.PkgPath,
+		PackageName:     x.pkg.Name,
+		PackageDir:      x.packageDir(),
 		SourceHash:      hash,
 		State:           ir.StateType{Name: tn.Name(), Span: x.span(tn.Pos())},
 		Procedures:      []*ir.Procedure{},
@@ -183,6 +185,17 @@ func (x *extractor) run() (*ir.Module, error) {
 		x.mod.Procedures = append(x.mod.Procedures, x.translate(name, sel.Obj().(*types.Func), fn))
 	}
 	return x.mod, nil
+}
+
+func (x *extractor) packageDir() string {
+	if len(x.pkg.GoFiles) == 0 {
+		return ""
+	}
+	dir := filepath.Dir(x.pkg.GoFiles[0])
+	if rel, err := filepath.Rel(x.opts.Dir, dir); err == nil {
+		return filepath.ToSlash(rel)
+	}
+	return dir
 }
 
 func sourceHash(pkg *packages.Package, overlay map[string][]byte) (string, error) {
@@ -227,6 +240,17 @@ func (x *extractor) mapType(t types.Type) (ir.Obj, string) {
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
 		info := u.Info()
+		if info&types.IsUntyped != 0 {
+			// Untyped constants take Go's default type (int or bool).
+			switch {
+			case info&types.IsInteger != 0:
+				return x.mapType(types.Typ[types.Int])
+			case info&types.IsBoolean != 0:
+				return ir.BoolType(), ""
+			default:
+				return nil, fmt.Sprintf("untyped constant of kind %s is not supported", t)
+			}
+		}
 		switch {
 		case info&types.IsInteger != 0:
 			bits := int(x.pkg.TypesSizes.Sizeof(t) * 8)

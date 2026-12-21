@@ -153,6 +153,12 @@ pub struct Module {
     pub language: String,
     /// Language-level package identifier (Go import path).
     pub package: String,
+    /// Package name as declared in the source (`package reservation`).
+    #[serde(default)]
+    pub package_name: String,
+    /// Package directory relative to the analysed module root.
+    #[serde(default)]
+    pub package_dir: String,
     /// Fingerprint of the analysed sources, computed by the frontend.
     pub source_hash: String,
     /// The state type whose methods are verified.

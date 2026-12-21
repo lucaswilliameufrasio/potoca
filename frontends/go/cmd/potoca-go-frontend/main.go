@@ -22,6 +22,12 @@ import (
 )
 
 func main() {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "potoca-go-frontend internal error: %v\n", r)
+			os.Exit(70)
+		}
+	}()
 	if len(os.Args) < 2 {
 		usage()
 	}

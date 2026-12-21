@@ -19,6 +19,8 @@ type Module struct {
 	ProtocolVersion int          `json:"protocol_version"`
 	Language        string       `json:"language"`
 	Package         string       `json:"package"`
+	PackageName     string       `json:"package_name"`
+	PackageDir      string       `json:"package_dir"`
 	SourceHash      string       `json:"source_hash"`
 	State           StateType    `json:"state"`
 	Procedures      []*Procedure `json:"procedures"`
