@@ -1,14 +1,8 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! TLA+ backend: generates a TLA+ module from the IR and a contract, runs the
+//! official TLC model checker, and converts its counterexamples.
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub mod codegen;
+pub mod tlc;
+pub mod trace;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use codegen::{GeneratedModel, Options, Property, PropertyKind, generate};

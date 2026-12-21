@@ -1,0 +1,922 @@
+//! Translation of IR + resolved contract into a TLA+ module for TLC.
+//!
+//! # Execution model
+//!
+//! * `Callers` concurrent callers each run one method call at a time. A caller
+//!   is a frame with a program counter (`pc`) and thread-local registers.
+//! * Every method is split into **atomic steps**. A step contains at most one
+//!   shared effect (field load, field store, lock, unlock, deferred unlock);
+//!   thread-local computations are attached to the neighbouring shared effect.
+//!   Grouping thread-local work with one shared access is sound (such work is
+//!   both a left and right mover in Lipton's reduction), and two shared effects
+//!   are never merged. So `if inv.Available >= q { inv.Available -= q }` is
+//!   three steps (read, read, write) and other callers may interleave between
+//!   them, exactly as goroutines can.
+//! * Contract invariants are checked in *quiescent* states (no call in
+//!   progress) and before any crash. Built-in properties (no panic, no overflow,
+//!   no deadlock) are checked in every state.
+//! * Integer arithmetic follows Go: 8/16-bit types wrap exactly. TLC integers
+//!   are 32-bit, so values outside that range make TLC stop with an overflow
+//!   error, which Potoca reports as INCONCLUSIVE (never as success). Unsigned
+//!   wrap-around below zero is reported as an overflow violation when the
+//!   `no_overflow` check is on, and as INCONCLUSIVE otherwise.
+
+use std::fmt::Write as _;
+
+use potoca_contracts::Resolved;
+use potoca_contracts::expr::{BinaryOp, Expr as CExpr, ExprKind, UnaryOp};
+use potoca_ir::{BinOp, Expr, FieldKind, Instr, InstrKind, Module, Place, Procedure, Span, Terminator, Type, UnOp, Value};
+
+#[derive(Debug, thiserror::Error)]
+pub enum GenError {
+    #[error("identifier `{0}` cannot be used in TLA+ (reserved word or non-ASCII); rename it to verify this type")]
+    Identifier(String),
+    #[error("procedure {0} is not supported; see the frontend diagnostics")]
+    Unsupported(String),
+    #[error("action `{action}` binds two parameters to clock `{clock}`; use one parameter per clock")]
+    ClockTwice { action: String, clock: String },
+}
+
+/// Kind of a property in the generated module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PropertyKind {
+    /// A contract invariant (by contract name).
+    Contract(String),
+    /// A built-in safety property.
+    Builtin(&'static str),
+    /// Vacuity witness for an action: expected to be violated.
+    Witness(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct Property {
+    /// Name of the TLA+ operator.
+    pub tla_name: String,
+    pub kind: PropertyKind,
+}
+
+#[derive(Debug, Clone)]
+pub struct GeneratedModel {
+    pub module_name: String,
+    pub tla: String,
+    pub properties: Vec<Property>,
+}
+
+impl GeneratedModel {
+    /// TLC configuration checking the given properties (by TLA+ name).
+    pub fn cfg(&self, check: &[&str]) -> String {
+        self.cfg_pruned(check, &[])
+    }
+
+    /// Like [`cfg`](Self::cfg), but states violating any of `prune` are not
+    /// explored further (used after those properties were already reported
+    /// as violated, so buggy behaviour cannot grow the state space forever).
+    pub fn cfg_pruned(&self, check: &[&str], prune: &[&str]) -> String {
+        let mut s = String::from("INIT Init\nNEXT Next\nVIEW View\n");
+        for p in &self.properties {
+            if check.contains(&p.tla_name.as_str()) {
+                let _ = writeln!(s, "INVARIANT {}", p.tla_name);
+            }
+        }
+        for p in prune {
+            let _ = writeln!(s, "CONSTRAINT {p}");
+        }
+        s
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Record per-call state snapshots so vacuity witnesses can tell whether a
+    /// call changed state. Doubles the state of busy callers.
+    pub track_changes: bool,
+}
+
+const RESERVED: &[&str] = &[
+    "ASSUME", "ASSUMPTION", "AXIOM", "CASE", "CHOOSE", "CONSTANT", "CONSTANTS", "DOMAIN", "ELSE", "ENABLED", "EXCEPT",
+    "EXTENDS", "IF", "IN", "INSTANCE", "LET", "LOCAL", "MODULE", "OTHER", "SF_", "SUBSET", "THEN", "THEOREM", "UNCHANGED",
+    "UNION", "VARIABLE", "VARIABLES", "WF_", "WITH", "BY", "COROLLARY", "DEF", "DEFINE", "DEFS", "HAVE", "HIDE", "LAMBDA",
+    "LEMMA", "NEW", "OBVIOUS", "OMITTED", "ONLY", "PICK", "PROOF", "PROPOSITION", "PROVE", "QED", "RECURSIVE", "STATE",
+    "ACTION", "TEMPORAL", "SUFFICES", "TAKE", "USE", "WITNESS", "TRUE", "FALSE", "BOOLEAN", "STRING",
+];
+
+fn ident(s: &str) -> Result<&str, GenError> {
+    let ok = !s.is_empty()
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && s.chars().any(|c| c.is_ascii_alphabetic())
+        && !RESERVED.contains(&s)
+        && !s.starts_with("WF_")
+        && !s.starts_with("SF_");
+    if ok { Ok(s) } else { Err(GenError::Identifier(s.to_string())) }
+}
+
+/// Escape a string literal for TLA+.
+pub fn tla_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_ascii() && !c.is_ascii_control() => out.push(c),
+            _ => out.push('?'),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn int_lit(i: i128) -> String {
+    if i < 0 { format!("(-{})", -i) } else { i.to_string() }
+}
+
+pub fn value(v: &Value) -> String {
+    match v {
+        Value::Int(i) => int_lit(*i),
+        Value::Bool(true) => "TRUE".into(),
+        Value::Bool(false) => "FALSE".into(),
+        Value::Error(None) => "\"nil\"".into(),
+        Value::Error(Some(id)) => tla_string(id),
+        Value::Array(items) => {
+            if items.is_empty() {
+                return "<<>>".into();
+            }
+            let parts: Vec<String> = items.iter().enumerate().map(|(i, v)| format!("{i} :> {}", value(v))).collect();
+            format!("({})", parts.join(" @@ "))
+        }
+    }
+}
+
+fn set_of(values: &[Value]) -> String {
+    let ints: Option<Vec<i128>> = values
+        .iter()
+        .map(|v| match v {
+            Value::Int(i) => Some(*i),
+            _ => None,
+        })
+        .collect();
+    if let Some(mut ints) = ints {
+        ints.sort();
+        ints.dedup();
+        if ints.len() > 2 && ints.windows(2).all(|w| w[1] == w[0] + 1) {
+            return format!("{}..{}", int_lit(ints[0]), int_lit(ints[ints.len() - 1]));
+        }
+    }
+    let parts: Vec<String> = values.iter().map(value).collect();
+    format!("{{{}}}", parts.join(", "))
+}
+
+struct Gen<'a> {
+    m: &'a Module,
+    c: &'a Resolved,
+    opts: Options,
+    out: String,
+    mutexes: Vec<String>,
+    step_actions: Vec<String>,
+    blocked: Vec<String>,
+}
+
+/// The visible effect of one atomic step.
+enum Effect<'a> {
+    None,
+    Store(&'a Place, &'a Expr, &'a Span),
+    Lock(&'a str),
+    Unlock(&'a str, &'a Span),
+}
+
+/// How a step ends.
+enum End<'a> {
+    Next(String),
+    PanicIf { cond: &'a Expr, message: &'a str, span: &'a Span, next: String },
+    Term(&'a Terminator),
+}
+
+struct Step<'a> {
+    label: String,
+    instrs: Vec<&'a Instr>,
+    end: End<'a>,
+    run_defers: Option<&'a Span>,
+}
+
+pub fn generate(m: &Module, c: &Resolved, opts: Options) -> Result<GeneratedModel, GenError> {
+    for f in &m.state.fields {
+        ident(&f.name)?;
+    }
+    for a in &c.actions {
+        let p = m.procedure(&a.name).ok_or_else(|| GenError::Unsupported(a.name.clone()))?;
+        if !p.supported {
+            return Err(GenError::Unsupported(a.name.clone()));
+        }
+        ident(&p.name)?;
+        for prm in &p.params {
+            ident(&prm.name)?;
+        }
+        let mut seen = Vec::new();
+        for (_, d) in &a.params {
+            if let Some(clock) = &d.clock {
+                if seen.contains(&clock) {
+                    return Err(GenError::ClockTwice {
+                        action: a.name.clone(),
+                        clock: clock.clone(),
+                    });
+                }
+                seen.push(clock);
+                ident(clock)?;
+            }
+        }
+    }
+    let mut g = Gen {
+        m,
+        c,
+        opts,
+        out: String::new(),
+        mutexes: m
+            .state
+            .fields
+            .iter()
+            .filter(|f| matches!(f.kind, FieldKind::Mutex))
+            .map(|f| f.name.clone())
+            .collect(),
+        step_actions: Vec::new(),
+        blocked: Vec::new(),
+    };
+    let module_name = format!(
+        "Potoca_{}",
+        c.name.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' }).collect::<String>()
+    );
+    g.header(&module_name);
+    for a in &c.actions {
+        let p = m.procedure(&a.name).expect("checked above");
+        g.call_action(p, a);
+        g.procedure_steps(p);
+    }
+    let properties = g.footer();
+    Ok(GeneratedModel {
+        module_name,
+        tla: g.out,
+        properties,
+    })
+}
+
+impl<'a> Gen<'a> {
+    fn w(&mut self, s: impl AsRef<str>) {
+        self.out.push_str(s.as_ref());
+        self.out.push('\n');
+    }
+
+    fn header(&mut self, name: &str) {
+        let c = self.c;
+        self.w(format!("---------------------------- MODULE {name} ----------------------------"));
+        self.w(format!("\\* Generated by Potoca {} from contract {} and {}.{}.", env!("CARGO_PKG_VERSION"), c.file, self.m.package, self.m.state.name));
+        self.w(format!("\\* Source fingerprint: {}", self.m.source_hash));
+        self.w("\\* Do not edit: regenerate with `potoca verify`.");
+        self.w("EXTENDS Integers, Sequences, TLC");
+        self.w("");
+        self.w(format!("Callers == 1..{}", c.callers));
+        self.w("VARIABLES st, fr, locks, calls, clk, pnc, ovf, last");
+        self.w("vars == <<st, fr, locks, calls, clk, pnc, ovf, last>>");
+        self.w("View == <<st, fr, locks, calls, clk, pnc, ovf>>");
+        self.w("");
+        self.w("Abs(x) == IF x < 0 THEN -x ELSE x");
+        self.w("\\* Go integer division truncates toward zero.");
+        self.w("GoDiv(a, b) == IF (a >= 0) = (b > 0) THEN Abs(a) \\div Abs(b) ELSE -(Abs(a) \\div Abs(b))");
+        self.w("GoRem(a, b) == a - b * GoDiv(a, b)");
+        self.w("\\* Exact two's-complement wrap for types narrower than TLC's integers.");
+        self.w("Wrap(x, lo, m) == lo + ((x - lo) % m)");
+        self.w("Unrepresentable(x) == IF x < 0 THEN Assert(FALSE, \"potoca:unrepresentable\") ELSE x");
+        self.w("ClampNonNeg(x) == IF x < 0 THEN 0 ELSE x");
+        self.w("NoFault == [c |-> 0, msg |-> \"\", file |-> \"\", line |-> 0]");
+        let idle = if self.opts.track_changes {
+            "[proc |-> \"idle\", pc |-> \"\", r |-> [z_ |-> 0], s0 |-> \"none\"]"
+        } else {
+            "[proc |-> \"idle\", pc |-> \"\", r |-> [z_ |-> 0]]"
+        };
+        self.w(format!("Idle == {idle}"));
+        self.w("");
+
+        let mut init_fields = Vec::new();
+        for (k, v) in &c.initial {
+            init_fields.push(format!("{k} |-> {}", value(v)));
+        }
+        let st = if init_fields.is_empty() {
+            "[z_ |-> 0]".to_string()
+        } else {
+            format!("[{}]", init_fields.join(", "))
+        };
+        let locks = if self.mutexes.is_empty() {
+            "<<>>".to_string()
+        } else {
+            format!("[{}]", self.mutexes.iter().map(|m| format!("{m} |-> 0")).collect::<Vec<_>>().join(", "))
+        };
+        let clk = if c.clocks.is_empty() {
+            "<<>>".to_string()
+        } else {
+            format!(
+                "[{}]",
+                c.clocks
+                    .iter()
+                    .map(|(k, vals)| format!("{k} |-> {}", int_lit(vals[0])))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        self.w("Init ==");
+        self.w(format!("    /\\ st = {st}"));
+        self.w("    /\\ fr = [c \\in Callers |-> Idle]");
+        self.w(format!("    /\\ locks = {locks}"));
+        self.w("    /\\ calls = 0");
+        self.w(format!("    /\\ clk = {clk}"));
+        self.w("    /\\ pnc = NoFault");
+        self.w("    /\\ ovf = NoFault");
+        self.w("    /\\ last = [c |-> 0, ev |-> \"init\", act |-> \"\", args |-> <<>>, ret |-> <<>>, file |-> \"\", line |-> 0, chg |-> FALSE]");
+        self.w("");
+    }
+
+    fn last_record(&self, ev: &str, act: &str, args: &str, ret: &str, span: &Span, chg: &str) -> String {
+        format!(
+            "[c |-> c, ev |-> {}, act |-> {}, args |-> {args}, ret |-> {ret}, file |-> {}, line |-> {}, chg |-> {chg}]",
+            tla_string(ev),
+            tla_string(act),
+            tla_string(&span.file),
+            span.line
+        )
+    }
+
+    fn call_action(&mut self, p: &Procedure, a: &potoca_contracts::ResolvedAction) {
+        let formals: Vec<String> = p.params.iter().map(|x| format!("a_{}", x.name)).collect();
+        let head = if formals.is_empty() {
+            format!("Call_{}(c)", p.name)
+        } else {
+            format!("Call_{}(c, {})", p.name, formals.join(", "))
+        };
+        let mut regs = vec!["z_ |-> 0".to_string(), "zd |-> <<>>".to_string()];
+        for prm in &p.params {
+            regs.push(format!("p_{} |-> a_{}", prm.name, prm.name));
+        }
+        for l in &p.locals {
+            regs.push(format!("{} |-> {}", l.id, value(&Value::zero(&l.ty))));
+        }
+        for r in &p.registers {
+            regs.push(format!("{} |-> {}", r.id, value(&Value::zero(&r.ty))));
+        }
+        let snapshot = if self.opts.track_changes { ", s0 |-> st" } else { "" };
+        let args = if p.params.is_empty() {
+            "<<>>".to_string()
+        } else {
+            format!(
+                "<<{}>>",
+                p.params
+                    .iter()
+                    .map(|x| format!("<<{}, a_{}>>", tla_string(&x.name), x.name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        self.w(format!("{head} =="));
+        self.w("    /\\ fr[c].proc = \"idle\"");
+        if let Some(max) = self.c.max_calls {
+            self.w(format!("    /\\ calls < {max}"));
+        }
+        let mut clock_updates = Vec::new();
+        for (name, d) in &a.params {
+            if let Some(clock) = &d.clock {
+                self.w(format!("    /\\ a_{name} >= clk.{clock}"));
+                clock_updates.push(format!("!.{clock} = a_{name}"));
+            }
+        }
+        self.w(format!(
+            "    /\\ fr' = [fr EXCEPT ![c] = [proc |-> {}, pc |-> \"b0s0\", r |-> [{}]{snapshot}]]",
+            tla_string(&p.name),
+            regs.join(", ")
+        ));
+        if clock_updates.is_empty() {
+            self.w("    /\\ clk' = clk");
+        } else {
+            self.w(format!("    /\\ clk' = [clk EXCEPT {}]", clock_updates.join(", ")));
+        }
+        if self.c.max_calls.is_some() {
+            self.w("    /\\ calls' = calls + 1");
+        } else {
+            self.w("    /\\ calls' = calls");
+        }
+        let rec = self.last_record("call", &p.name, &args, "<<>>", &p.span, "FALSE");
+        self.w(format!("    /\\ last' = {rec}"));
+        self.w("    /\\ UNCHANGED <<st, locks, pnc, ovf>>");
+        self.w("");
+        let quantified = if p.params.is_empty() {
+            format!("Call_{}(c)", p.name)
+        } else {
+            let binders: Vec<String> = a
+                .params
+                .iter()
+                .map(|(n, d)| format!("a_{n} \\in {}", set_of(&d.values)))
+                .collect();
+            format!("\\E {} : {head}", binders.join(", "))
+        };
+        self.step_actions.push(quantified);
+    }
+
+    fn split(&self, p: &'a Procedure) -> Vec<Vec<Step<'a>>> {
+        let mut out = Vec::new();
+        for b in &p.blocks {
+            let mut steps: Vec<Step<'a>> = Vec::new();
+            let mut cur: Vec<&'a Instr> = Vec::new();
+            let mut visible = false;
+            let mut k = 0;
+            let label = |b: u32, k: usize| format!("b{b}s{k}");
+            for ins in &b.instrs {
+                if matches!(ins.kind, InstrKind::RunDefers) {
+                    if !cur.is_empty() {
+                        steps.push(Step {
+                            label: label(b.id, k),
+                            instrs: std::mem::take(&mut cur),
+                            end: End::Next(label(b.id, k + 1)),
+                            run_defers: None,
+                        });
+                        k += 1;
+                    }
+                    steps.push(Step {
+                        label: label(b.id, k),
+                        instrs: Vec::new(),
+                        end: End::Next(label(b.id, k + 1)),
+                        run_defers: Some(&ins.span),
+                    });
+                    k += 1;
+                    visible = false;
+                    continue;
+                }
+                if ins.kind.is_visible() && visible {
+                    steps.push(Step {
+                        label: label(b.id, k),
+                        instrs: std::mem::take(&mut cur),
+                        end: End::Next(label(b.id, k + 1)),
+                        run_defers: None,
+                    });
+                    k += 1;
+                    visible = false;
+                }
+                cur.push(ins);
+                if ins.kind.is_visible() {
+                    visible = true;
+                }
+                let ends = match &ins.kind {
+                    InstrKind::PanicIf { cond, message } => Some(End::PanicIf {
+                        cond,
+                        message,
+                        span: &ins.span,
+                        next: label(b.id, k + 1),
+                    }),
+                    InstrKind::Unlock { .. } => Some(End::Next(label(b.id, k + 1))),
+                    _ => None,
+                };
+                if let Some(end) = ends {
+                    steps.push(Step {
+                        label: label(b.id, k),
+                        instrs: std::mem::take(&mut cur),
+                        end,
+                        run_defers: None,
+                    });
+                    k += 1;
+                    visible = false;
+                }
+            }
+            steps.push(Step {
+                label: label(b.id, k),
+                instrs: cur,
+                end: End::Term(&b.term),
+                run_defers: None,
+            });
+            out.push(steps);
+        }
+        out
+    }
+
+    fn procedure_steps(&mut self, p: &'a Procedure) {
+        let blocks = self.split(p);
+        for steps in &blocks {
+            for s in steps {
+                let name = format!("S_{}_{}(c)", p.name, s.label);
+                self.step_actions.push(name.clone());
+                if let Some(span) = s.run_defers {
+                    self.run_defers_step(p, s, span);
+                } else {
+                    self.step(p, s);
+                }
+            }
+        }
+    }
+
+    fn run_defers_step(&mut self, p: &Procedure, s: &Step<'_>, span: &Span) {
+        let End::Next(next) = &s.end else { unreachable!() };
+        let step_rec = self.last_record("step", &p.name, "<<>>", "<<>>", span, "FALSE");
+        let panic = self.panic_outcome(p, "sync: unlock of unlocked mutex", span);
+        self.w(format!("S_{}_{}(c) ==", p.name, s.label));
+        self.w(format!("    /\\ fr[c].proc = {}", tla_string(&p.name)));
+        self.w(format!("    /\\ fr[c].pc = {}", tla_string(&s.label)));
+        self.w("    /\\ UNCHANGED <<st, calls, clk, ovf>>");
+        self.w("    /\\ LET d == fr[c].r.zd IN");
+        self.w("       IF d = <<>>");
+        self.w(format!(
+            "       THEN fr' = [fr EXCEPT ![c].pc = {}] /\\ locks' = locks /\\ pnc' = pnc /\\ last' = {step_rec}",
+            tla_string(next)
+        ));
+        self.w("       ELSE LET m == d[Len(d)] IN");
+        self.w(format!("            IF locks[m] = 0 THEN locks' = locks /\\ {panic}"));
+        self.w(format!(
+            "            ELSE locks' = [locks EXCEPT ![m] = 0] /\\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\\ pnc' = pnc /\\ last' = {step_rec}"
+        ));
+        self.w("");
+    }
+
+    fn panic_outcome(&self, p: &Procedure, message: &str, span: &Span) -> String {
+        let rec = self.last_record("panic", &p.name, "<<>>", "<<>>", span, "FALSE");
+        format!(
+            "(fr' = [fr EXCEPT ![c].proc = \"panicked\", ![c].pc = \"\"] /\\ pnc' = [c |-> c, msg |-> {}, file |-> {}, line |-> {}] /\\ last' = {rec})",
+            tla_string(message),
+            tla_string(&span.file),
+            span.line
+        )
+    }
+
+    fn step(&mut self, p: &'a Procedure, s: &Step<'a>) {
+        let mut lets: Vec<String> = Vec::new();
+        let mut cur = "r0".to_string();
+        let mut ovf_conds: Vec<(String, Span)> = Vec::new();
+        let mut effect = Effect::None;
+        let mut loc: Option<&Span> = None;
+        let mut n = 0;
+        let mut bind = |lets: &mut Vec<String>, cur: &mut String, expr: String| {
+            n += 1;
+            let name = format!("r{n}");
+            lets.push(format!("{name} == {expr}"));
+            *cur = name;
+        };
+        for ins in &s.instrs {
+            if ins.kind.is_visible() || loc.is_none() {
+                loc = Some(&ins.span);
+            }
+            match &ins.kind {
+                InstrKind::Let { dst, value } => {
+                    let e = self.ir_expr(value, &cur, &mut ovf_conds, &ins.span);
+                    { let e = format!("[{cur} EXCEPT !.{dst} = {e}]"); bind(&mut lets, &mut cur, e); }
+                }
+                InstrKind::Load { dst, place } => {
+                    let src = self.place_read(place, &cur, &mut ovf_conds, &ins.span);
+                    { let e = format!("[{cur} EXCEPT !.{dst} = {src}]"); bind(&mut lets, &mut cur, e); }
+                }
+                InstrKind::LoadLocal { dst, local } => {
+                    { let e = format!("[{cur} EXCEPT !.{dst} = {cur}.{local}]"); bind(&mut lets, &mut cur, e); }
+                }
+                InstrKind::StoreLocal { local, value } => {
+                    let e = self.ir_expr(value, &cur, &mut ovf_conds, &ins.span);
+                    { let e = format!("[{cur} EXCEPT !.{local} = {e}]"); bind(&mut lets, &mut cur, e); }
+                }
+                InstrKind::DeferUnlock { mutex } => {
+                    { let e = format!("[{cur} EXCEPT !.zd = Append({cur}.zd, {})]", tla_string(mutex)); bind(&mut lets, &mut cur, e); }
+                }
+                InstrKind::Store { place, value } => {
+                    // Evaluate operands with the registers as they are now.
+                    let snap = cur.clone();
+                    effect = Effect::Store(place, value, &ins.span);
+                    lets.push(format!("rs == {snap}"));
+                }
+                InstrKind::Lock { mutex } => effect = Effect::Lock(mutex),
+                InstrKind::Unlock { mutex } => effect = Effect::Unlock(mutex, &ins.span),
+                InstrKind::PanicIf { .. } | InstrKind::RunDefers => {}
+            }
+        }
+        let fallback = match &s.end {
+            End::Term(t) => t.span().clone(),
+            End::PanicIf { span, .. } => (*span).clone(),
+            End::Next(_) => p.span.clone(),
+        };
+        let loc = loc.cloned().unwrap_or(fallback);
+
+        let new_st = match &effect {
+            Effect::Store(place, value, span) => {
+                let v = self.ir_expr(value, "rs", &mut ovf_conds, span);
+                match place {
+                    Place::Field { field } => format!("[st EXCEPT !.{field} = {v}]"),
+                    Place::Index { field, index } => {
+                        let i = self.ir_expr(index, "rs", &mut ovf_conds, span);
+                        format!("[st EXCEPT !.{field}[{i}] = {v}]")
+                    }
+                }
+            }
+            _ => "st".to_string(),
+        };
+        let new_locks = match &effect {
+            Effect::Lock(m) => format!("[locks EXCEPT !.{m} = c]"),
+            Effect::Unlock(m, _) => format!("[locks EXCEPT !.{m} = 0]"),
+            _ => "locks".to_string(),
+        };
+
+        // Compute the outcome first: it may add overflow conditions.
+        let outcome = match &effect {
+            Effect::Unlock(m, span) => {
+                let next = match &s.end {
+                    End::Next(l) => l.clone(),
+                    _ => unreachable!("unlock always ends a step with Next"),
+                };
+                let cont = self.continue_outcome(p, &next, &cur, &loc);
+                let panic = self.panic_outcome(p, "sync: unlock of unlocked mutex", span);
+                format!("IF locks.{m} = 0 THEN {panic} ELSE {cont}")
+            }
+            _ => self.end_outcome(p, s, &cur, &loc, &mut ovf_conds),
+        };
+
+        self.w(format!("S_{}_{}(c) ==", p.name, s.label));
+        self.w(format!("    /\\ fr[c].proc = {}", tla_string(&p.name)));
+        self.w(format!("    /\\ fr[c].pc = {}", tla_string(&s.label)));
+        if let Effect::Lock(m) = &effect {
+            self.w(format!("    /\\ locks.{m} = 0"));
+            self.blocked.push(format!(
+                "(fr[c].proc = {} /\\ fr[c].pc = {} /\\ locks.{m} # 0)",
+                tla_string(&p.name),
+                tla_string(&s.label)
+            ));
+        }
+        self.w("    /\\ UNCHANGED <<calls, clk>>");
+        let mut lets_all = vec!["r0 == fr[c].r".to_string()];
+        lets_all.extend(lets);
+        lets_all.push(format!("nst == {new_st}"));
+        self.w(format!("    /\\ LET {}", lets_all.join("\n           ")));
+        self.w("       IN");
+        self.w("       /\\ st' = nst");
+        self.w(format!("       /\\ locks' = {new_locks}"));
+        if ovf_conds.is_empty() {
+            self.w("       /\\ ovf' = ovf");
+        } else {
+            let mut e = "ovf".to_string();
+            for (cond, span) in ovf_conds.iter().rev() {
+                e = format!(
+                    "IF {cond} THEN [c |-> c, msg |-> \"integer overflow\", file |-> {}, line |-> {}] ELSE {e}",
+                    tla_string(&span.file),
+                    span.line
+                );
+            }
+            self.w(format!("       /\\ ovf' = IF ovf.c # 0 THEN ovf ELSE {e}"));
+        }
+        self.w(format!("       /\\ ({outcome})"));
+        self.w("");
+    }
+
+    fn continue_outcome(&self, p: &Procedure, label: &str, regs: &str, loc: &Span) -> String {
+        let rec = self.last_record("step", &p.name, "<<>>", "<<>>", loc, "FALSE");
+        format!(
+            "(fr' = [fr EXCEPT ![c].pc = {}, ![c].r = {regs}] /\\ pnc' = pnc /\\ last' = {rec})",
+            tla_string(label)
+        )
+    }
+
+    fn jump_outcome(&self, p: &Procedure, t: &potoca_ir::Target, regs: &str, loc: &Span, ovf: &mut Vec<(String, Span)>) -> String {
+        let r = if t.moves.is_empty() {
+            regs.to_string()
+        } else {
+            let parts: Vec<String> = t
+                .moves
+                .iter()
+                .map(|mv| format!("!.{} = {}", mv.dst, self.ir_expr(&mv.value, regs, ovf, loc)))
+                .collect();
+            format!("[{regs} EXCEPT {}]", parts.join(", "))
+        };
+        self.continue_outcome(p, &format!("b{}s0", t.block), &r, loc)
+    }
+
+    fn end_outcome(&self, p: &Procedure, s: &Step<'_>, regs: &str, loc: &Span, ovf: &mut Vec<(String, Span)>) -> String {
+        match &s.end {
+            End::Next(label) => self.continue_outcome(p, label, regs, loc),
+            End::PanicIf { cond, message, span, next } => {
+                let c = self.ir_expr(cond, regs, ovf, span);
+                let panic = self.panic_outcome(p, message, span);
+                let cont = self.continue_outcome(p, next, regs, loc);
+                format!("IF {c} THEN {panic} ELSE {cont}")
+            }
+            End::Term(t) => match t {
+                Terminator::Jump { target, .. } => self.jump_outcome(p, target, regs, loc, ovf),
+                Terminator::Branch {
+                    cond,
+                    then_target,
+                    else_target,
+                    span,
+                } => {
+                    let c = self.ir_expr(cond, regs, ovf, span);
+                    let a = self.jump_outcome(p, then_target, regs, loc, ovf);
+                    let b = self.jump_outcome(p, else_target, regs, loc, ovf);
+                    format!("IF {c} THEN {a} ELSE {b}")
+                }
+                Terminator::Return { values, span } => {
+                    let vals: Vec<String> = values.iter().map(|v| self.ir_expr(v, regs, ovf, span)).collect();
+                    let chg = if self.opts.track_changes { "nst # fr[c].s0" } else { "FALSE" };
+                    let rec = self.last_record("return", &p.name, "<<>>", &format!("<<{}>>", vals.join(", ")), span, chg);
+                    format!("(fr' = [fr EXCEPT ![c] = Idle] /\\ pnc' = pnc /\\ last' = {rec})")
+                }
+                Terminator::Panic { message, span } => self.panic_outcome(p, message, span),
+            },
+        }
+    }
+
+    fn place_read(&self, place: &Place, regs: &str, ovf: &mut Vec<(String, Span)>, span: &Span) -> String {
+        match place {
+            Place::Field { field } => format!("st.{field}"),
+            Place::Index { field, index } => format!("st.{field}[{}]", self.ir_expr(index, regs, ovf, span)),
+        }
+    }
+
+    fn wrap(&self, raw: String, ty: &Type, ovf: &mut Vec<(String, Span)>, span: &Span) -> String {
+        let Type::Int { bits, signed, .. } = ty else { return raw };
+        let check = self.c.checks.no_overflow;
+        if *bits <= 16 {
+            let (lo, hi) = ty.int_range().expect("int");
+            if check {
+                ovf.push((format!("({raw} < {} \\/ {raw} > {})", int_lit(lo), int_lit(hi)), span.clone()));
+            }
+            format!("Wrap({raw}, {}, {})", int_lit(lo), 1i128 << bits)
+        } else if *signed {
+            // 32/64-bit signed: TLC itself stops with an overflow error past
+            // 2^31, which Potoca reports as INCONCLUSIVE.
+            raw
+        } else if check {
+            ovf.push((format!("({raw} < 0)"), span.clone()));
+            format!("ClampNonNeg({raw})")
+        } else {
+            format!("Unrepresentable({raw})")
+        }
+    }
+
+    fn ir_expr(&self, e: &Expr, regs: &str, ovf: &mut Vec<(String, Span)>, span: &Span) -> String {
+        match e {
+            Expr::Const { value: v, .. } => value(v),
+            Expr::Reg { id } => format!("{regs}.{id}"),
+            Expr::Param { name } => format!("{regs}.p_{name}"),
+            Expr::Unary { op, ty, operand } => {
+                let x = self.ir_expr(operand, regs, ovf, span);
+                match op {
+                    UnOp::Neg => self.wrap(format!("(-{x})"), ty, ovf, span),
+                    UnOp::Not => format!("(~{x})"),
+                }
+            }
+            Expr::Convert { to, operand } => {
+                let x = self.ir_expr(operand, regs, ovf, span);
+                // Conversions wrap silently in Go and are not overflow bugs.
+                let Type::Int { bits, .. } = to else { return x };
+                if *bits <= 16 {
+                    let (lo, _) = to.int_range().expect("int");
+                    format!("Wrap({x}, {}, {})", int_lit(lo), 1i128 << bits)
+                } else if matches!(to, Type::Int { signed: false, .. }) {
+                    format!("Unrepresentable({x})")
+                } else {
+                    x
+                }
+            }
+            Expr::Binary { op, ty, lhs, rhs } => {
+                let a = self.ir_expr(lhs, regs, ovf, span);
+                let b = self.ir_expr(rhs, regs, ovf, span);
+                match op {
+                    BinOp::Add => self.wrap(format!("({a} + {b})"), ty, ovf, span),
+                    BinOp::Sub => self.wrap(format!("({a} - {b})"), ty, ovf, span),
+                    BinOp::Mul => self.wrap(format!("({a} * {b})"), ty, ovf, span),
+                    BinOp::Div => self.wrap(format!("GoDiv({a}, {b})"), ty, ovf, span),
+                    BinOp::Rem => self.wrap(format!("GoRem({a}, {b})"), ty, ovf, span),
+                    BinOp::Eq => format!("({a} = {b})"),
+                    BinOp::Ne => format!("({a} # {b})"),
+                    BinOp::Lt => format!("({a} < {b})"),
+                    BinOp::Le => format!("({a} <= {b})"),
+                    BinOp::Gt => format!("({a} > {b})"),
+                    BinOp::Ge => format!("({a} >= {b})"),
+                    BinOp::And => format!("({a} /\\ {b})"),
+                    BinOp::Or => format!("({a} \\/ {b})"),
+                }
+            }
+        }
+    }
+
+    fn footer(&mut self) -> Vec<Property> {
+        self.w("Next ==");
+        self.w("    /\\ pnc.c = 0  \\* an unrecovered panic stops the whole program");
+        self.w("    /\\ \\E c \\in Callers :");
+        let actions = std::mem::take(&mut self.step_actions);
+        for a in &actions {
+            self.w(format!("        \\/ {a}"));
+        }
+        self.w("");
+        self.w("Quiescent == \\A c \\in Callers : fr[c].proc = \"idle\"");
+        self.w("Healthy == pnc.c = 0 /\\ ovf.c = 0");
+        self.w("Busy(c) == fr[c].proc \\notin {\"idle\", \"panicked\"}");
+        let blocked = if self.blocked.is_empty() {
+            "FALSE".to_string()
+        } else {
+            self.blocked.join("\n    \\/ ")
+        };
+        self.w(format!("Blocked(c) ==\n    \\/ {blocked}"));
+        self.w("");
+
+        let mut props = Vec::new();
+        let checks = &self.c.checks;
+        self.w("\\* Built-in properties.");
+        if checks.no_panic {
+            self.w("NoPanic == pnc.c = 0");
+            props.push(Property {
+                tla_name: "NoPanic".into(),
+                kind: PropertyKind::Builtin("NoPanic"),
+            });
+        }
+        if checks.no_overflow {
+            self.w("NoOverflow == ovf.c = 0");
+            props.push(Property {
+                tla_name: "NoOverflow".into(),
+                kind: PropertyKind::Builtin("NoOverflow"),
+            });
+        }
+        if checks.no_deadlock && !self.mutexes.is_empty() {
+            self.w("NoDeadlock == (\\E c \\in Callers : Busy(c)) => (\\E c \\in Callers : Busy(c) /\\ ~Blocked(c))");
+            self.w("NoLockLeak == (Quiescent /\\ Healthy) => (\\A m \\in DOMAIN locks : locks[m] = 0)");
+            props.push(Property {
+                tla_name: "NoDeadlock".into(),
+                kind: PropertyKind::Builtin("NoDeadlock"),
+            });
+            props.push(Property {
+                tla_name: "NoLockLeak".into(),
+                kind: PropertyKind::Builtin("NoLockLeak"),
+            });
+        }
+        self.w("");
+        self.w("\\* Contract invariants, checked between calls.");
+        for inv in &self.c.invariants {
+            let body = contract_expr(&inv.expr);
+            self.w(format!("\\* {}: {}", inv.name, inv.source.replace('\n', " ")));
+            self.w(format!("Inv_{} == (Quiescent /\\ Healthy) => {body}", inv.name));
+            props.push(Property {
+                tla_name: format!("Inv_{}", inv.name),
+                kind: PropertyKind::Contract(inv.name.clone()),
+            });
+        }
+        if self.opts.track_changes {
+            self.w("");
+            self.w("\\* Vacuity witnesses: each is expected to be violated.");
+            for a in &self.c.actions {
+                self.w(format!(
+                    "Vac_{} == ~(last.ev = \"return\" /\\ last.act = {} /\\ last.chg)",
+                    a.name,
+                    tla_string(&a.name)
+                ));
+                props.push(Property {
+                    tla_name: format!("Vac_{}", a.name),
+                    kind: PropertyKind::Witness(a.name.clone()),
+                });
+            }
+        }
+        self.w("");
+        self.w("=============================================================================");
+        props
+    }
+}
+
+/// Translate a contract expression into TLA+ over the state record `st`.
+pub fn contract_expr(e: &CExpr) -> String {
+    match &e.kind {
+        ExprKind::Int(i) => int_lit(*i),
+        ExprKind::Bool(true) => "TRUE".into(),
+        ExprKind::Bool(false) => "FALSE".into(),
+        ExprKind::Nil => "\"nil\"".into(),
+        ExprKind::Field(f) => format!("st.{f}"),
+        ExprKind::Constant(_, v) => value(v),
+        ExprKind::Var(v) => format!("q_{v}"),
+        ExprKind::Index(b, i) => format!("{}[{}]", contract_expr(b), contract_expr(i)),
+        ExprKind::Unary(UnaryOp::Neg, x) => format!("(-{})", contract_expr(x)),
+        ExprKind::Unary(UnaryOp::Not, x) => format!("(~{})", contract_expr(x)),
+        ExprKind::Binary(op, l, r) => {
+            let (a, b) = (contract_expr(l), contract_expr(r));
+            match op {
+                BinaryOp::Add => format!("({a} + {b})"),
+                BinaryOp::Sub => format!("({a} - {b})"),
+                BinaryOp::Mul => format!("({a} * {b})"),
+                BinaryOp::Div => format!("GoDiv({a}, {b})"),
+                BinaryOp::Rem => format!("GoRem({a}, {b})"),
+                BinaryOp::Eq => format!("({a} = {b})"),
+                BinaryOp::Ne => format!("({a} # {b})"),
+                BinaryOp::Lt => format!("({a} < {b})"),
+                BinaryOp::Le => format!("({a} <= {b})"),
+                BinaryOp::Gt => format!("({a} > {b})"),
+                BinaryOp::Ge => format!("({a} >= {b})"),
+                BinaryOp::And => format!("({a} /\\ {b})"),
+                BinaryOp::Or => format!("({a} \\/ {b})"),
+                BinaryOp::Implies => format!("({a} => {b})"),
+            }
+        }
+        ExprKind::Quant {
+            forall,
+            var,
+            lo,
+            hi,
+            body,
+        } => format!(
+            "({} q_{var} \\in {}..{} : {})",
+            if *forall { "\\A" } else { "\\E" },
+            contract_expr(lo),
+            contract_expr(hi),
+            contract_expr(body)
+        ),
+    }
+}
