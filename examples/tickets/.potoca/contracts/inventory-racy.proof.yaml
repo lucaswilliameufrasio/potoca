@@ -1,5 +1,5 @@
 version: 1
-description: Two buyers reserving concurrently (implementation without a mutex).
+description: "Two buyers reserving concurrently (implementation without a mutex)."
 target:
   language: go
   package: ./racy/inventory

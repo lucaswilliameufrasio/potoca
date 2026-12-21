@@ -1,5 +1,5 @@
 version: 1
-description: Ticket stock of one event (implementation with two planted bugs).
+description: "Ticket stock of one event (implementation with two planted bugs)."
 target:
   language: go
   package: ./buggy/inventory

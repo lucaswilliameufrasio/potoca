@@ -1,5 +1,5 @@
 version: 1
-description: Temporary hold, 10-minute expiry, payment, issuance, use and refund (correct).
+description: "Temporary hold, 10-minute expiry, payment, issuance, use and refund (correct)."
 target:
   language: go
   package: ./correct/reservation

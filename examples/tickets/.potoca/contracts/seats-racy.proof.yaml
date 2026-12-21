@@ -1,5 +1,5 @@
 version: 1
-description: Concurrent buyers competing for numbered seats (no mutex, no bounds check).
+description: "Concurrent buyers competing for numbered seats (no mutex, no bounds check)."
 target:
   language: go
   package: ./racy/seats
@@ -16,8 +16,8 @@ model:
   callers: 2
 invariants:
   - name: OneActiveTicketPerSeat
-    assert: forall s in 0..NumSeats - 1: Tickets[s] <= 1
+    assert: "forall s in 0..NumSeats - 1: Tickets[s] <= 1"
   - name: TicketUsedOnce
-    assert: forall s in 0..NumSeats - 1: Used[s] <= 1
+    assert: "forall s in 0..NumSeats - 1: Used[s] <= 1"
   - name: UseNeedsTicket
-    assert: forall s in 0..NumSeats - 1: Used[s] <= Tickets[s]
+    assert: "forall s in 0..NumSeats - 1: Used[s] <= Tickets[s]"

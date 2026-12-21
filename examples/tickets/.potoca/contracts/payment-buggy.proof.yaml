@@ -1,5 +1,5 @@
 version: 1
-description: Payment-provider webhooks: duplicates, reordering, retries (planted bugs).
+description: "Payment-provider webhooks: duplicates, reordering, retries (planted bugs)."
 target:
   language: go
   package: ./buggy/payment

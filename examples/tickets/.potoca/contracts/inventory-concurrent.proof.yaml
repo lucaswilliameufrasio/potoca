@@ -1,5 +1,5 @@
 version: 1
-description: Two buyers reserving concurrently (mutex-protected implementation).
+description: "Two buyers reserving concurrently (mutex-protected implementation)."
 target:
   language: go
   package: ./correct/inventory

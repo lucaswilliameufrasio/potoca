@@ -1,5 +1,5 @@
 version: 1
-description: Ticket stock of one event (correct implementation).
+description: "Ticket stock of one event (correct implementation)."
 target:
   language: go
   package: ./correct/inventory
