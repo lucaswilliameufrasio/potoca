@@ -236,7 +236,6 @@ const MSG_SUCCESS: u32 = 2193;
 const MSG_STATS: u32 = 2199;
 const MSG_DEPTH: u32 = 2194;
 const MSG_OVERFLOW: u32 = 2178;
-const MSG_COLLISION: u32 = 2201;
 
 fn classify(text: &str, status: Option<i32>, trace_path: &Path) -> Outcome {
     let msgs = messages(text);
@@ -324,7 +323,16 @@ pub fn parse_stats(text: &str) -> Stats {
                 s.distinct = number_before("distinct states");
             }
             MSG_DEPTH => s.depth = first_number(&m.body),
-            MSG_COLLISION => s.fingerprint_collision = Some(m.body.trim().replace('\n', " ")),
+            // The success message carries TLC's estimate of the probability
+            // that a fingerprint collision hid a state.
+            MSG_SUCCESS => {
+                s.fingerprint_collision = m
+                    .body
+                    .lines()
+                    .find(|l| l.contains("calculated (optimistic)"))
+                    .and_then(|l| l.split("val =").nth(1))
+                    .map(|v| v.trim().to_string());
+            }
             _ => {}
         }
     }
@@ -347,18 +355,25 @@ Invariant Inv_NoOverselling is violated.
 @!@!@STARTMSG 2194:0 @!@!@
 The depth of the complete state graph search is 7.
 @!@!@ENDMSG 2194 @!@!@
+@!@!@STARTMSG 2193:0 @!@!@
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 7.5E-15
+@!@!@ENDMSG 2193 @!@!@
 ";
 
     #[test]
     fn parses_tool_messages() {
         let msgs = messages(SAMPLE);
-        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs.len(), 5);
         assert_eq!(msgs[1].code, 2110);
         assert_eq!(msgs[1].level, 1);
         let st = parse_stats(SAMPLE);
         assert_eq!(st.generated, Some(1234));
         assert_eq!(st.distinct, Some(56));
         assert_eq!(st.depth, Some(7));
+        assert_eq!(st.fingerprint_collision.as_deref(), Some("7.5E-15"));
         assert_eq!(
             parse_version(SAMPLE).unwrap(),
             "TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)"

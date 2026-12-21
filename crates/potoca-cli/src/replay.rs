@@ -52,6 +52,11 @@ pub fn sequential_calls(cx: &Counterexample, p: &Prepared) -> Result<Vec<Call>, 
 }
 
 pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> Replay {
+    if cx.calls().is_empty() {
+        return Replay::NotReplayable {
+            reason: "violated before any call: the contract's `initial` state already breaks this property".into(),
+        };
+    }
     let calls = match sequential_calls(cx, p) {
         Ok(c) => c,
         Err(reason) => return Replay::NotReplayable { reason },

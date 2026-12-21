@@ -27,8 +27,8 @@ func proc(m *ir.Module, name string) *ir.Procedure {
 }
 
 func TestSupportedSubsetHasNoDiagnostics(t *testing.T) {
-	m := extractSample(t, "Counter", "Inc", "Half")
-	for _, name := range []string{"Inc", "Half"} {
+	m := extractSample(t, "Counter", "Inc", "Half", "Switch")
+	for _, name := range []string{"Inc", "Half", "Switch"} {
 		p := proc(m, name)
 		if p == nil || !p.Supported {
 			t.Fatalf("%s should be supported: %+v", name, m.Diagnostics)
@@ -66,6 +66,9 @@ func TestUnsupportedConstructsAreExplicit(t *testing.T) {
 		"CallsHelper":     "go.unsupported.call",
 		"Bitwise":         "go.unsupported.bitwise",
 		"StartsGoroutine": "go.unsupported",
+		"CallsMethod":     "go.unsupported.call",
+		"Recovers":        "go.unsupported",
+		"ValueReceiver":   "go.unsupported.receiver",
 	}
 	for method, code := range cases {
 		m := extractSample(t, "Odd", method)

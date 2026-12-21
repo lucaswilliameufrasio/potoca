@@ -51,3 +51,23 @@ func (o *Odd) Bitwise()     { o.N = o.N & 1 }
 func (o *Odd) StartsGoroutine() {
 	go func() { o.N = 1 }()
 }
+
+func (o *Odd) CallsMethod() { o.UsesMap() }
+
+func (o *Odd) Recovers() {
+	defer func() { _ = recover() }()
+	o.N = 1
+}
+
+func (o Odd) ValueReceiver() int { return o.N }
+
+func (c *Counter) Switch(k int) int {
+	switch k {
+	case 0:
+		return 1
+	case 1, 2:
+		return c.N
+	default:
+		return -1
+	}
+}

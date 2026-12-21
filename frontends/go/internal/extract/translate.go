@@ -80,6 +80,17 @@ func (t *fnTranslator) run() {
 		return
 	}
 	if t.fn.Synthetic != "" {
+		// The pointer method set wraps value-receiver methods; say so
+		// rather than calling them promoted.
+		if obj, ok := t.fn.Object().(*types.Func); ok {
+			if r := obj.Signature().Recv(); r != nil {
+				if _, ptr := r.Type().(*types.Pointer); !ptr && t.x.isTarget(r.Type()) {
+					t.unsupported("go.unsupported.receiver",
+						fmt.Sprintf("method %s has a value receiver; only pointer-receiver methods can change state", t.proc.Name), obj.Pos())
+					return
+				}
+			}
+		}
 		t.unsupported("go.unsupported.promoted",
 			fmt.Sprintf("method %s is synthetic (%s); promoted methods are not supported", t.proc.Name, t.fn.Synthetic), t.fn.Pos())
 		return

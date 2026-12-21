@@ -416,3 +416,8 @@ func errorsNewMessage(call *ssa.Call) (string, bool) {
 	}
 	return constant.StringVal(c.Value), true
 }
+
+// isTarget reports whether t is the target named type.
+func (x *extractor) isTarget(t types.Type) bool {
+	return types.Identical(t, x.named)
+}

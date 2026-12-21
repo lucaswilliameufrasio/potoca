@@ -430,9 +430,9 @@ fn check_properties(
         if let Some(fp) = &run.stats.fingerprint_collision
             && !summary.notes.iter().any(|n| n.contains("fingerprint"))
         {
-            summary
-                .notes
-                .push(format!("TLC fingerprint collision probability: {fp}"));
+            summary.notes.push(format!(
+                "TLC fingerprint collision probability (optimistic estimate): {fp}"
+            ));
         }
         if !run.sandboxed && !summary.notes.iter().any(|n| n.contains("sandbox")) {
             summary.notes.push(
@@ -440,6 +440,22 @@ fn check_properties(
             );
         }
         match run.outcome {
+            Outcome::NoError if !pruned.is_empty() && run.stats.distinct == Some(0) => {
+                // Every initial state was pruned: nothing was checked.
+                let msg = format!(
+                    "nothing left to check: every initial state already violates {}",
+                    pruned_labels.join(", ")
+                );
+                for prop in remaining.drain(..) {
+                    results.push(prop_result(
+                        p,
+                        &prop,
+                        Status::Inconclusive,
+                        Some(msg.clone()),
+                        None,
+                    ));
+                }
+            }
             Outcome::NoError => {
                 for prop in remaining.drain(..) {
                     results.push(prop_result(p, &prop, success, conditional.clone(), None));

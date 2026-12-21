@@ -291,3 +291,26 @@ fn weakening_a_contract_is_flagged() {
     );
     assert!(stdout.contains("NoOverselling"), "{stdout}");
 }
+
+#[test]
+fn initial_state_violation_is_not_a_vacuous_pass() {
+    if !ready() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let c = dir.path().join("initbad.proof.yaml");
+    std::fs::write(
+        &c,
+        "version: 1\ntarget: { language: go, package: ./correct/inventory, type: Inventory }\ninitial: { Capacity: 3, Available: 4 }\nactions:\n  - name: Reserve\n    params: { qty: { range: [1, 1] } }\ninvariants:\n  - name: StockConsistency\n    assert: Available + Reserved + Sold + Refunded == Capacity\n",
+    )
+    .unwrap();
+    let (code, rs) = json(&["verify", c.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    let r = &rs[0];
+    assert_eq!(
+        prop(r, "StockConsistency")["replay"]["outcome"],
+        "not_replayable"
+    );
+    // Nothing else was explored, so nothing else may pass.
+    assert_eq!(prop(r, "NoPanic")["status"], "INCONCLUSIVE");
+}
