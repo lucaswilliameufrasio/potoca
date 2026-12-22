@@ -16,3 +16,4 @@ record that supersedes the old one.
 | [0008](0008-contract-format.md) | YAML contracts with a typed expression language, serde-saphyr | Accepted |
 | [0009](0009-execution-off-by-default.md) | Running project code is opt-in; replay through overlays | Accepted |
 | [0010](0010-honest-statuses.md) | Status vocabulary, conditional results, vacuity | Accepted |
+| [0011](0011-static-calls-are-inlined.md) | Static calls are inlined by the frontend, with call stacks | Accepted |
