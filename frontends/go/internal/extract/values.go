@@ -22,6 +22,8 @@ func (x *extractor) incomplete(t types.Type) string {
 		return x.incomplete(u.Elem())
 	case *types.Slice:
 		return x.incomplete(u.Elem())
+	case *types.Map:
+		return x.incomplete(u.Elem())
 	case *types.Struct:
 		for i := 0; i < u.NumFields(); i++ {
 			f := u.Field(i)
@@ -41,7 +43,7 @@ func (x *extractor) incomplete(t types.Type) string {
 
 // mapField maps the type of a field of a nested struct.
 func (x *extractor) mapField(f *types.Var) (ir.Obj, string) {
-	if isMutex(f.Type()) {
+	if isMutex(f.Type()) || syncType(f.Type()) == "RWMutex" {
 		return nil, "a mutex inside a nested struct is not supported"
 	}
 	ty, reason := x.mapType(f.Type())
@@ -91,6 +93,8 @@ func zeroValue(ty ir.Obj) ir.Obj {
 		return ir.StringValue("")
 	case "slice":
 		return ir.NilSlice()
+	case "map":
+		return ir.NilMap()
 	case "array":
 		n := ty["len"].(int64)
 		items := make([]ir.Obj, n)
@@ -177,7 +181,7 @@ func (t *fnTranslator) fieldAddr(v *ssa.FieldAddr) *address {
 		info := t.x.fields[f.Name()]
 		switch {
 		case info.mutex:
-			return &address{mutex: f.Name()}
+			return &address{mutex: f.Name(), rw: info.rw}
 		case info.reason != "":
 			return &address{bad: fmt.Sprintf("field %s is not modelled: %s", f.Name(), info.reason)}
 		}

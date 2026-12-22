@@ -9,6 +9,8 @@ use potoca_ir::{FieldKind, Type, Value};
 
 use crate::pipeline::{Env, Prepared};
 
+const MAP_ORDER_TRIES: usize = 64;
+
 /// Calls of the trace, in order, if they never overlap.
 pub fn sequential_calls(cx: &Counterexample, p: &Prepared) -> Result<Vec<Call>, String> {
     let mut busy = BTreeSet::new();
@@ -71,12 +73,19 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
             reason: "Go wraps integer overflow silently, so a test cannot observe the overflow itself; the model trace shows the operation".into(),
         };
     }
+    // Go picks the order of a map iteration at random: run the calls often
+    // enough to meet the order the counterexample needs.
+    let iterates = calls.iter().any(|c| {
+        let proc = p.module.procedure(&c.method);
+        proc.is_some_and(|x| !x.map_iterations().is_empty())
+    });
+    let tries = if iterates { MAP_ORDER_TRIES } else { 1 };
     let timeout = Duration::from_secs(env.project.config.execution.timeout_seconds.max(1));
     let runs = match harness::run(
         &p.module,
         &env.project.root,
         &p.resolved.initial,
-        std::slice::from_ref(&calls),
+        &vec![calls.clone(); tries],
         timeout,
     ) {
         Ok(r) => r,
@@ -86,12 +95,42 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
             };
         }
     };
-    let Some(run) = runs.into_iter().next() else {
-        return Replay::NotRun {
-            reason: "the harness produced no output".into(),
+    if !iterates {
+        return match runs.first() {
+            Some(run) => judge(p, property, cx, &calls, run),
+            None => Replay::NotRun {
+                reason: "the harness produced no output".into(),
+            },
         };
-    };
+    }
+    let mut verdicts: Vec<Replay> = runs
+        .iter()
+        .map(|run| judge(p, property, cx, &calls, run))
+        .collect();
+    if let Some(i) = verdicts
+        .iter()
+        .position(|r| matches!(r, Replay::Confirmed { .. }))
+    {
+        return verdicts.swap_remove(i);
+    }
+    verdicts
+        .into_iter()
+        .find(|r| matches!(r, Replay::NotRun { .. }))
+        .unwrap_or_else(|| Replay::NotReplayable {
+            reason: format!(
+                "the counterexample depends on the order of a map iteration, and Go did not pick that order in {tries} runs of the same calls"
+            ),
+        })
+}
 
+/// Compare one run of the implementation with the counterexample.
+fn judge(
+    p: &Prepared,
+    property: &str,
+    cx: &Counterexample,
+    calls: &[Call],
+    run: &harness::SequenceRun,
+) -> Replay {
     // Model states after each completed call.
     let model_after: Vec<(&str, Option<&std::collections::BTreeMap<String, String>>)> = cx
         .steps

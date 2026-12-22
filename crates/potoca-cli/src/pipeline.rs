@@ -394,7 +394,7 @@ fn check_properties(
             let mut parts = Vec::new();
             if let Some(n) = cut {
                 parts.push(format!(
-                    "some behaviours need a slice longer than model.max_len = {n} and were explored only up to that point"
+                    "some behaviours need a slice or map longer than model.max_len = {n} and were explored only up to that point"
                 ));
             }
             if !pruned_labels.is_empty() {
@@ -936,7 +936,7 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
     if let Some(n) = summary.exploration.max_len {
         assumptions.retain(|a| !a.starts_with("Exploration is exhaustive"));
         assumptions.push(format!(
-            "Exploration is bounded to slices of {n} elements: behaviours that need longer ones were not checked past that point."
+            "Exploration is bounded to slices and maps of {n} elements: behaviours that need longer ones were not checked past that point."
         ));
     }
     assumptions.extend(summary.notes);

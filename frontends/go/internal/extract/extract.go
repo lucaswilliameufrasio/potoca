@@ -174,6 +174,8 @@ type sentinel struct {
 type fieldInfo struct {
 	name   string
 	mutex  bool
+	rw     bool // the mutex is a sync.RWMutex
+	atomic bool // of a sync/atomic type; ty is what it holds
 	ty     ir.Obj
 	goType types.Type
 	reason string // non-empty when the field's type is not modelled
@@ -300,10 +302,15 @@ func sourceHash(prog *Program, overlay map[string][]byte) (string, error) {
 	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func isMutex(t types.Type) bool {
-	n, ok := t.(*types.Named)
-	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "sync" && n.Obj().Name() == "Mutex"
+// syncType returns the name of a type of package sync, like "Mutex".
+func syncType(t types.Type) string {
+	if n, ok := t.(*types.Named); ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "sync" {
+		return n.Obj().Name()
+	}
+	return ""
 }
+
+func isMutex(t types.Type) bool { return syncType(t) == "Mutex" }
 
 var errorType = types.Universe.Lookup("error").Type()
 
@@ -355,12 +362,14 @@ func (x *extractor) mapType(t types.Type) (ir.Obj, string) {
 		if elem["kind"] == "error" {
 			return nil, fmt.Sprintf("type %s is not supported (errors inside arrays are not)", t)
 		}
-		if hasSlice(elem) {
-			return nil, fmt.Sprintf("type %s is not supported (slices inside arrays are not)", t)
+		if hasRef(elem) {
+			return nil, fmt.Sprintf("type %s is not supported (slices and maps inside arrays are not)", t)
 		}
 		return ir.ArrayType(u.Len(), elem), ""
 	case *types.Slice:
 		return x.sliceType(t, u.Elem())
+	case *types.Map:
+		return x.mapMapType(t, u)
 	case *types.Struct:
 		if n, ok := t.(*types.Named); ok && !x.inMainModule(n.Obj().Pkg()) {
 			return nil, fmt.Sprintf("type %s is declared outside the main module", t)
@@ -372,7 +381,7 @@ func (x *extractor) mapType(t types.Type) (ir.Obj, string) {
 }
 
 func unmodelled(t types.Type) string {
-	return fmt.Sprintf("type %s is not supported (only integers, bool, string, error, and structs, arrays and slices of them)", t)
+	return fmt.Sprintf("type %s is not supported (only integers, bool, string, error, and structs, arrays, slices and maps of them)", t)
 }
 
 func (x *extractor) collectFields() {
@@ -383,6 +392,17 @@ func (x *extractor) collectFields() {
 		sp := x.span(f.Pos())
 		if f.Name() == "_" {
 			continue // no code can read it
+		}
+		if syncType(f.Type()) == "RWMutex" {
+			x.fields[f.Name()] = fieldInfo{name: f.Name(), mutex: true, rw: true}
+			x.mod.State.Fields = append(x.mod.State.Fields, ir.Field{Name: f.Name(), FieldKind: "rw_mutex", Span: sp})
+			continue
+		}
+		if elem := atomicElem(f.Type()); elem != nil {
+			ty, _ := x.mapType(elem)
+			x.fields[f.Name()] = fieldInfo{name: f.Name(), ty: ty, goType: elem, atomic: true}
+			x.mod.State.Fields = append(x.mod.State.Fields, ir.Field{Name: f.Name(), FieldKind: "data", Ty: ty, Atomic: true, Span: sp})
+			continue
 		}
 		if isMutex(f.Type()) {
 			x.fields[f.Name()] = fieldInfo{name: f.Name(), mutex: true}

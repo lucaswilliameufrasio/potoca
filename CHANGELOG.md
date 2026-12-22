@@ -24,6 +24,11 @@ uses [Semantic Versioning](https://semver.org/).
   `nil` versus empty and bounds panics (ADR 0012). Contracts gain
   `model.max_len`, `len(x)` and `x == nil`. Reaching the bound turns results
   into `BOUNDED_VERIFIED`.
+- Go: maps, with nil maps, every iteration order and changes during a loop
+  (ADR 0012). Contracts gain `k in M`, `M[k]`, `len(M)` and quantifiers over
+  keys. The differential test accepts any outcome the language allows.
+- Go: `sync.RWMutex` with writer preference, and `sync/atomic` types and
+  functions.
 - IR protocol 2 (additive; version 1 is still accepted), documented in
   `docs/ir.md`. Result steps gain an optional `call_stack`.
 - The source fingerprint covers the main-module packages the target imports,

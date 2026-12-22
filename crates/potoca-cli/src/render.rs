@@ -323,9 +323,9 @@ pub fn contract(r: &ContractResult, st: &Style, verbose: bool, detailed: bool) -
             e.depth.map(|v| v.to_string()).unwrap_or("?".into()),
             match (e.max_calls, e.max_len) {
                 (Some(n), None) => format!("bounded to {n} calls"),
-                (None, Some(m)) => format!("bounded to slices of {m} elements"),
+                (None, Some(m)) => format!("bounded to slices and maps of {m} elements"),
                 (Some(n), Some(m)) => {
-                    format!("bounded to {n} calls and to slices of {m} elements")
+                    format!("bounded to {n} calls and to slices and maps of {m} elements")
                 }
                 (None, None) => "exhaustive".into(),
             },

@@ -24,7 +24,7 @@
 use std::fmt::Write as _;
 
 use potoca_contracts::Resolved;
-use potoca_contracts::expr::{BinaryOp, Expr as CExpr, ExprKind, UnaryOp};
+use potoca_contracts::expr::{BinaryOp, Expr as CExpr, ExprKind, Ty, UnaryOp};
 use potoca_ir::{
     BinOp, Expr, FieldKind, Instr, InstrKind, Module, Place, Procedure, Span, Terminator, Type,
     UnOp, Value,
@@ -50,7 +50,7 @@ bit-precise backends (see ROADMAP.md)"
     )]
     OutOfRange { value: i128, origin: String },
     #[error(
-        "action `{0}` can make a slice longer, so the contract must say how long slices may get: set model.max_len"
+        "action `{0}` can make a slice or map longer, so the contract must say how long they may get: set model.max_len"
     )]
     NoLengthBound(String),
 }
@@ -69,6 +69,10 @@ fn check_value(v: &Value, origin: &dyn Fn() -> String) -> Result<(), GenError> {
         Value::Array(items) => items.iter().try_for_each(|x| check_value(x, origin)),
         Value::Struct(fields) => fields.values().try_for_each(|x| check_value(x, origin)),
         Value::List(Some(items)) => items.iter().try_for_each(|x| check_value(x, origin)),
+        Value::Dict(Some(items)) => items.iter().try_for_each(|(k, v)| {
+            check_value(k, origin)?;
+            check_value(v, origin)
+        }),
         _ => Ok(()),
     }
 }
@@ -117,7 +121,7 @@ fn check_contract_expr(e: &CExpr, origin: &dyn Fn() -> String) -> Result<(), Gen
     match &e.kind {
         ExprKind::Int(i) => check_value(&Value::Int(*i), origin),
         ExprKind::Constant(_, v) => check_value(v, origin),
-        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) | ExprKind::In(a, b) => {
             check_contract_expr(a, origin)?;
             check_contract_expr(b, origin)
         }
@@ -127,6 +131,10 @@ fn check_contract_expr(e: &CExpr, origin: &dyn Fn() -> String) -> Result<(), Gen
         ExprKind::Quant { lo, hi, body, .. } => {
             check_contract_expr(lo, origin)?;
             check_contract_expr(hi, origin)?;
+            check_contract_expr(body, origin)
+        }
+        ExprKind::QuantKeys { map, body, .. } => {
+            check_contract_expr(map, origin)?;
             check_contract_expr(body, origin)
         }
         ExprKind::Bool(_)
@@ -189,7 +197,18 @@ fn check_ranges(m: &Module, c: &Resolved) -> Result<(), GenError> {
                         check_ir_expr(cap, &at)?;
                     }
                     InstrKind::Bound { len } => check_ir_expr(len, &at)?,
-                    _ => {}
+                    InstrKind::Atomic {
+                        place,
+                        value,
+                        expect,
+                        ..
+                    } => {
+                        check_indexes(place.indexes(), &at)?;
+                        check_indexes(value.iter().chain(expect).collect(), &at)?;
+                    }
+                    map => {
+                        check_indexes(map.map_operands().unwrap_or_default(), &at)?;
+                    }
                 }
             }
             let sp = b.term.span();
@@ -449,8 +468,13 @@ pub fn value(v: &Value) -> String {
         Value::String(s) => tla_string(&format!("{STRING_TAG}{}", encode_text(s))),
         Value::Struct(fields) => record(fields.iter().map(|(k, v)| (k.as_str(), value(v)))),
         Value::List(None) => "NilSlice".into(),
-        Value::List(Some(_)) | Value::Slice(_) => {
-            unreachable!("slices with contents live in the heap")
+        Value::Dict(None) => "NilMap".into(),
+        Value::Keys(keys) => {
+            let keys: Vec<String> = keys.iter().map(value).collect();
+            format!("{{{}}}", keys.join(", "))
+        }
+        Value::List(Some(_)) | Value::Slice(_) | Value::Dict(Some(_)) | Value::Map(_) => {
+            unreachable!("slices and maps with contents live in the heap")
         }
         Value::Array(items) => {
             if items.is_empty() {
@@ -479,7 +503,9 @@ fn record<'s>(fields: impl Iterator<Item = (&'s str, String)>) -> String {
 /// Struct field names become record fields, so they must be TLA+ identifiers.
 fn check_type(t: &Type) -> Result<(), GenError> {
     match t {
-        Type::Array { elem, .. } | Type::Slice { elem } => check_type(elem),
+        Type::Array { elem, .. } | Type::Slice { elem } | Type::Map { elem, .. } => {
+            check_type(elem)
+        }
         Type::Struct { fields, .. } => fields.iter().try_for_each(|f| {
             // `z_` is the filler of empty records.
             if f.name == "z_" {
@@ -517,33 +543,42 @@ fn uses_error_chains(m: &Module) -> bool {
     })
 }
 
-fn has_slice(t: &Type) -> bool {
+/// Whether values of type `t` refer to the heap in a way `kind` accepts.
+fn refers(t: &Type, kind: fn(&Type) -> bool) -> bool {
     match t {
-        Type::Slice { .. } => true,
-        Type::Struct { fields, .. } => fields.iter().any(|f| has_slice(&f.ty)),
-        Type::Array { elem, .. } => has_slice(elem),
-        _ => false,
+        Type::Struct { fields, .. } => fields.iter().any(|f| refers(&f.ty, kind)),
+        Type::Array { elem, .. } => refers(elem, kind),
+        _ => kind(t),
     }
 }
 
-/// The slices inside a value of type `t` written `base`.
-fn slices_in(t: &Type, base: &str, out: &mut Vec<String>) {
+fn is_ref(t: &Type) -> bool {
+    matches!(t, Type::Slice { .. } | Type::Map { .. })
+}
+
+fn is_map(t: &Type) -> bool {
+    matches!(t, Type::Map { .. })
+}
+
+/// The slices and maps inside a value of type `t` written `base`.
+fn refs_in<'t>(t: &'t Type, base: &str, out: &mut Vec<(String, &'t Type)>) {
     match t {
-        Type::Slice { .. } => out.push(base.to_string()),
+        Type::Slice { .. } | Type::Map { .. } => out.push((base.to_string(), t)),
         Type::Struct { fields, .. } => {
             for f in fields {
-                slices_in(&f.ty, &format!("{base}.{}", f.name), out);
+                refs_in(&f.ty, &format!("{base}.{}", f.name), out);
             }
         }
         _ => {}
     }
 }
 
-/// `e` with every slice replaced by its contents in heap `h`.
+/// `e` with every slice and map replaced by its contents in heap `h`.
 fn deep(t: &Type, e: &str, h: &str) -> String {
     match t {
         Type::Slice { .. } => format!("Contents({e}, {h})"),
-        Type::Struct { fields, .. } if has_slice(t) => record(
+        Type::Map { .. } => format!("MapContents({e}, {h})"),
+        Type::Struct { fields, .. } if refers(t, is_ref) => record(
             fields
                 .iter()
                 .map(|f| (f.name.as_str(), deep(&f.ty, &format!("{e}.{}", f.name), h))),
@@ -552,20 +587,21 @@ fn deep(t: &Type, e: &str, h: &str) -> String {
     }
 }
 
-/// Whether the model needs a heap.
-fn uses_heap(m: &Module, c: &Resolved) -> bool {
+/// Whether the model has values of a kind.
+fn uses(m: &Module, c: &Resolved, kind: fn(&Type) -> bool) -> bool {
     let state = m
         .state
         .fields
         .iter()
-        .any(|f| matches!(&f.kind, FieldKind::Data { ty } if has_slice(ty)));
+        .any(|f| matches!(&f.kind, FieldKind::Data { ty } if refers(ty, kind)));
     state
         || c.actions
             .iter()
             .filter_map(|a| m.procedure(&a.name))
             .any(|p| {
                 let regs = p.registers.iter().map(|r| &r.ty);
-                regs.chain(p.locals.iter().map(|l| &l.ty)).any(has_slice)
+                regs.chain(p.locals.iter().map(|l| &l.ty))
+                    .any(|t| refers(t, kind))
             })
 }
 
@@ -584,6 +620,19 @@ Collect(h, live) ==
     LET top == {i \in 1..Len(h) : i \in live}
     IN IF top = {} THEN <<>>
        ELSE [i \in 1..(CHOOSE m \in top : \A j \in top : j <= m) |-> IF i \in live THEN h[i] ELSE <<>>]"#;
+
+const MAPS: &str = r#"\* Maps: a reference [a: slot of `hp`] to a cell <<f>>, where f is a function
+\* from the keys. Slot 0 is nil. An unsynchronised read and write of the same
+\* map race whatever the keys, as in Go.
+NilMap == [a |-> 0]
+Keys(m, h) == IF m.a = 0 THEN {} ELSE DOMAIN h[m.a][1]
+MapContents(m, h) == IF m.a = 0 THEN "nil" ELSE h[m.a][1]
+Without(f, x) == [k \in DOMAIN f \ {x} |-> f[k]]
+MapAt(m, c) == <<IF m.a = 0 THEN -c ELSE m.a, 0, "">>
+\* What an iteration may do next: visit a key it has not seen, or end when all
+\* the keys it started with were seen or deleted.
+NextKeys(keys, todo, seen) ==
+    {<<k>> : k \in keys \ seen} \cup (IF keys \cap todo \subseteq seen THEN {<<>>} ELSE {})"#;
 
 fn set_of(values: &[Value]) -> String {
     let ints: Option<Vec<i128>> = values
@@ -616,13 +665,17 @@ struct Gen<'a> {
     opts: Options,
     out: String,
     mutexes: Vec<String>,
+    rw_mutexes: Vec<String>,
     step_actions: Vec<String>,
     blocked: Vec<String>,
     /// field -> (steps that read it, steps that write it), as
     /// (procedure, step label) pairs. A step is "about to access" a field
     /// when a caller's frame sits at it.
     accesses: std::collections::BTreeMap<String, (Vec<(String, String)>, Vec<(String, String)>)>,
+    /// Like `accesses`, for atomic operations.
+    atomics: std::collections::BTreeMap<String, (Vec<(String, String)>, Vec<(String, String)>)>,
     heap: bool,
+    maps: bool,
     heap_accesses: Vec<HeapAccess>,
 }
 
@@ -640,7 +693,16 @@ enum Effect<'a> {
     Store(&'a Place, &'a Expr, &'a Span),
     Lock(&'a str),
     Unlock(&'a str, &'a Span),
-    Alloc,
+    AnnounceLock(&'a str),
+    LockShared(&'a str),
+    UnlockShared(&'a str, &'a Span),
+    /// Write a value (a TLA+ expression over the registers named second) if
+    /// a condition holds.
+    Atomic(&'a Place, String, String, String),
+    /// The step defines `nhp` itself.
+    Heap,
+    /// Like `Heap`, for writing to a map (a TLA+ expression).
+    MapSet(String, &'a Span),
 }
 
 /// How a step ends.
@@ -692,12 +754,7 @@ pub fn generate(m: &Module, c: &Resolved, opts: Options) -> Result<GeneratedMode
         inner
             .chain(p.locals.iter().map(|l| &l.ty))
             .try_for_each(check_type)?;
-        let bounds = p
-            .blocks
-            .iter()
-            .flat_map(|b| &b.instrs)
-            .any(|i| matches!(i.kind, InstrKind::Bound { .. }));
-        if bounds && c.max_len.is_none() {
+        if p.instrs().any(InstrKind::grows) && c.max_len.is_none() {
             return Err(GenError::NoLengthBound(a.name.clone()));
         }
         let mut seen = Vec::new();
@@ -726,10 +783,19 @@ pub fn generate(m: &Module, c: &Resolved, opts: Options) -> Result<GeneratedMode
             .filter(|f| matches!(f.kind, FieldKind::Mutex))
             .map(|f| f.name.clone())
             .collect(),
+        rw_mutexes: m
+            .state
+            .fields
+            .iter()
+            .filter(|f| matches!(f.kind, FieldKind::RwMutex))
+            .map(|f| f.name.clone())
+            .collect(),
+        atomics: Default::default(),
         step_actions: Vec::new(),
         blocked: Vec::new(),
         accesses: Default::default(),
-        heap: uses_heap(m, c),
+        heap: uses(m, c, is_ref),
+        maps: uses(m, c, is_map),
         heap_accesses: Vec::new(),
     };
     let module_name = format!(
@@ -774,7 +840,11 @@ impl<'a> Gen<'a> {
         ));
         self.w(format!("\\* Source fingerprint: {}", self.m.source_hash));
         self.w("\\* Do not edit: regenerate with `potoca verify`.");
-        self.w("EXTENDS Integers, Sequences, TLC");
+        self.w(if self.maps {
+            "EXTENDS Integers, Sequences, FiniteSets, TLC"
+        } else {
+            "EXTENDS Integers, Sequences, TLC"
+        });
         self.w("");
         self.w(format!("Callers == 1..{}", c.callers));
         let hp = self.hp();
@@ -812,7 +882,17 @@ impl<'a> Gen<'a> {
         }
         if self.heap {
             self.w(HEAP);
+            if self.maps {
+                self.w(MAPS);
+            }
             self.roots();
+        }
+        if !self.rw_mutexes.is_empty() {
+            self.w(
+                "\\* A reader/writer lock: the writer that has or awaits it, whether it is held",
+            );
+            self.w("\\* for writing, and the number of readers.");
+            self.w("RwFree == [w |-> 0, h |-> FALSE, r |-> 0]");
         }
         self.w("NoFault == [c |-> 0, msg |-> \"\", file |-> \"\", line |-> 0]");
         let idle = if self.opts.track_changes {
@@ -834,14 +914,16 @@ impl<'a> Gen<'a> {
         } else {
             format!("[{}]", init_fields.join(", "))
         };
-        let locks = if self.mutexes.is_empty() {
+        let locks = if self.mutexes.is_empty() && self.rw_mutexes.is_empty() {
             "<<>>".to_string()
         } else {
+            let rw = self.rw_mutexes.iter().map(|m| format!("{m} |-> RwFree"));
             format!(
                 "[{}]",
                 self.mutexes
                     .iter()
                     .map(|m| format!("{m} |-> 0"))
+                    .chain(rw)
                     .collect::<Vec<_>>()
                     .join(", ")
             )
@@ -1011,7 +1093,9 @@ impl<'a> Gen<'a> {
                     visible = false;
                     continue;
                 }
-                if ins.kind.is_visible() && visible {
+                // The choice of the next key quantifies over its whole step.
+                let first = matches!(ins.kind, InstrKind::MapNext { .. }) && !cur.is_empty();
+                if (ins.kind.is_visible() && visible) || first {
                     steps.push(Step {
                         label: label(b.id, k),
                         instrs: std::mem::take(&mut cur),
@@ -1037,7 +1121,9 @@ impl<'a> Gen<'a> {
                         span: &ins.span,
                         next: label(b.id, k + 1),
                     }),
-                    InstrKind::Unlock { .. } => Some(End::Next(label(b.id, k + 1))),
+                    InstrKind::Unlock { .. } | InstrKind::UnlockShared { .. } => {
+                        Some(End::Next(label(b.id, k + 1)))
+                    }
                     _ => None,
                 };
                 if let Some(end) = ends {
@@ -1069,6 +1155,12 @@ impl<'a> Gen<'a> {
                 let name = format!("S_{}_{}(c)", p.name, s.label);
                 self.step_actions.push(name.clone());
                 for ins in &s.instrs {
+                    if let InstrKind::Atomic { place, value, .. } = &ins.kind {
+                        let field = access_key(place).expect("validated");
+                        let e = self.atomics.entry(field).or_default();
+                        let to = if value.is_some() { &mut e.1 } else { &mut e.0 };
+                        to.push((p.name.clone(), s.label.clone()));
+                    }
                     let (place, write) = match &ins.kind {
                         InstrKind::Load { place, .. } => (place, false),
                         InstrKind::Store { place, .. } => (place, true),
@@ -1135,6 +1227,7 @@ impl<'a> Gen<'a> {
         let mut ovf_conds: Vec<(String, Span)> = Vec::new();
         let mut effect = Effect::None;
         let mut loc: Option<&Span> = None;
+        let mut choice: Option<String> = None;
         let mut n = 0;
         let mut bind = |lets: &mut Vec<String>, cur: &mut String, expr: String| {
             n += 1;
@@ -1197,7 +1290,7 @@ impl<'a> Gen<'a> {
                 } => {
                     let n = self.ir_expr(len, &cur, &mut ovf_conds, &ins.span);
                     let k = self.ir_expr(cap, &cur, &mut ovf_conds, &ins.span);
-                    effect = Effect::Alloc;
+                    effect = Effect::Heap;
                     lets.push("slot == FreeSlot(hp)".into());
                     lets.push(format!(
                         "nhp == IF {k} = 0 THEN hp ELSE Put(hp, slot, [i \\in 1..{k} |-> {}])",
@@ -1208,7 +1301,148 @@ impl<'a> Gen<'a> {
                     );
                     bind(&mut lets, &mut cur, e);
                 }
+                InstrKind::MakeMap { dst } => {
+                    effect = Effect::Heap;
+                    lets.push("slot == FreeSlot(hp)".into());
+                    lets.push("nhp == Put(hp, slot, <<[k \\in {} |-> 0]>>)".into());
+                    let e = format!("[{cur} EXCEPT !.{dst} = [a |-> slot]]");
+                    bind(&mut lets, &mut cur, e);
+                }
+                InstrKind::MapGet {
+                    dst,
+                    ok,
+                    map,
+                    key,
+                    elem,
+                } => {
+                    let m = self.ir_expr(map, &cur, &mut ovf_conds, &ins.span);
+                    let k = self.ir_expr(key, &cur, &mut ovf_conds, &ins.span);
+                    self.map_access(p, s, &m, &lets, false);
+                    let found = format!("{k} \\in Keys({m}, hp)");
+                    let ok = ok
+                        .as_ref()
+                        .map(|r| format!(", !.{r} = ({found})"))
+                        .unwrap_or_default();
+                    let e = format!(
+                        "[{cur} EXCEPT !.{dst} = IF {found} THEN hp[{m}.a][1][{k}] ELSE {}{ok}]",
+                        value(&Value::zero(elem))
+                    );
+                    bind(&mut lets, &mut cur, e);
+                }
+                InstrKind::MapSet { map, key, value } => {
+                    let m = self.ir_expr(map, &cur, &mut ovf_conds, &ins.span);
+                    let k = self.ir_expr(key, &cur, &mut ovf_conds, &ins.span);
+                    let v = self.ir_expr(value, &cur, &mut ovf_conds, &ins.span);
+                    self.map_access(p, s, &m, &lets, true);
+                    lets.push(format!(
+                        "nhp == [hp EXCEPT ![{m}.a][1] = ({k} :> {v}) @@ @]"
+                    ));
+                    effect = Effect::MapSet(m, &ins.span);
+                }
+                InstrKind::MapDelete { map, key } => {
+                    let m = self.ir_expr(map, &cur, &mut ovf_conds, &ins.span);
+                    let k = self.ir_expr(key, &cur, &mut ovf_conds, &ins.span);
+                    self.map_access(p, s, &m, &lets, true);
+                    lets.push(format!(
+                        "nhp == IF {m}.a = 0 THEN hp ELSE [hp EXCEPT ![{m}.a][1] = Without(@, {k})]"
+                    ));
+                    effect = Effect::Heap;
+                    // A key added again later is a new entry.
+                    let mut forget = Vec::new();
+                    for it in p.map_iterations() {
+                        let same = self.ir_expr(it.map, &cur, &mut ovf_conds, &ins.span);
+                        for r in [it.todo, it.seen] {
+                            forget.push(format!(
+                                "!.{r} = IF {same}.a = {m}.a THEN @ \\ {{{k}}} ELSE @"
+                            ));
+                        }
+                    }
+                    if !forget.is_empty() {
+                        let e = format!("[{cur} EXCEPT {}]", forget.join(", "));
+                        bind(&mut lets, &mut cur, e);
+                    }
+                }
+                InstrKind::MapLen { dst, map } => {
+                    let m = self.ir_expr(map, &cur, &mut ovf_conds, &ins.span);
+                    self.map_access(p, s, &m, &lets, false);
+                    let e = format!("[{cur} EXCEPT !.{dst} = Cardinality(Keys({m}, hp))]");
+                    bind(&mut lets, &mut cur, e);
+                }
+                InstrKind::MapRange { map, todo, seen } => {
+                    let m = self.ir_expr(map, &cur, &mut ovf_conds, &ins.span);
+                    self.map_access(p, s, &m, &lets, false);
+                    let e = format!("[{cur} EXCEPT !.{todo} = Keys({m}, hp), !.{seen} = {{}}]");
+                    bind(&mut lets, &mut cur, e);
+                }
+                InstrKind::MapNext {
+                    map,
+                    todo,
+                    seen,
+                    ok,
+                    key,
+                    value: val,
+                } => {
+                    // First in its step, so the registers are the caller's.
+                    let m = self.ir_expr(map, "fr[c].r", &mut ovf_conds, &ins.span);
+                    self.map_access(p, s, &m, &lets, false);
+                    choice = Some(format!(
+                        "NextKeys(Keys({m}, hp), fr[c].r.{todo}, fr[c].r.{seen})"
+                    ));
+                    let zero = |r: &String| {
+                        let ty = p.registers.iter().find(|x| x.id == *r);
+                        value(&Value::zero(&ty.expect("validated").ty))
+                    };
+                    let mut end = vec![format!("!.{ok} = FALSE")];
+                    let mut go = vec![
+                        format!("!.{ok} = TRUE"),
+                        format!("!.{seen} = @ \\cup {{ch[1]}}"),
+                        format!("!.{key} = ch[1]"),
+                    ];
+                    if let Some(v) = val {
+                        go.push(format!("!.{v} = hp[{m}.a][1][ch[1]]"));
+                    }
+                    for r in [todo, seen, key].into_iter().chain(val) {
+                        end.push(format!("!.{r} = {}", zero(r)));
+                    }
+                    let e = format!(
+                        "IF ch = <<>> THEN [{cur} EXCEPT {}] ELSE [{cur} EXCEPT {}]",
+                        end.join(", "),
+                        go.join(", ")
+                    );
+                    bind(&mut lets, &mut cur, e);
+                }
                 InstrKind::Lock { mutex } => effect = Effect::Lock(mutex),
+                InstrKind::AnnounceLock { mutex } => effect = Effect::AnnounceLock(mutex),
+                InstrKind::LockShared { mutex } => effect = Effect::LockShared(mutex),
+                InstrKind::UnlockShared { mutex } => {
+                    effect = Effect::UnlockShared(mutex, &ins.span);
+                }
+                InstrKind::Atomic {
+                    place,
+                    old,
+                    value,
+                    expect,
+                    swapped,
+                } => {
+                    let src = self.place_read(place, &cur, &mut ovf_conds, &ins.span);
+                    let hit = expect.as_ref().map(|e| {
+                        let e = self.ir_expr(e, &cur, &mut ovf_conds, &ins.span);
+                        format!("({src} = {e})")
+                    });
+                    let hit = hit.unwrap_or_else(|| "TRUE".into());
+                    let ok = swapped
+                        .as_ref()
+                        .map(|r| format!(", !.{r} = {hit}"))
+                        .unwrap_or_default();
+                    // The place is evaluated with the registers before this.
+                    let before = cur.clone();
+                    let e = format!("[{cur} EXCEPT !.{old} = {src}{ok}]");
+                    bind(&mut lets, &mut cur, e);
+                    if let Some(v) = value {
+                        let v = self.ir_expr(v, &cur, &mut ovf_conds, &ins.span);
+                        effect = Effect::Atomic(place, before, hit, v);
+                    }
+                }
                 InstrKind::Unlock { mutex } => effect = Effect::Unlock(mutex, &ins.span),
                 InstrKind::PanicIf { .. } | InstrKind::Bound { .. } | InstrKind::RunDefers => {}
             }
@@ -1222,18 +1456,21 @@ impl<'a> Gen<'a> {
 
         let mut new_hp = None;
         let new_st = match &effect {
+            Effect::Atomic(place, regs, hit, v) => {
+                let new = self.field_write(place, v, regs, &mut ovf_conds, &loc);
+                let new = new.expect("validated");
+                if hit == "TRUE" {
+                    new
+                } else {
+                    format!("IF {hit} THEN {new} ELSE st")
+                }
+            }
             Effect::Store(place, value, span) => {
                 let v = self.ir_expr(value, "rs", &mut ovf_conds, span);
                 match place {
-                    Place::Field { field } => format!("[st EXCEPT !.{field} = {v}]"),
-                    Place::Index { field, index } => {
-                        let i = self.ir_expr(index, "rs", &mut ovf_conds, span);
-                        format!("[st EXCEPT !.{field}[{i}] = {v}]")
-                    }
-                    Place::Path { field, path } => {
-                        let at = self.steps(path, "rs", &mut ovf_conds, span);
-                        format!("[st EXCEPT !.{field}{at} = {v}]")
-                    }
+                    Place::Field { .. } | Place::Index { .. } | Place::Path { .. } => self
+                        .field_write(place, &v, "rs", &mut ovf_conds, span)
+                        .expect("not a heap place"),
                     Place::Elem { slice, index, path } => {
                         let x = self.ir_expr(slice, "rs", &mut ovf_conds, span);
                         let i = self.ir_expr(index, "rs", &mut ovf_conds, span);
@@ -1246,21 +1483,43 @@ impl<'a> Gen<'a> {
             _ => "st".to_string(),
         };
         let new_locks = match &effect {
+            Effect::Lock(m) if self.is_rw(m) => format!("[locks EXCEPT !.{m}.h = TRUE]"),
             Effect::Lock(m) => format!("[locks EXCEPT !.{m} = c]"),
+            Effect::Unlock(m, _) if self.is_rw(m) => format!("[locks EXCEPT !.{m} = RwFree]"),
             Effect::Unlock(m, _) => format!("[locks EXCEPT !.{m} = 0]"),
+            Effect::AnnounceLock(m) => format!("[locks EXCEPT !.{m}.w = c]"),
+            Effect::LockShared(m) => format!("[locks EXCEPT !.{m}.r = @ + 1]"),
+            Effect::UnlockShared(m, _) => format!("[locks EXCEPT !.{m}.r = ClampNonNeg(@ - 1)]"),
             _ => "locks".to_string(),
         };
 
         // Compute the outcome first: it may add overflow conditions.
         let outcome = match &effect {
-            Effect::Unlock(m, span) => {
+            Effect::Unlock(m, span) | Effect::UnlockShared(m, span) => {
                 let next = match &s.end {
                     End::Next(l) => l.clone(),
                     _ => unreachable!("unlock always ends a step with Next"),
                 };
                 let cont = self.continue_outcome(p, &next, &cur, &loc);
-                let panic = self.panic_outcome(p, "sync: unlock of unlocked mutex", span);
-                format!("IF locks.{m} = 0 THEN {panic} ELSE {cont}")
+                let (free, message) = match &effect {
+                    Effect::UnlockShared(..) => (
+                        format!("locks.{m}.r = 0"),
+                        potoca_ir::interp::RUNLOCK_OF_UNLOCKED,
+                    ),
+                    _ if self.is_rw(m) => (
+                        format!("~locks.{m}.h"),
+                        potoca_ir::interp::UNLOCK_OF_UNLOCKED_RW,
+                    ),
+                    _ => (format!("locks.{m} = 0"), "sync: unlock of unlocked mutex"),
+                };
+                let panic = self.panic_outcome(p, message, span);
+                format!("IF {free} THEN {panic} ELSE {cont}")
+            }
+            Effect::MapSet(m, span) => {
+                let max = self.c.max_len.expect("checked in generate");
+                let cut = self.cut_outcome(p, span);
+                let cont = self.end_outcome(p, s, &cur, &loc, &mut ovf_conds);
+                format!("IF Cardinality(Keys({m}, nhp)) > {max} THEN {cut} ELSE {cont}")
             }
             _ => self.end_outcome(p, s, &cur, &loc, &mut ovf_conds),
         };
@@ -1268,22 +1527,34 @@ impl<'a> Gen<'a> {
         self.w(format!("S_{}_{}(c) ==", p.name, s.label));
         self.w(format!("    /\\ fr[c].proc = {}", tla_string(&p.name)));
         self.w(format!("    /\\ fr[c].pc = {}", tla_string(&s.label)));
-        if let Effect::Lock(m) = &effect {
-            self.w(format!("    /\\ locks.{m} = 0"));
+        let waits_for = match &effect {
+            Effect::Lock(m) if self.is_rw(m) => Some(format!("locks.{m}.r")),
+            Effect::Lock(m) => Some(format!("locks.{m}")),
+            Effect::AnnounceLock(m) | Effect::LockShared(m) => Some(format!("locks.{m}.w")),
+            _ => None,
+        };
+        if let Some(lock) = waits_for {
+            self.w(format!("    /\\ {lock} = 0"));
             self.blocked.push(format!(
-                "(fr[c].proc = {} /\\ fr[c].pc = {} /\\ locks.{m} # 0)",
+                "(fr[c].proc = {} /\\ fr[c].pc = {} /\\ {lock} # 0)",
                 tla_string(&p.name),
                 tla_string(&s.label)
             ));
         }
         self.w("    /\\ UNCHANGED <<calls, clk>>");
+        let choose = choice
+            .map(|set| format!("\\E ch \\in {set} :\n       "))
+            .unwrap_or_default();
         let mut lets_all = vec!["r0 == fr[c].r".to_string()];
         lets_all.extend(lets);
         lets_all.push(format!("nst == {new_st}"));
-        if self.heap && !matches!(effect, Effect::Alloc) {
+        if self.heap && !matches!(effect, Effect::Heap | Effect::MapSet(..)) {
             lets_all.push(format!("nhp == {}", new_hp.as_deref().unwrap_or("hp")));
         }
-        self.w(format!("    /\\ LET {}", lets_all.join("\n           ")));
+        self.w(format!(
+            "    /\\ {choose}LET {}",
+            lets_all.join("\n           ")
+        ));
         self.w("       IN");
         self.w("       /\\ st' = nst");
         if self.heap {
@@ -1310,6 +1581,13 @@ impl<'a> Gen<'a> {
         }
         self.w(format!("       /\\ ({outcome})"));
         self.w("");
+    }
+
+    fn cut_outcome(&self, p: &Procedure, span: &Span) -> String {
+        let rec = self.last_record("cut", &p.name, "<<>>", "<<>>", span, "FALSE");
+        format!(
+            "(fr' = [fr EXCEPT ![c].proc = \"cut\", ![c].pc = \"\"] /\\ pnc' = pnc /\\ last' = {rec})"
+        )
     }
 
     fn continue_outcome(&self, p: &Procedure, label: &str, regs: &str, loc: &Span) -> String {
@@ -1354,11 +1632,9 @@ impl<'a> Gen<'a> {
             End::Bound { len, span, next } => {
                 let n = self.ir_expr(len, regs, ovf, span);
                 let max = self.c.max_len.expect("checked in generate");
-                let rec = self.last_record("cut", &p.name, "<<>>", "<<>>", span, "FALSE");
+                let cut = self.cut_outcome(p, span);
                 let cont = self.continue_outcome(p, next, regs, loc);
-                format!(
-                    "IF {n} > {max} THEN (fr' = [fr EXCEPT ![c].proc = \"cut\", ![c].pc = \"\"] /\\ pnc' = pnc /\\ last' = {rec}) ELSE {cont}"
-                )
+                format!("IF {n} > {max} THEN {cut} ELSE {cont}")
             }
             End::PanicIf {
                 cond,
@@ -1440,38 +1716,65 @@ impl<'a> Gen<'a> {
         }
     }
 
+    fn is_rw(&self, mutex: &str) -> bool {
+        self.rw_mutexes.iter().any(|m| m == mutex)
+    }
+
+    /// The state after writing `v` to a place in it; `None` for the heap.
+    fn field_write(
+        &self,
+        place: &Place,
+        v: &str,
+        regs: &str,
+        ovf: &mut Vec<(String, Span)>,
+        span: &Span,
+    ) -> Option<String> {
+        Some(match place {
+            Place::Field { field } => format!("[st EXCEPT !.{field} = {v}]"),
+            Place::Index { field, index } => {
+                let i = self.ir_expr(index, regs, ovf, span);
+                format!("[st EXCEPT !.{field}[{i}] = {v}]")
+            }
+            Place::Path { field, path } => {
+                let at = self.steps(path, regs, ovf, span);
+                format!("[st EXCEPT !.{field}{at} = {v}]")
+            }
+            Place::Elem { .. } => return None,
+        })
+    }
+
     /// `, hp` in models with a heap, for lists of variables.
     fn hp(&self) -> &'static str {
         if self.heap { ", hp" } else { "" }
     }
 
     /// What a client can observe of the state, to tell whether a call changed
-    /// it: with slices, that includes the elements they refer to.
+    /// it: with slices and maps, that includes the elements they refer to.
     fn observed(&self, st: &str, hp: &str) -> String {
         if !self.heap {
             return st.to_string();
         }
-        let mut slices = Vec::new();
+        let mut refs = Vec::new();
         for f in &self.m.state.fields {
             if let FieldKind::Data { ty } = &f.kind {
-                slices_in(ty, &format!("{st}.{}", f.name), &mut slices);
+                refs_in(ty, &format!("{st}.{}", f.name), &mut refs);
             }
         }
         let mut parts = vec![st.to_string()];
-        parts.extend(slices.iter().map(|s| format!("Contents({s}, {hp})")));
+        parts.extend(refs.iter().map(|(e, ty)| deep(ty, e, hp)));
         format!("<<{}>>", parts.join(", "))
     }
 
     /// The arrays that the state and the running calls refer to.
     fn roots(&mut self) {
-        let ids = |slices: Vec<String>| {
-            let v: Vec<String> = slices.iter().map(|s| format!("{s}.a")).collect();
+        let ids = |refs: Vec<(String, &Type)>| {
+            let v: Vec<String> = refs.iter().map(|(e, _)| format!("{e}.a")).collect();
             format!("{{{}}}", v.join(", "))
         };
         let mut state = Vec::new();
         for f in &self.m.state.fields {
             if let FieldKind::Data { ty } = &f.kind {
-                slices_in(ty, &format!("s.{}", f.name), &mut state);
+                refs_in(ty, &format!("s.{}", f.name), &mut state);
             }
         }
         let mut cases = Vec::new();
@@ -1479,10 +1782,10 @@ impl<'a> Gen<'a> {
             let p = self.m.procedure(&a.name).expect("checked in generate");
             let mut regs = Vec::new();
             for r in &p.registers {
-                slices_in(&r.ty, &format!("fr[d].r.{}", r.id), &mut regs);
+                refs_in(&r.ty, &format!("fr[d].r.{}", r.id), &mut regs);
             }
             for l in &p.locals {
-                slices_in(&l.ty, &format!("fr[d].r.{}", l.id), &mut regs);
+                refs_in(&l.ty, &format!("fr[d].r.{}", l.id), &mut regs);
             }
             if !regs.is_empty() {
                 cases.push(format!(
@@ -1498,6 +1801,17 @@ impl<'a> Gen<'a> {
             "Live(s, c) == {} \\cup UNION {{FrameRoots(d) : d \\in Callers \\ {{c}}}}",
             ids(state)
         ));
+    }
+
+    fn map_access(&mut self, p: &Procedure, s: &Step<'_>, map: &str, lets: &[String], write: bool) {
+        let mut all = vec!["r0 == fr[c].r".to_string()];
+        all.extend_from_slice(lets);
+        self.heap_accesses.push(HeapAccess {
+            proc: p.name.clone(),
+            label: s.label.clone(),
+            location: format!("LET {} IN MapAt({map}, c)", all.join(" ")),
+            write,
+        });
     }
 
     fn heap_access(
@@ -1694,8 +2008,7 @@ impl<'a> Gen<'a> {
     fn footer(&mut self) -> Vec<Property> {
         let bounded = self.c.actions.iter().any(|a| {
             let p = self.m.procedure(&a.name).expect("checked in generate");
-            let mut instrs = p.blocks.iter().flat_map(|b| &b.instrs);
-            instrs.any(|i| matches!(i.kind, InstrKind::Bound { .. }))
+            p.instrs().any(InstrKind::grows)
         });
         if bounded {
             self.w("WithinBound == \\A c \\in Callers : fr[c].proc # \"cut\"");
@@ -1749,11 +2062,25 @@ impl<'a> Gen<'a> {
                 kind: PropertyKind::Builtin("NoOverflow"),
             });
         }
-        if checks.no_deadlock && !self.mutexes.is_empty() {
+        if checks.no_deadlock && !(self.mutexes.is_empty() && self.rw_mutexes.is_empty()) {
             self.w("NoDeadlock == (\\E c \\in Callers : Busy(c)) => (\\E c \\in Callers : Busy(c) /\\ ~Blocked(c))");
-            self.w(
-                "NoLockLeak == (Quiescent /\\ Healthy) => (\\A m \\in DOMAIN locks : locks[m] = 0)",
-            );
+            if self.rw_mutexes.is_empty() {
+                self.w(
+                    "NoLockLeak == (Quiescent /\\ Healthy) => (\\A m \\in DOMAIN locks : locks[m] = 0)",
+                );
+            } else {
+                let free: Vec<String> = (self.mutexes.iter().map(|m| format!("locks.{m} = 0")))
+                    .chain(
+                        self.rw_mutexes
+                            .iter()
+                            .map(|m| format!("locks.{m} = RwFree")),
+                    )
+                    .collect();
+                self.w(format!(
+                    "NoLockLeak == (Quiescent /\\ Healthy) => ({})",
+                    free.join(" /\\ ")
+                ));
+            }
             props.push(Property {
                 tla_name: "NoDeadlock".into(),
                 kind: PropertyKind::Builtin("NoDeadlock"),
@@ -1786,11 +2113,22 @@ impl<'a> Gen<'a> {
             };
             let mut terms = Vec::new();
             let mut defs = Vec::new();
+            let none = Default::default();
             for (field, (reads, writes)) in &self.accesses {
+                // Atomic operations race with plain ones only.
+                let (loads, updates) = self.atomics.get(field).unwrap_or(&none);
+                if !updates.is_empty() && !reads.is_empty() {
+                    terms.push(format!(
+                        "    \\* {field}, atomic and not\n    \\/ \\E c1, c2 \\in Callers : c1 # c2 /\\ ({}) /\\ ({})",
+                        at(updates, "c1"),
+                        at(reads, "c2")
+                    ));
+                }
                 if writes.is_empty() {
                     continue;
                 }
-                let all: Vec<_> = reads.iter().chain(writes.iter()).cloned().collect();
+                let all = [reads, writes, loads, updates];
+                let all: Vec<_> = all.into_iter().flatten().cloned().collect();
                 terms.push(format!(
                     "    \\* {field}\n    \\/ \\E c1, c2 \\in Callers : c1 # c2 /\\ ({}) /\\ ({})",
                     at(writes, "c1"),
@@ -1821,10 +2159,14 @@ impl<'a> Gen<'a> {
                     cases.join("\n    [] ")
                 ));
                 defs.push(format!("HeapWrite(c) == {}", writes.join(" \\/ ")));
-                terms.push(
-                    "    \\* elements of slices, by address\n    \\/ \\E c1, c2 \\in Callers : c1 # c2 /\\ HeapWrite(c1) /\\ HeapAt(c1) = HeapAt(c2)"
-                        .to_string(),
-                );
+                let what = if self.maps {
+                    "elements of slices and whole maps"
+                } else {
+                    "elements of slices"
+                };
+                terms.push(format!(
+                    "    \\* {what}, by address\n    \\/ \\E c1, c2 \\in Callers : c1 # c2 /\\ HeapWrite(c1) /\\ HeapAt(c1) = HeapAt(c2)"
+                ));
             }
             let body = if terms.is_empty() {
                 "    FALSE".to_string()
@@ -1899,7 +2241,7 @@ fn field_path(path: &[potoca_ir::Step]) -> String {
         .collect()
 }
 
-/// TLA+ for an initial value; the contents of its slices go to `heap`.
+/// TLA+ for an initial value; the contents of slices and maps go to `heap`.
 fn init_value(v: &Value, heap: &mut Vec<String>) -> String {
     match v {
         Value::List(Some(items)) if items.is_empty() => "EmptySlice".into(),
@@ -1911,6 +2253,18 @@ fn init_value(v: &Value, heap: &mut Vec<String>) -> String {
                 heap.len(),
                 n = items.len()
             )
+        }
+        Value::Dict(Some(items)) => {
+            let parts: Vec<String> = items
+                .iter()
+                .map(|(k, v)| format!("({} :> {})", value(k), value(v)))
+                .collect();
+            heap.push(if parts.is_empty() {
+                "<<[k \\in {} |-> 0]>>".into()
+            } else {
+                format!("<<{}>>", parts.join(" @@ "))
+            });
+            format!("[a |-> {}]", heap.len())
         }
         Value::Struct(fields) => {
             let parts: Vec<(&str, String)> = fields
@@ -1935,7 +2289,32 @@ pub fn contract_expr(e: &CExpr) -> String {
         ExprKind::Field(f) => format!("st.{f}"),
         ExprKind::Constant(_, v) => value(v),
         ExprKind::Var(v) => format!("q_{v}"),
-        ExprKind::Index(b, i) if matches!(b.ty, potoca_contracts::expr::Ty::Slice(_)) => {
+        ExprKind::Index(b, i) if matches!(b.ty, Ty::Map(..)) => {
+            let (m, k) = (contract_expr(b), contract_expr(i));
+            let Ty::Map(_, _, zero) = &b.ty else {
+                unreachable!()
+            };
+            format!(
+                "(IF {k} \\in Keys({m}, hp) THEN hp[{m}.a][1][{k}] ELSE {})",
+                value(zero)
+            )
+        }
+        ExprKind::Len(m) if matches!(m.ty, Ty::Map(..)) => {
+            format!("Cardinality(Keys({}, hp))", contract_expr(m))
+        }
+        ExprKind::In(k, m) => format!("({} \\in Keys({}, hp))", contract_expr(k), contract_expr(m)),
+        ExprKind::QuantKeys {
+            forall,
+            var,
+            map,
+            body,
+        } => format!(
+            "({} q_{var} \\in Keys({}, hp) : {})",
+            if *forall { "\\A" } else { "\\E" },
+            contract_expr(map),
+            contract_expr(body)
+        ),
+        ExprKind::Index(b, i) if matches!(b.ty, Ty::Slice(_)) => {
             let s = contract_expr(b);
             format!("hp[{s}.a][{s}.o + {} + 1]", contract_expr(i))
         }

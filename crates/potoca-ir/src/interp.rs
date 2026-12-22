@@ -12,6 +12,10 @@ use crate::{
     Terminator, Type, UnOp, Value, error_is,
 };
 
+/// Fatal errors of Go's `sync.RWMutex`.
+pub const UNLOCK_OF_UNLOCKED_RW: &str = "sync: Unlock of unlocked RWMutex";
+pub const RUNLOCK_OF_UNLOCKED: &str = "sync: RUnlock of unlocked RWMutex";
+
 /// Largest array the interpreter allocates.
 const MAX_ARRAY: usize = 1 << 16;
 
@@ -20,8 +24,12 @@ const MAX_ARRAY: usize = 1 << 16;
 pub struct State {
     pub fields: BTreeMap<String, Value>,
     pub mutexes: BTreeMap<String, bool>,
+    /// Readers of each reader/writer lock that has any.
+    pub readers: BTreeMap<String, u32>,
     /// Backing arrays of slices, by number. Never collected.
     pub heap: BTreeMap<u32, Vec<Value>>,
+    /// Maps, by number. Never collected.
+    pub maps: BTreeMap<u32, Vec<(Value, Value)>>,
 }
 
 impl State {
@@ -33,7 +41,7 @@ impl State {
                 FieldKind::Data { ty } => {
                     s.fields.insert(f.name.clone(), Value::zero(ty));
                 }
-                FieldKind::Mutex => {
+                FieldKind::Mutex | FieldKind::RwMutex => {
                     s.mutexes.insert(f.name.clone(), false);
                 }
             }
@@ -41,7 +49,7 @@ impl State {
         s
     }
 
-    /// Set a field to a value from a contract, allocating its slices.
+    /// Set a field to a value from a contract, allocating slices and maps.
     pub fn set(&mut self, field: &str, v: &Value) {
         let v = self.install(v);
         self.fields.insert(field.into(), v);
@@ -50,6 +58,7 @@ impl State {
     fn install(&mut self, v: &Value) -> Value {
         match v {
             Value::List(Some(items)) => Value::Slice(self.alloc(items.clone(), items.len())),
+            Value::Dict(Some(items)) => Value::Map(self.alloc_map(items.clone())),
             Value::Struct(fields) => Value::Struct(
                 fields
                     .iter()
@@ -75,10 +84,22 @@ impl State {
         }
     }
 
-    /// The value with every slice replaced by its contents.
+    fn alloc_map(&mut self, entries: Vec<(Value, Value)>) -> u32 {
+        let id = self.maps.keys().last().map_or(1, |k| k + 1);
+        self.maps.insert(id, entries);
+        id
+    }
+
+    fn entries(&self, map: u32) -> &[(Value, Value)] {
+        self.maps.get(&map).map_or(&[], Vec::as_slice)
+    }
+
+    /// The value with every slice and map replaced by its contents.
     pub fn deep(&self, v: &Value) -> Value {
         match v {
             Value::Slice(s) if s.array == 0 => Value::List(None),
+            Value::Map(0) => Value::Dict(None),
+            Value::Map(id) => Value::dict(self.entries(*id).to_vec()),
             Value::Slice(s) => Value::List(Some(
                 self.heap
                     .get(&s.array)
@@ -101,6 +122,14 @@ fn as_slice(v: &Value) -> Result<SliceRef, InterpError> {
         Value::Slice(s) => Ok(*s),
         Value::List(None) => Ok(SliceRef::NIL),
         other => Err(InterpError::Type(format!("expected a slice, got {other}"))),
+    }
+}
+
+fn as_map(v: &Value) -> Result<u32, InterpError> {
+    match v {
+        Value::Map(id) => Ok(*id),
+        Value::Dict(None) => Ok(0),
+        other => Err(InterpError::Type(format!("expected a map, got {other}"))),
     }
 }
 
@@ -133,6 +162,8 @@ pub enum InterpError {
     },
     #[error("type error: {0}")]
     Type(String),
+    #[error("more than {0} outcomes are allowed")]
+    TooManyOutcomes(usize),
 }
 
 /// Wrap an integer into the range of `ty` (Go conversion/arithmetic semantics).
@@ -163,12 +194,62 @@ struct Frame<'a> {
 }
 
 /// Call `name` with `args` on `state`, mutating it. Returns the outcome.
+/// Where the language leaves a choice open, the first one is taken.
 pub fn call(
     module: &Module,
     state: &mut State,
     name: &str,
     args: &[Value],
     fuel: usize,
+) -> Result<Outcome, InterpError> {
+    call_choosing(module, state, name, args, fuel, &mut |_| 0)
+}
+
+/// Every outcome the language allows for a call, one per combination of
+/// choices (the order of map iterations). At most `limit` are explored.
+pub fn outcomes(
+    module: &Module,
+    state: &State,
+    name: &str,
+    args: &[Value],
+    fuel: usize,
+    limit: usize,
+) -> Result<Vec<(State, Outcome)>, InterpError> {
+    let mut out = Vec::new();
+    // The choices to repeat, each with the number of alternatives it had.
+    let mut script: Vec<(usize, usize)> = Vec::new();
+    loop {
+        if out.len() == limit {
+            return Err(InterpError::TooManyOutcomes(limit));
+        }
+        let mut st = state.clone();
+        let mut at = 0;
+        let outcome = call_choosing(module, &mut st, name, args, fuel, &mut |n| {
+            if at == script.len() {
+                script.push((0, n));
+            }
+            at += 1;
+            script[at - 1].0
+        })?;
+        out.push((st, outcome));
+        while script.last().is_some_and(|(i, n)| i + 1 == *n) {
+            script.pop();
+        }
+        match script.last_mut() {
+            Some((i, _)) => *i += 1,
+            None => return Ok(out),
+        }
+    }
+}
+
+/// Like [`call`]; `choose(n)` picks one of `n` alternatives.
+fn call_choosing(
+    module: &Module,
+    state: &mut State,
+    name: &str,
+    args: &[Value],
+    fuel: usize,
+    choose: &mut dyn FnMut(usize) -> usize,
 ) -> Result<Outcome, InterpError> {
     let proc = module
         .procedure(name)
@@ -239,9 +320,51 @@ pub fn call(
                         .ok_or_else(|| InterpError::Type(format!("unknown local {local}")))?;
                     *select_mut(slot, &path)? = v;
                 }
+                // Alone, a caller that may lock never waits in between.
+                InstrKind::AnnounceLock { .. } => {}
+                InstrKind::LockShared { mutex } => {
+                    if state.mutexes.get(mutex) == Some(&true) {
+                        return Ok(Outcome::Deadlock {
+                            mutex: mutex.clone(),
+                        });
+                    }
+                    *state.readers.entry(mutex.clone()).or_insert(0) += 1;
+                }
+                InstrKind::UnlockShared { mutex } => match state.readers.get_mut(mutex) {
+                    None => {
+                        return Ok(Outcome::Panicked {
+                            message: RUNLOCK_OF_UNLOCKED.into(),
+                            span: ins.span.clone(),
+                        });
+                    }
+                    Some(1) => {
+                        state.readers.remove(mutex);
+                    }
+                    Some(n) => *n -= 1,
+                },
+                InstrKind::Atomic {
+                    place,
+                    old,
+                    value,
+                    expect,
+                    swapped,
+                } => {
+                    let before = read_place(&frame, state, place)?;
+                    let expect = expect.as_ref().map(|e| eval(&frame, e)).transpose()?;
+                    let hit = expect.is_none_or(|e| e == before);
+                    frame.regs.insert(old.clone(), before);
+                    if let (true, Some(v)) = (hit, value) {
+                        let v = eval(&frame, v)?;
+                        write_place(&frame, state, place, v)?;
+                    }
+                    if let Some(r) = swapped {
+                        frame.regs.insert(r.clone(), Value::Bool(hit));
+                    }
+                }
                 InstrKind::Lock { mutex } => {
+                    let read = state.readers.contains_key(mutex);
                     let held = state.mutexes.entry(mutex.clone()).or_insert(false);
-                    if *held {
+                    if *held || read {
                         return Ok(Outcome::Deadlock {
                             mutex: mutex.clone(),
                         });
@@ -249,8 +372,15 @@ pub fn call(
                     *held = true;
                 }
                 InstrKind::Unlock { mutex } => {
+                    let rw = module.field(mutex).map(|f| &f.kind) == Some(&FieldKind::RwMutex);
                     if let Some(o) = unlock(state, mutex, &ins.span) {
-                        return Ok(o);
+                        return Ok(match o {
+                            Outcome::Panicked { span, .. } if rw => Outcome::Panicked {
+                                message: UNLOCK_OF_UNLOCKED_RW.into(),
+                                span,
+                            },
+                            o => o,
+                        });
                     }
                 }
                 InstrKind::DeferUnlock { mutex } => frame.defers.push(mutex.clone()),
@@ -277,6 +407,108 @@ pub fn call(
                     let (len, cap) = (size(len)?, size(cap)?);
                     let s = state.alloc(vec![Value::zero(elem); cap], len);
                     frame.regs.insert(dst.clone(), Value::Slice(s));
+                }
+                InstrKind::MakeMap { dst } => {
+                    let id = state.alloc_map(Vec::new());
+                    frame.regs.insert(dst.clone(), Value::Map(id));
+                }
+                InstrKind::MapGet {
+                    dst,
+                    ok,
+                    map,
+                    key,
+                    elem,
+                } => {
+                    let id = as_map(&eval(&frame, map)?)?;
+                    let key = eval(&frame, key)?;
+                    let hit = state.entries(id).iter().find(|(k, _)| *k == key);
+                    let v = hit.map_or_else(|| Value::zero(elem), |(_, v)| v.clone());
+                    if let Some(ok) = ok {
+                        frame.regs.insert(ok.clone(), Value::Bool(hit.is_some()));
+                    }
+                    frame.regs.insert(dst.clone(), v);
+                }
+                InstrKind::MapSet { map, key, value } => {
+                    let id = as_map(&eval(&frame, map)?)?;
+                    let (key, v) = (eval(&frame, key)?, eval(&frame, value)?);
+                    let entries = state.maps.get_mut(&id).ok_or_else(|| {
+                        InterpError::Type("write to a nil map (missing check)".into())
+                    })?;
+                    match entries.iter_mut().find(|(k, _)| *k == key) {
+                        Some(e) => e.1 = v,
+                        None => entries.push((key, v)),
+                    }
+                }
+                InstrKind::MapDelete { map, key } => {
+                    let id = as_map(&eval(&frame, map)?)?;
+                    let key = eval(&frame, key)?;
+                    if let Some(entries) = state.maps.get_mut(&id) {
+                        entries.retain(|(k, _)| *k != key);
+                    }
+                    for it in frame.proc.map_iterations() {
+                        if as_map(&eval(&frame, it.map)?)? == id {
+                            for r in [it.todo, it.seen] {
+                                if let Some(Value::Keys(ks)) = frame.regs.get_mut(r) {
+                                    ks.retain(|k| *k != key);
+                                }
+                            }
+                        }
+                    }
+                }
+                InstrKind::MapLen { dst, map } => {
+                    let id = as_map(&eval(&frame, map)?)?;
+                    let n = state.entries(id).len() as i128;
+                    frame.regs.insert(dst.clone(), Value::Int(n));
+                }
+                InstrKind::MapRange { map, todo, seen } => {
+                    let id = as_map(&eval(&frame, map)?)?;
+                    let keys = state.entries(id).iter().map(|(k, _)| k.clone()).collect();
+                    frame.regs.insert(todo.clone(), Value::Keys(keys));
+                    frame.regs.insert(seen.clone(), Value::Keys(Vec::new()));
+                }
+                InstrKind::MapNext {
+                    map,
+                    todo,
+                    seen,
+                    ok,
+                    key,
+                    value,
+                } => {
+                    let entries = state.entries(as_map(&eval(&frame, map)?)?);
+                    let keys = |r: &String| match frame.regs.get(r) {
+                        Some(Value::Keys(ks)) => Ok(ks.clone()),
+                        _ => Err(InterpError::Type(format!("{r} is not a set of keys"))),
+                    };
+                    let (due, mut visited) = (keys(todo)?, keys(seen)?);
+                    let next: Vec<&(Value, Value)> = entries
+                        .iter()
+                        .filter(|(k, _)| !visited.contains(k))
+                        .collect();
+                    let may_end = !next.iter().any(|(k, _)| due.contains(k));
+                    let n = next.len() + usize::from(may_end);
+                    let pick = if n > 1 { choose(n) } else { 0 };
+                    let hit = next.get(pick).map(|e| (*e).clone());
+                    frame.regs.insert(ok.clone(), Value::Bool(hit.is_some()));
+                    match hit {
+                        Some((k, v)) => {
+                            visited.push(k.clone());
+                            frame.regs.insert(seen.clone(), Value::Keys(visited));
+                            frame.regs.insert(key.clone(), k);
+                            if let Some(r) = value {
+                                frame.regs.insert(r.clone(), v);
+                            }
+                        }
+                        None => {
+                            let unset = [todo, seen, key].into_iter().chain(value);
+                            for r in unset {
+                                let ty = frame.proc.registers.iter().find(|x| x.id == *r);
+                                let ty = ty.ok_or_else(|| {
+                                    InterpError::Type(format!("unknown register {r}"))
+                                })?;
+                                frame.regs.insert(r.clone(), Value::zero(&ty.ty));
+                            }
+                        }
+                    }
                 }
                 // Only bounded backends stop here.
                 InstrKind::Bound { .. } => {}
@@ -485,6 +717,9 @@ fn eval(frame: &Frame<'_>, e: &Expr) -> Result<Value, InterpError> {
             .ok_or_else(|| InterpError::Type(format!("unknown parameter {name}"))),
         Expr::Unary { op, ty, operand } => {
             let v = eval(frame, operand)?;
+            if let (UnOp::IsNil, Value::Map(_) | Value::Dict(_)) = (op, &v) {
+                return Ok(Value::Bool(as_map(&v)? == 0));
+            }
             match op {
                 UnOp::Neg => Ok(Value::Int(wrap(-as_int(&v)?, ty)?)),
                 UnOp::Not => Ok(Value::Bool(!as_bool(&v)?)),

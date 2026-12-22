@@ -22,14 +22,18 @@ also unbounded, while explicit-state model checking needs finite states.
   from the runtime it is built with and records that as an assumption. `cap`
   itself is a diagnostic, because its value is not specified.
 - **Races** on elements are compared by address: array, position and struct
-  field. Slices that a call keeps to itself never race.
+  field. A map is one location whatever the key, as for Go's race detector.
+  Collections that a call keeps to itself never race.
 - **Bounds are declared**: a contract whose actions can grow a collection
   must set `model.max_len`; without it there is no verdict. A behaviour that
-  would exceed it is cut there. If any behaviour was cut, every property is at best `BOUNDED_VERIFIED`, with
-  the bound in the message; if none was, the bound did not limit the result.
+  would exceed it is cut there. If any behaviour was cut, every property is at
+  best `BOUNDED_VERIFIED`, with the bound in the message; if none was, the
+  bound did not limit the result.
 - **Map iteration order is a choice** made at every step of the loop, and all
   choices are explored. Deleted entries are not visited, and entries added
-  during the loop may or may not be, as in Go.
+  during the loop may or may not be, as in Go. A visited key that the loop
+  deletes and adds back is a new entry. Only the call's own deletions are
+  followed, so a loop that unlocks a mutex is a diagnostic.
 - **Garbage is dropped** when a call returns and object numbers are reused, so
   states that differ only in unreachable objects are the same state.
 

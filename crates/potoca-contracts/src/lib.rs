@@ -333,6 +333,27 @@ fn literal_value(lit: &Literal, ty: &Type, what: &str) -> Result<Value, String> 
             .map(|(i, x)| literal_value(x, elem, &format!("{what}[{i}]")))
             .collect::<Result<_, _>>()
             .map(|v| Value::List(Some(v))),
+        (Literal::Map(items), Type::Map { key, elem }) => items
+            .iter()
+            .map(|(k, x)| {
+                let at = format!("{what}[{k}]");
+                let key = potoca_ir::text::parse(
+                    &match **key {
+                        Type::String { .. } => potoca_ir::text::quote(k),
+                        _ => k.clone(),
+                    },
+                    key,
+                )
+                .filter(|v| match (v, key.int_range()) {
+                    // One spelling per key, and only values the type has.
+                    (Value::Int(i), Some((lo, hi))) => (lo..=hi).contains(i) && v.to_string() == *k,
+                    _ => true,
+                })
+                .ok_or_else(|| format!("{at}: the key is not a {}", key.describe()))?;
+                Ok((key, literal_value(x, elem, &at)?))
+            })
+            .collect::<Result<Vec<_>, String>>()
+            .map(Value::dict),
         (_, Type::Error) => Err(format!(
             "{what}: error values cannot be set from a contract"
         )),

@@ -145,6 +145,11 @@ fn go_literal(v: &Value, ty: &Type) -> Result<String, GoError> {
 }
 
 /// Assign an initial value leaf by leaf, so no type has to be named.
+fn read_field(f: &potoca_ir::Field) -> String {
+    let load = if f.atomic { ".Load()" } else { "" };
+    format!("x.{}{load}", f.name)
+}
+
 fn assign(s: &mut String, place: &str, v: &Value) {
     match v {
         Value::Array(items) => {
@@ -164,7 +169,23 @@ fn assign(s: &mut String, place: &str, v: &Value) {
                 assign(s, &format!("{place}[{j}]"), it);
             }
         }
-        Value::Slice(_) => unreachable!("contracts give the contents of slices"),
+        Value::Dict(None) => {}
+        Value::Dict(Some(items)) => {
+            let _ = writeln!(s, "\tpotocaHarnessMap(&{place})");
+            for (k, it) in items {
+                let key = match k {
+                    Value::String(t) => go_string(t),
+                    other => other.to_string(),
+                };
+                // Struct elements of a map are not addressable.
+                let _ = writeln!(s, "\t{{\n\tv := potocaHarnessElem({place})");
+                assign(s, "v", it);
+                let _ = writeln!(s, "\t{place}[{key}] = v\n\t}}");
+            }
+        }
+        Value::Slice(_) | Value::Map(_) | Value::Keys(_) => {
+            unreachable!("contracts give the contents of slices and maps")
+        }
         // Contracts cannot set errors: they start as nil.
         Value::Error(_) => {}
         Value::Int(i) => {
@@ -190,6 +211,13 @@ fn format_expr(ty: &Type, expr: &str) -> String {
             "func() string {{ s := {expr}; if s == nil {{ return \"nil\" }}; parts := []string{{}}; for _, e := range s {{ parts = append(parts, {}) }}; return \"[\" + strings.Join(parts, \", \") + \"]\" }}()",
             format_expr(elem, "e")
         ),
+        // Sorted like `Value::dict`.
+        Type::Map { key, elem } => format!(
+            "func() string {{ m := {expr}; if m == nil {{ return \"nil\" }}; parts := []string{{}}; for k, e := range m {{ _ = e; parts = append(parts, {} + \": \" + {}) }}; sort.Strings(parts); return \"{{\" + strings.Join(parts, \", \") + \"}}\" }}()",
+            format_expr(key, "k"),
+            format_expr(elem, "e")
+        ),
+        Type::Keys { .. } => unreachable!("only registers hold sets of keys"),
         Type::Array { elem, .. } => format!(
             "func() string {{ parts := []string{{}}; for _, e := range {expr} {{ parts = append(parts, {}) }}; return \"[\" + strings.Join(parts, \", \") + \"]\" }}()",
             format_expr(elem, "e")
@@ -231,9 +259,9 @@ pub fn generate(
     let _ = writeln!(s, "package {}\n", m.package_name);
     let _ = writeln!(
         s,
-        "import (\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"os\"\n\t\"strconv\"\n\t\"strings\"\n\t\"testing\"\n)\n"
+        "import (\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"os\"\n\t\"sort\"\n\t\"strconv\"\n\t\"strings\"\n\t\"testing\"\n)\n"
     );
-    let _ = writeln!(s, "var _ = strings.Join\n");
+    let _ = writeln!(s, "var _ = strings.Join\n\nvar _ = sort.Strings\n");
     let _ = writeln!(
         s,
         "func potocaHarnessErr(err error) string {{\n\tif err == nil {{\n\t\treturn \"nil\"\n\t}}\n\treturn \"error:\" + err.Error()\n}}\n"
@@ -244,7 +272,7 @@ pub fn generate(
     );
     let _ = writeln!(
         s,
-        "func potocaHarnessMake[T any](p *[]T, n int) {{ *p = make([]T, n) }}\n"
+        "func potocaHarnessMake[S ~[]T, T any](p *S, n int) {{ *p = make(S, n) }}\n\nfunc potocaHarnessMap[M ~map[K]V, K comparable, V any](p *M) {{ *p = M{{}} }}\n\nfunc potocaHarnessElem[M ~map[K]V, K comparable, V any](M) (v V) {{ return v }}\n"
     );
     let _ = writeln!(
         s,
@@ -256,12 +284,7 @@ pub fn generate(
     );
     for f in &m.state.fields {
         if let FieldKind::Data { ty } = &f.kind {
-            let _ = writeln!(
-                s,
-                "\t\t{:?}: {},",
-                f.name,
-                format_expr(ty, &format!("x.{}", f.name))
-            );
+            let _ = writeln!(s, "\t\t{:?}: {},", f.name, format_expr(ty, &read_field(f)));
         }
     }
     let _ = writeln!(s, "\t}}\n}}\n");
@@ -271,7 +294,11 @@ pub fn generate(
             "func potocaHarnessSeq{i}(emit func(map[string]any)) {{\n\tx := &{t}{{}}"
         );
         for (k, v) in initial {
-            assign(&mut s, &format!("x.{k}"), v);
+            if m.field(k).is_some_and(|f| f.atomic) {
+                let _ = writeln!(s, "\tx.{k}.Store({v})");
+            } else {
+                assign(&mut s, &format!("x.{k}"), v);
+            }
         }
         let _ = writeln!(
             s,

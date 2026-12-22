@@ -37,14 +37,14 @@ func (c *Counter) Half() int {
 }
 
 type Odd struct {
-	M  map[int]int
+	M  map[int][]int
 	Ch chan int
 	N  int
 }
 
 func helper(x int) int { return x + 1 }
 
-func (o *Odd) UsesMap()     { o.M[1] = 2 }
+func (o *Odd) UsesMap()     { o.M[1] = nil }
 func (o *Odd) UsesChannel() { o.Ch <- 1 }
 func (o *Odd) CallsHelper() { o.N = helper(o.N) }
 func (o *Odd) Bitwise()     { o.N = o.N & 1 }

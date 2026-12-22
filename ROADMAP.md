@@ -28,8 +28,9 @@ honest documentation of its limits.
 - [x] Strings as opaque values, nested structs, value receivers, `fmt.Errorf`
       and `errors.Is`
 - [x] Slices, with aliasing and a declared length bound
-- Maps with bounded models
-- `sync.RWMutex`, `sync/atomic`, `sync.WaitGroup`
+- [x] Maps, with every iteration order and the same bound
+- [x] `sync.RWMutex` and `sync/atomic`
+- `sync.WaitGroup`
 - Postconditions on return values (`ensures`) and per-action preconditions
 - `potoca discover`: heuristics that find state types, mutexes, status
   enums and counters

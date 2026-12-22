@@ -40,6 +40,7 @@ type fnTranslator struct {
 	// instructions that build them, translated as part of the call.
 	varargs    map[*ssa.Slice][]formatArg
 	consumed   map[ssa.Instruction]bool
+	iters      map[*ssa.Range]*mapIter
 	deferOrder []*deferSite
 }
 
@@ -55,6 +56,7 @@ func newTranslator(x *extractor, fn *ssa.Function, b *procBuilder) *fnTranslator
 		blocks:    map[*ssa.BasicBlock]*ir.Block{},
 		varargs:   map[*ssa.Slice][]formatArg{},
 		consumed:  map[ssa.Instruction]bool{},
+		iters:     map[*ssa.Range]*mapIter{},
 	}
 }
 
@@ -72,6 +74,7 @@ func (x *extractor) translate(name string, obj *types.Func, fn *ssa.Function) *i
 	}
 	b.lastSpan = b.proc.Span
 	newTranslator(x, fn, b).run()
+	b.checkIterations()
 	return b.proc
 }
 
@@ -129,8 +132,8 @@ func (t *fnTranslator) run() {
 			ty = ir.BoolType()
 		} else if ty["kind"] == "array" {
 			t.unsupported("go.unsupported.param", fmt.Sprintf("parameter %s: array parameters of an action are not supported", name), p.Pos())
-		} else if hasSlice(ty) {
-			t.unsupported("go.unsupported.param", fmt.Sprintf("parameter %s: slice parameters of an action are not supported yet", name), p.Pos())
+		} else if hasRef(ty) {
+			t.unsupported("go.unsupported.param", fmt.Sprintf("parameter %s: slice and map parameters of an action are not supported yet", name), p.Pos())
 		} else if r := t.x.incomplete(p.Type()); r != "" {
 			t.unsupported("go.unsupported.param", fmt.Sprintf("parameter %s: %s", name, r), p.Pos())
 		}
@@ -145,9 +148,9 @@ func (t *fnTranslator) run() {
 			ty = ir.BoolType()
 		} else if r := t.x.incomplete(res.At(i).Type()); r != "" {
 			t.unsupported("go.unsupported.result", "result: "+r, t.fn.Pos())
-		} else if hasSlice(ty) {
-			t.x.assume("go.assumption.returned-slice", fmt.Sprintf(
-				"assumes callers of %s do not modify the slice it returns, nor read it while other calls run", t.b.proc.Name))
+		} else if hasRef(ty) {
+			t.x.assume("go.assumption.returned-"+refKind(ty), fmt.Sprintf(
+				"assumes callers of %s do not modify the %s it returns, nor read it while other calls run", t.b.proc.Name, refKind(ty)))
 		}
 		t.b.proc.Results = append(t.b.proc.Results, ty)
 	}
@@ -432,6 +435,16 @@ func (t *fnTranslator) instr(ins ssa.Instruction) {
 		})
 	case *ssa.MakeSlice:
 		t.makeSlice(v)
+	case *ssa.MakeMap:
+		t.makeMap(v)
+	case *ssa.MapUpdate:
+		t.mapUpdate(v)
+	case *ssa.Lookup:
+		t.lookup(v)
+	case *ssa.Range:
+		t.mapRange(v)
+	case *ssa.Next:
+		t.mapNext(v)
 	case *ssa.Slice:
 		t.reslice(v)
 	case *ssa.Alloc:
@@ -497,8 +510,10 @@ func (t *fnTranslator) instr(ins ssa.Instruction) {
 	case *ssa.Call:
 		t.call(&v.Call, v.Pos(), t.resultRegs(v), false)
 	case *ssa.Extract:
-		// The call assigns its results directly to the extracted registers.
-		if _, ok := v.Tuple.(*ssa.Call); !ok {
+		// The tuple's instruction writes the extracted registers itself.
+		switch v.Tuple.(type) {
+		case *ssa.Call, *ssa.Lookup, *ssa.Next:
+		default:
 			t.unsupported("go.unsupported.instruction", fmt.Sprintf("%q is not supported", v.String()), v.Pos())
 		}
 	case *ssa.MakeClosure:
@@ -666,10 +681,10 @@ func (t *fnTranslator) binop(v *ssa.BinOp) {
 		t.unsupported("go.unsupported.binop", fmt.Sprintf("%q on type %s is not supported", v.String(), v.X.Type()), v.Pos())
 		return
 	}
-	if operandTy["kind"] == "slice" {
+	if operandTy["kind"] == "slice" || operandTy["kind"] == "map" {
 		s := v.X
 		if c, ok := s.(*ssa.Const); ok && c.Value == nil {
-			s = v.Y // Go allows comparing slices with nil only
+			s = v.Y // Go allows comparing slices and maps with nil only
 		}
 		if e, ok := t.operand(s, v); ok {
 			e = ir.Unary("is_nil", ir.BoolType(), e)

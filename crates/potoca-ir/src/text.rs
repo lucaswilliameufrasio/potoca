@@ -114,6 +114,23 @@ impl Reader<'_> {
                 }
                 Some(Value::List(Some(items)))
             }
+            Type::Map { key, elem } => {
+                if self.eat("nil").is_some() {
+                    return Some(Value::Dict(None));
+                }
+                self.eat("{")?;
+                let mut items = Vec::new();
+                while self.eat("}").is_none() {
+                    if !items.is_empty() {
+                        self.eat(", ")?;
+                    }
+                    let k = self.value(key)?;
+                    self.eat(": ")?;
+                    items.push((k, self.value(elem)?));
+                }
+                Some(Value::dict(items))
+            }
+            Type::Keys { .. } => None,
             Type::Struct { fields, .. } => {
                 self.eat("{")?;
                 let mut out = BTreeMap::new();
@@ -181,6 +198,28 @@ mod tests {
         let v = Value::Array(vec![item("a, b}"), item("\"\\é")]);
         assert_eq!(parse(&v.to_string(), &ty), Some(v));
         assert_eq!(parse("[1]", &ty), None);
+    }
+
+    #[test]
+    fn maps_round_trip_in_one_order() {
+        let int = Type::Int {
+            bits: 64,
+            signed: true,
+            name: None,
+        };
+        let ty = Type::Map {
+            key: Box::new(int),
+            elem: Box::new(string()),
+        };
+        let entry = |k, s: &str| (Value::Int(k), Value::String(s.into()));
+        let v = Value::dict(vec![entry(2, "}"), entry(10, "b"), entry(-1, ", ")]);
+        assert_eq!(
+            v,
+            Value::dict(vec![entry(-1, ", "), entry(2, "}"), entry(10, "b")])
+        );
+        for v in [v, Value::Dict(None), Value::dict(vec![])] {
+            assert_eq!(parse(&v.to_string(), &ty), Some(v));
+        }
     }
 
     #[test]

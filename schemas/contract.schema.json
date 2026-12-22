@@ -56,7 +56,7 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 32,
-          "description": "Longest slice explored. Required when an action can make a slice longer."
+          "description": "Longest slice or map explored. Required when an action can make one longer."
         }
       }
     },

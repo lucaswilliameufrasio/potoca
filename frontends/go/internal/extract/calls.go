@@ -26,6 +26,8 @@ type procBuilder struct {
 	reported map[string]bool
 	limitHit bool
 	temps    int
+	// iterations over maps, checked once all blocks are known.
+	iterations []iterNext
 	// sentinelRegs are the registers that always hold one sentinel.
 	sentinelRegs map[string]ir.Obj
 }
@@ -54,6 +56,7 @@ type address struct {
 	index ssa.Value
 	owner *fnTranslator
 	mutex string   // a mutex field of the receiver
+	rw    bool     // the mutex is a sync.RWMutex
 	local string   // a local variable
 	cell  *address // a variable that holds a pointer and is assigned once
 	bad   string   // why the address is not modelled
@@ -116,14 +119,7 @@ func (t *fnTranslator) resultRegs(v *ssa.Call) [][]string {
 		}
 		return out
 	}
-	for _, ref := range *v.Referrers() {
-		if e, ok := ref.(*ssa.Extract); ok {
-			if r, ok := t.regs[e]; ok {
-				out[e.Index] = append(out[e.Index], r)
-			}
-		}
-	}
-	return out
+	return t.tupleRegs(v, n)
 }
 
 // call translates a call or a deferred call. dsts receives the results.
@@ -156,7 +152,7 @@ func (t *fnTranslator) call(cc *ssa.CallCommon, pos token.Pos, dsts [][]string, 
 	name := callee.String()
 	if len(callee.Blocks) == 0 {
 		t.unsupported("go.unsupported.call",
-			fmt.Sprintf("call to %s is not supported: only functions of the main module are inlined (besides sync.Mutex Lock/Unlock, errors.New, errors.Is and fmt.Errorf)", name), pos)
+			fmt.Sprintf("call to %s is not supported: only functions of the main module are inlined (besides locking and unlocking sync.Mutex and sync.RWMutex, sync/atomic, errors.New, errors.Is and fmt.Errorf)", name), pos)
 		return
 	}
 	if callee.Synthetic != "" && callee.Origin() == nil {
@@ -191,17 +187,19 @@ func (t *fnTranslator) call(cc *ssa.CallCommon, pos token.Pos, dsts [][]string, 
 // intrinsic translates the few library functions the IR has operations for.
 func (t *fnTranslator) intrinsic(callee *ssa.Function, cc *ssa.CallCommon, pos token.Pos, dsts [][]string) bool {
 	switch callee.String() {
-	case "(*sync.Mutex).Lock", "(*sync.Mutex).Unlock":
+	case "(*sync.Mutex).Lock", "(*sync.Mutex).Unlock",
+		"(*sync.RWMutex).Lock", "(*sync.RWMutex).Unlock", "(*sync.RWMutex).RLock", "(*sync.RWMutex).RUnlock":
 		a := t.resolve(cc.Args[0])
 		if a == nil || a.mutex == "" {
 			t.unsupported("go.unsupported.mutex", fmt.Sprintf("%s on a mutex that is not a field of the receiver is not supported", callee), pos)
 			return true
 		}
-		op := "lock"
-		if callee.Name() == "Unlock" {
-			op = "unlock"
+		if a.rw && callee.Name() == "Lock" {
+			// A waiting writer keeps new readers out.
+			t.emit("announce_lock", pos, "mutex", a.mutex)
 		}
-		t.emit(op, pos, "mutex", a.mutex)
+		ops := map[string]string{"Lock": "lock", "Unlock": "unlock", "RLock": "lock_shared", "RUnlock": "unlock_shared"}
+		t.emit(ops[callee.Name()], pos, "mutex", a.mutex)
 		return true
 	case "errors.New":
 		msg, ok := errorsNewMessage(cc)
@@ -223,7 +221,7 @@ func (t *fnTranslator) intrinsic(callee *ssa.Function, cc *ssa.CallCommon, pos t
 		t.errorf(cc, pos, dsts)
 		return true
 	}
-	return false
+	return t.atomicCall(callee, cc, pos, dsts)
 }
 
 // inline copies the callee's body at the current point.
@@ -339,7 +337,7 @@ func (t *fnTranslator) planDefers() {
 				fmt.Sprintf("%q: a defer inside a loop can be registered any number of times, which is not supported here", d.String()), d.Pos())
 			continue
 		}
-		if !t.isUnlock(&d.Call) {
+		if !t.isUnlock(&d.Call) && !t.isRWUnlock(&d.Call) {
 			t.b.proc.DefersEffects = true
 		}
 		s := &deferSite{ins: d}
@@ -362,6 +360,19 @@ func (t *fnTranslator) isUnlock(cc *ssa.CallCommon) bool {
 	}
 	a := t.resolve(cc.Args[0])
 	return a != nil && a.mutex != ""
+}
+
+func (t *fnTranslator) isRWUnlock(cc *ssa.CallCommon) bool {
+	callee := cc.StaticCallee()
+	if callee == nil {
+		return false
+	}
+	switch callee.String() {
+	case "(*sync.RWMutex).Unlock", "(*sync.RWMutex).RUnlock":
+		a := t.resolve(cc.Args[0])
+		return a != nil && a.mutex != ""
+	}
+	return false
 }
 
 func (t *fnTranslator) deferCall(v *ssa.Defer) {

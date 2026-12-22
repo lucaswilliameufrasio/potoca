@@ -122,6 +122,24 @@ fn render_typed(v: &J, ty: &Type, heap: &J, module: &Module) -> String {
             let (o, n) = (o as usize, n as usize);
             list(array.get(o..o + n).unwrap_or_default())
         }
+        (Type::Map { .. }, J::String(_)) => "nil".into(),
+        (Type::Map { key, elem }, _) => {
+            // A reference, or the contents (in returned values). A map with
+            // the single string key "a" is told apart by its tagged key.
+            let entries = match v.get("a").and_then(J::as_i64) {
+                Some(0) => return "nil".into(),
+                Some(slot) => {
+                    let cells = sequence(heap);
+                    let cell = usize::try_from(slot - 1).ok().and_then(|i| cells.get(i));
+                    match cell.and_then(|c| sequence(c).first().copied()) {
+                        Some(f) => f,
+                        None => return "?".into(),
+                    }
+                }
+                None => v,
+            };
+            render_entries(entries, key, elem, heap, module)
+        }
         (Type::Struct { fields, .. }, J::Object(map)) => {
             let mut sorted: Vec<_> = fields.iter().collect();
             sorted.sort_by(|a, b| a.name.cmp(&b.name));
@@ -136,6 +154,32 @@ fn render_typed(v: &J, ty: &Type, heap: &J, module: &Module) -> String {
         }
         _ => render(v, module),
     }
+}
+
+/// The entries of a TLA+ function. TLC writes keys as text, or leaves them
+/// out when they are 1..n.
+fn render_entries(f: &J, key: &Type, elem: &Type, heap: &J, module: &Module) -> String {
+    let pairs: Vec<(String, &J)> = match f {
+        J::Array(items) => (1..).map(|i: usize| i.to_string()).zip(items).collect(),
+        J::Object(map) => map
+            .iter()
+            .map(|(k, v)| {
+                let k = match key {
+                    Type::String { .. } => render(&J::String(k.trim_matches('"').into()), module),
+                    Type::Bool => k.to_lowercase(),
+                    _ => k.clone(),
+                };
+                (k, v)
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut parts: Vec<String> = pairs
+        .iter()
+        .map(|(k, v)| format!("{k}: {}", render_typed(v, elem, heap, module)))
+        .collect();
+    parts.sort();
+    format!("{{{}}}", parts.join(", "))
 }
 
 fn fields(st: &J, heap: &J, module: &Module) -> BTreeMap<String, String> {

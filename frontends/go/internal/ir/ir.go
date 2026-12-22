@@ -51,6 +51,7 @@ type Field struct {
 	Name      string `json:"name"`
 	FieldKind string `json:"field_kind"`
 	Ty        Obj    `json:"ty,omitempty"`
+	Atomic    bool   `json:"atomic,omitempty"`
 	Span      Span   `json:"span"`
 }
 
@@ -133,6 +134,12 @@ func StructType(name string, fields []StructField) Obj {
 }
 
 func SliceType(elem Obj) Obj { return Obj{"kind": "slice", "elem": elem} }
+func MapType(key, elem Obj) Obj {
+	return Obj{"kind": "map", "key": key, "elem": elem}
+}
+
+// KeysType is a set of map keys, the state of an iteration.
+func KeysType(key Obj) Obj { return Obj{"kind": "keys", "key": key} }
 
 func StringType(name string) Obj {
 	o := Obj{"kind": "string"}
@@ -183,6 +190,9 @@ func ElemPlace(slice, index Obj, path []Obj) Obj {
 	}
 	return o
 }
+
+// NilMap is the nil map as a value.
+func NilMap() Obj { return Obj{"kind": "dict", "value": nil} }
 
 // NilSlice is the nil slice as a value.
 func NilSlice() Obj { return Obj{"kind": "list", "value": nil} }

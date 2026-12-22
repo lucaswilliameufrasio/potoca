@@ -10,7 +10,7 @@ diagnostics without running TLC.
 
 | Area | Supported |
 |---|---|
-| State | Fields of the target struct: signed and unsigned integers of every width (`int`, `int8`…`int64`, `uint`…`uint64`, named integer types such as `type Status int`), `bool`, `string`, `error`, structs and fixed-size arrays of those (nested, but without errors or mutexes inside them), slices of those (not of other slices), `sync.Mutex` |
+| State | Fields of the target struct: signed and unsigned integers of every width (`int`, `int8`…`int64`, `uint`…`uint64`, named integer types such as `type Status int`), `bool`, `string`, `error`, structs and fixed-size arrays of those (nested, but without errors or mutexes inside them), slices of those and maps to those (not of other slices or maps), `sync.Mutex` |
 | Methods | Pointer and value receivers, and methods promoted from embedded structs; parameters and results of the types above; named and multiple results |
 | Constants | Package-level constants of those types (usable in contracts) |
 | Strings | Opaque values: constants, copies, `==`, `!=` and `switch` ([ADR 0013](adr/0013-strings-structs-and-errors.md)) |
@@ -20,6 +20,9 @@ diagnostics without running TLC.
 | Arithmetic | `+ - * / %` with Go's wrapping, truncation and division-by-zero panic; unary `-`, `!`; comparisons; `&&`, `\|\|`; integer conversions |
 | Arrays | Indexing with Go's bounds-check panic; non-escaping local variables |
 | Slices | `nil` and empty, indexing, `a[i:j]` and `a[i:j:k]`, `len`, `append`, `copy`, `make`, literals, `range`, variadic calls, comparing with `nil`; shared backing arrays, growth and overlapping copies behave as in Go ([ADR 0012](adr/0012-bounded-collections.md)). A contract whose actions can make a slice longer must set `model.max_len` |
+| Maps | Keys that are integers, booleans or strings. `m[k]`, `v, ok := m[k]`, writing, `delete`, `len`, `make`, literals, `range`, comparing with `nil`; writing to a nil map panics. Every iteration order is explored, with Go's rules for entries deleted or added during the loop. Any two unsynchronised accesses to one map race if one writes. `model.max_len` bounds maps too |
+| Reader/writer locks | `sync.RWMutex` fields: `Lock`, `Unlock`, `RLock`, `RUnlock`, also deferred. A waiting writer keeps new readers out, so recursive read locks can deadlock, as in Go |
+| Atomics | `Load`, `Store`, `Add`, `Swap` and `CompareAndSwap`, on fields of type `atomic.Bool`, `Int32`, `Int64`, `Uint32`, `Uint64` and `Uintptr`, and as functions on plain fields. Each is one step. Atomic operations do not race with each other, but do with plain accesses. Contracts read an atomic field like a plain one |
 | Calls | Static calls to methods and functions of the main module (any package, generic functions included) and to closures that are called or deferred where they are written, inlined with their call stack ([ADR 0011](adr/0011-static-calls-are-inlined.md)). Pointer arguments that denote the receiver, one of its fields, an array element, a mutex field or a local variable |
 | Defers | `defer` of any supported call, outside loops, in the action or in a callee: last in, first out, arguments evaluated by the `defer` statement, closures can change named results. In a loop: only `defer mu.Unlock()`, and only in a method under contract that defers nothing else |
 | Concurrency | `mu.Lock()` and `mu.Unlock()` on mutex fields of the receiver; concurrent callers via `model.callers` |
@@ -37,9 +40,11 @@ diagnostics without running TLC.
 | Copying or comparing a whole struct that has an unmodelled field (its other fields can be used), or copying more than 64 scalars | `go.unsupported.copy`, `go.unsupported.binop` |
 | Comparing two errors when neither is `nil` or a sentinel | `go.unsupported.error-compare` |
 | Other uses of `fmt.Errorf`, such as arguments with a `String` or `Error` method | `go.unsupported.errorf` |
-| Slices of slices or of errors; slicing an array that is a field or that is also used directly; slice parameters of an action (parameters of called functions are fine); conversions between strings and byte slices | `go.unmodelled.field`, `go.unsupported.slice`, `go.unsupported.param`, `go.unsupported.convert` |
+| Slices and maps of slices, maps, pointers or errors; map keys of other types; a loop over a map that unlocks a mutex; slicing an array that is a field or that is also used directly; slice and map parameters of an action (parameters of called functions are fine); conversions between strings and byte slices | `go.unmodelled.field`, `go.unsupported.slice`, `go.unsupported.map`, `go.unsupported.param`, `go.unsupported.convert` |
+| `TryLock`, `TryRLock`, `RLocker`; `sync.WaitGroup`, `Once`, `Cond`, `Map`, `Pool` | `go.unsupported.call`, `go.unmodelled.field` |
+| `atomic.Value`, `atomic.Pointer`, atomic `And`/`Or`; atomics inside nested structs, on slice elements or on local variables | `go.unsupported.atomic`, `go.unmodelled.field` |
 | `cap`, `clear`, `min`, `max` and other builtins | `go.unsupported.call` |
-| Maps, pointers, interfaces other than `error`, floats | `go.unmodelled.field`, `go.unsupported.access`, `go.unsupported.interface` |
+| Pointers, interfaces other than `error`, floats | `go.unmodelled.field`, `go.unsupported.access`, `go.unsupported.interface` |
 | Channels, `select`, goroutines started inside a method | `go.unsupported.channel`, `go.unsupported.instruction` |
 | Closures used as values (stored, passed, returned) | `go.unsupported.closure` |
 | `defer` in a loop, except as above | `go.unsupported.defer` |
@@ -76,11 +81,12 @@ results list as an assumption when a deferred call does more than unlock.
 - Go does not specify the capacity that `append` gives a new array. The model
   uses what the Go runtime picks (`go.assumption.append`). The compiler may
   pick another one for a slice that never leaves the function.
-- Callers do not modify a slice an action returns, nor read it while other
-  calls run (`go.assumption.returned-slice`).
+- Callers do not modify a slice or map an action returns, nor read it while
+  other calls run (`go.assumption.returned-slice`,
+  `go.assumption.returned-map`).
 
 ## Roadmap
 
-V0.2 also widens the subset to maps, `sync.RWMutex` and `sync/atomic`
+V0.2 also widens the subset to `sync.WaitGroup`
 ([ROADMAP.md](../ROADMAP.md)). A new construct ships with differential tests
 against compiled Go before it counts as supported.

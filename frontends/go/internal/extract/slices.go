@@ -20,21 +20,29 @@ func intConst(n int64) ir.Obj { return ir.Const(ir.IntValue(fmt.Sprint(n)), intT
 func lenOf(s ir.Obj) ir.Obj   { return ir.Unary("len", intTy, s) }
 func capOf(s ir.Obj) ir.Obj   { return ir.Unary("cap", intTy, s) }
 
-// hasSlice reports whether values of the type refer to the heap.
-func hasSlice(ty ir.Obj) bool {
+// hasRef reports whether values of the type refer to the heap.
+func hasRef(ty ir.Obj) bool {
 	switch ty["kind"] {
-	case "slice":
+	case "slice", "map":
 		return true
 	case "array":
-		return hasSlice(ty["elem"].(ir.Obj))
+		return hasRef(ty["elem"].(ir.Obj))
 	case "struct":
 		for _, f := range ty["fields"].([]ir.StructField) {
-			if hasSlice(f.Ty) {
+			if hasRef(f.Ty) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// refKind names what a value of a type that refers to the heap is.
+func refKind(ty ir.Obj) string {
+	if ty["kind"] == "map" {
+		return "map"
+	}
+	return "slice"
 }
 
 // sliceType maps []elem.
@@ -45,8 +53,8 @@ func (x *extractor) sliceType(t types.Type, elem types.Type) (ir.Obj, string) {
 		return nil, reason
 	case ty["kind"] == "error":
 		return nil, fmt.Sprintf("type %s is not supported (errors inside slices are not)", t)
-	case hasSlice(ty):
-		return nil, fmt.Sprintf("type %s is not supported (slices inside slices are not)", t)
+	case hasRef(ty):
+		return nil, fmt.Sprintf("type %s is not supported (slices and maps inside slices are not)", t)
 	}
 	return ir.SliceType(ty), ""
 }
@@ -213,7 +221,7 @@ func (t *fnTranslator) elemType(v ssa.Value, pos token.Pos) (ir.Obj, types.Type,
 	return elem, st.Elem(), t.copyable(st.Elem(), elem, pos)
 }
 
-// builtin translates len, append and copy.
+// builtin translates len, append, copy and delete.
 func (t *fnTranslator) builtin(name string, cc *ssa.CallCommon, pos token.Pos, dsts [][]string) {
 	val := func(v ssa.Value) (ir.Obj, bool) {
 		e, ok := t.expr(v)
@@ -231,6 +239,13 @@ func (t *fnTranslator) builtin(name string, cc *ssa.CallCommon, pos token.Pos, d
 	}
 	switch name {
 	case "len":
+		if _, ok := cc.Args[0].Type().Underlying().(*types.Map); ok {
+			if m, ok := val(cc.Args[0]); ok && len(dsts) > 0 && len(dsts[0]) > 0 {
+				t.emit("map_len", pos, "dst", dsts[0][0], "map", m)
+				t.copies(dsts[0][0], dsts[0][1:], pos)
+			}
+			return
+		}
 		if _, ok := cc.Args[0].Type().Underlying().(*types.Slice); !ok {
 			t.unsupported("go.unsupported.call", fmt.Sprintf("len of a %s is not supported", cc.Args[0].Type()), pos)
 			return
@@ -317,6 +332,12 @@ func (t *fnTranslator) builtin(name string, cc *ssa.CallCommon, pos token.Pos, d
 		t.b.cur = join
 		t.copyElems(dst, intConst(0), src, ir.Reg(n), elem, pos)
 		assign(ir.Reg(n))
+	case "delete":
+		m, ok1 := val(cc.Args[0])
+		key, ok2 := val(cc.Args[1])
+		if ok1 && ok2 {
+			t.emit("map_delete", pos, "map", m, "key", key)
+		}
 	case "cap":
 		t.unsupported("go.unsupported.call", "cap is not supported: Go does not specify the capacity append gives", pos)
 	default:

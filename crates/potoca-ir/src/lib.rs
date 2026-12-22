@@ -88,6 +88,15 @@ pub enum Type {
     Slice {
         elem: Box<Type>,
     },
+    /// A reference to a map in the heap. Keys are scalars.
+    Map {
+        key: Box<Type>,
+        elem: Box<Type>,
+    },
+    /// A thread-local set of map keys, used by `map_range` and `map_next`.
+    Keys {
+        key: Box<Type>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -148,6 +157,8 @@ impl Type {
             Type::Struct { name, .. } if name.is_empty() => "struct".into(),
             Type::Struct { name, .. } => name.clone(),
             Type::Slice { elem } => format!("[]{}", elem.describe()),
+            Type::Map { key, elem } => format!("map[{}]{}", key.describe(), elem.describe()),
+            Type::Keys { key } => format!("set of {}", key.describe()),
         }
     }
 }
@@ -168,6 +179,12 @@ pub enum Value {
     List(Option<Vec<Value>>),
     /// A slice inside a running program: a view of a heap array.
     Slice(SliceRef),
+    /// The entries of a map, in the order of [`Value::dict`]; `None` is nil.
+    Dict(Option<Vec<(Value, Value)>>),
+    /// A map inside a running program, by number. 0 is nil.
+    Map(u32),
+    /// A set of map keys.
+    Keys(Vec<Value>),
 }
 
 /// What a slice holds at run time. Array 0 is the nil slice.
@@ -196,6 +213,12 @@ impl SliceRef {
 }
 
 impl Value {
+    /// The contents of a map, in an order that depends on the keys only.
+    pub fn dict(mut entries: Vec<(Value, Value)>) -> Value {
+        entries.sort_by_key(|(k, _)| format!("{k}: "));
+        Value::Dict(Some(entries))
+    }
+
     pub fn zero(ty: &Type) -> Value {
         match ty {
             Type::Int { .. } => Value::Int(0),
@@ -210,6 +233,8 @@ impl Value {
                     .collect(),
             ),
             Type::Slice { .. } => Value::List(None),
+            Type::Map { .. } => Value::Dict(None),
+            Type::Keys { .. } => Value::Keys(Vec::new()),
         }
     }
 }
@@ -232,7 +257,22 @@ impl std::fmt::Display for Value {
                 write!(f, "]")
             }
             Value::String(s) => write!(f, "{}", text::quote(s)),
-            Value::List(None) => write!(f, "nil"),
+            Value::List(None) | Value::Dict(None) => write!(f, "nil"),
+            Value::Dict(Some(items)) => {
+                write!(f, "{{")?;
+                for (i, (k, v)) in items.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{k}: {v}")?;
+                }
+                write!(f, "}}")
+            }
+            Value::Map(id) => write!(f, "map({id})"),
+            Value::Keys(keys) => {
+                let parts: Vec<String> = keys.iter().map(ToString::to_string).collect();
+                write!(f, "keys({})", parts.join(", "))
+            }
             Value::List(Some(items)) => {
                 write!(f, "[")?;
                 for (i, v) in items.iter().enumerate() {
@@ -336,6 +376,10 @@ pub struct Field {
     pub name: String,
     #[serde(flatten)]
     pub kind: FieldKind,
+    /// The source declares the field with an atomic wrapper type (Go
+    /// `atomic.Int64`); `kind` is the type of the value inside.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub atomic: bool,
     pub span: Span,
 }
 
@@ -346,6 +390,8 @@ pub enum FieldKind {
     Data { ty: Type },
     /// A mutual-exclusion lock (Go `sync.Mutex`).
     Mutex,
+    /// A reader/writer lock with writer preference (Go `sync.RWMutex`).
+    RwMutex,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -393,6 +439,22 @@ pub struct Procedure {
 }
 
 impl Procedure {
+    pub fn instrs(&self) -> impl Iterator<Item = &InstrKind> {
+        self.blocks.iter().flat_map(|b| &b.instrs).map(|i| &i.kind)
+    }
+
+    /// The iterations over maps in this procedure.
+    pub fn map_iterations(&self) -> Vec<MapIter<'_>> {
+        self.instrs()
+            .filter_map(|i| match i {
+                InstrKind::MapNext {
+                    map, todo, seen, ..
+                } => Some(MapIter { map, todo, seen }),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The stack of inlined calls a location is in, innermost first.
     pub fn call_stack(&self, span: &Span) -> Vec<&CallSite> {
         let mut out = Vec::new();
@@ -550,8 +612,32 @@ pub enum InstrKind {
         path: Vec<Step>,
         value: Expr,
     },
-    /// Acquire a mutex field; blocks while it is held (a visible effect).
+    /// Acquire a mutex field; blocks while it is held (a visible effect). For
+    /// a reader/writer lock, `announce_lock` comes first and this waits for
+    /// the readers to leave.
     Lock { mutex: String },
+    /// Reserve a reader/writer lock for writing. Blocks while another writer
+    /// has it; from here on, new readers block.
+    AnnounceLock { mutex: String },
+    /// Acquire a reader/writer lock for reading. Blocks while a writer holds
+    /// it or waits for it.
+    LockShared { mutex: String },
+    /// Release a read lock; without readers it is a fatal error.
+    UnlockShared { mutex: String },
+    /// One indivisible read, and maybe write, of a scalar in shared state.
+    /// `old` receives what was there. Then `value`, which may use `old`, is
+    /// written, if there is no `expect` or it equals `old`; `swapped` receives
+    /// whether that was so.
+    Atomic {
+        place: Place,
+        old: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        swapped: Option<String>,
+    },
     /// Release a mutex field; releasing an unlocked mutex is a fatal error.
     Unlock { mutex: String },
     /// Register a deferred unlock (Go `defer mu.Unlock()`).
@@ -571,6 +657,52 @@ pub enum InstrKind {
     /// A collection is about to hold `len` elements. Bounded backends stop
     /// exploring here when that exceeds their bound, and must say so.
     Bound { len: Expr },
+    /// Allocate an empty map (a visible effect, like every `map_*` below).
+    MakeMap { dst: String },
+    /// Read one entry. A missing key, or a nil map, gives the zero value of
+    /// `elem`; `ok` receives whether the key was there.
+    MapGet {
+        dst: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ok: Option<String>,
+        map: Expr,
+        key: Expr,
+        elem: Type,
+    },
+    /// Write one entry. The frontend checks for a nil map first. A bounded
+    /// backend stops exploring when the map outgrows its bound.
+    MapSet { map: Expr, key: Expr, value: Expr },
+    /// Remove an entry, if it is there. If the same procedure is iterating
+    /// over the map, the key counts as never visited.
+    MapDelete { map: Expr, key: Expr },
+    /// Number of entries.
+    MapLen { dst: String, map: Expr },
+    /// Start an iteration: `todo` becomes the present keys, `seen` empty.
+    MapRange {
+        map: Expr,
+        todo: String,
+        seen: String,
+    },
+    /// Continue an iteration. Any present key outside `seen` may come next
+    /// (`ok` is true, and the key joins `seen`). Once every key of `todo` that
+    /// is still present was seen, the iteration may also end (`ok` is false,
+    /// and the other registers go back to their zero values).
+    MapNext {
+        map: Expr,
+        todo: String,
+        seen: String,
+        ok: String,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+    },
+}
+
+/// The registers of an iteration over a map.
+pub struct MapIter<'a> {
+    pub map: &'a Expr,
+    pub todo: &'a str,
+    pub seen: &'a str,
 }
 
 impl InstrKind {
@@ -582,9 +714,51 @@ impl InstrKind {
                 | InstrKind::Store { .. }
                 | InstrKind::Lock { .. }
                 | InstrKind::Unlock { .. }
+                | InstrKind::AnnounceLock { .. }
+                | InstrKind::LockShared { .. }
+                | InstrKind::UnlockShared { .. }
+                | InstrKind::Atomic { .. }
                 | InstrKind::RunDefers
                 | InstrKind::MakeSlice { .. }
-        )
+        ) || self.map_operands().is_some()
+    }
+
+    /// For the `map_*` instructions, the expressions they evaluate.
+    pub fn map_operands(&self) -> Option<Vec<&Expr>> {
+        Some(match self {
+            InstrKind::MakeMap { .. } => vec![],
+            InstrKind::MapGet { map, key, .. } | InstrKind::MapDelete { map, key } => {
+                vec![map, key]
+            }
+            InstrKind::MapSet { map, key, value } => vec![map, key, value],
+            InstrKind::MapLen { map, .. }
+            | InstrKind::MapRange { map, .. }
+            | InstrKind::MapNext { map, .. } => vec![map],
+            _ => return None,
+        })
+    }
+
+    /// For the `map_*` instructions, the registers they write.
+    fn map_registers(&self) -> Vec<&String> {
+        match self {
+            InstrKind::MakeMap { dst } | InstrKind::MapLen { dst, .. } => vec![dst],
+            InstrKind::MapGet { dst, ok, .. } => std::iter::once(dst).chain(ok).collect(),
+            InstrKind::MapRange { todo, seen, .. } => vec![todo, seen],
+            InstrKind::MapNext {
+                todo,
+                seen,
+                ok,
+                key,
+                value,
+                ..
+            } => [todo, seen, ok, key].into_iter().chain(value).collect(),
+            _ => vec![],
+        }
+    }
+
+    /// Whether executing this can make a collection longer than a bound.
+    pub fn grows(&self) -> bool {
+        matches!(self, InstrKind::Bound { .. } | InstrKind::MapSet { .. })
     }
 }
 
@@ -784,7 +958,9 @@ pub enum ValidationError {
     UnknownParam { proc: String, name: String },
     #[error("procedure {proc}: unknown field {field}")]
     UnknownField { proc: String, field: String },
-    #[error("procedure {proc}: {field} is not a mutex")]
+    #[error("procedure {proc}: atomic operations need a state field")]
+    AtomicPlace { proc: String },
+    #[error("procedure {proc}: {field} is not a mutex of the right kind")]
     NotAMutex { proc: String, field: String },
     #[error("procedure {proc}: the call table is inconsistent at call {id}")]
     CallTable { proc: String, id: u32 },
@@ -881,9 +1057,37 @@ fn validate_procedure(m: &Module, p: &Procedure) -> Result<(), ValidationError> 
                     }
                     check_expr(m, p, value)?;
                 }
-                InstrKind::Lock { mutex }
-                | InstrKind::Unlock { mutex }
-                | InstrKind::DeferUnlock { mutex } => check_mutex(m, p, mutex)?,
+                InstrKind::Lock { mutex } | InstrKind::Unlock { mutex } => {
+                    check_mutex(m, p, mutex, &[FieldKind::Mutex, FieldKind::RwMutex])?;
+                }
+                InstrKind::DeferUnlock { mutex } => {
+                    check_mutex(m, p, mutex, &[FieldKind::Mutex])?;
+                }
+                InstrKind::AnnounceLock { mutex }
+                | InstrKind::LockShared { mutex }
+                | InstrKind::UnlockShared { mutex } => {
+                    check_mutex(m, p, mutex, &[FieldKind::RwMutex])?;
+                }
+                InstrKind::Atomic {
+                    place,
+                    old,
+                    value,
+                    expect,
+                    swapped,
+                } => {
+                    check_place(m, p, place)?;
+                    if place.field().is_none() {
+                        return Err(ValidationError::AtomicPlace {
+                            proc: p.name.clone(),
+                        });
+                    }
+                    for r in std::iter::once(old).chain(swapped) {
+                        check_reg(p, r)?;
+                    }
+                    for e in value.iter().chain(expect) {
+                        check_expr(m, p, e)?;
+                    }
+                }
                 InstrKind::RunDefers => {}
                 InstrKind::PanicIf { cond, .. } => check_expr(m, p, cond)?,
                 InstrKind::MakeSlice { dst, len, cap, .. } => {
@@ -892,6 +1096,14 @@ fn validate_procedure(m: &Module, p: &Procedure) -> Result<(), ValidationError> 
                     check_expr(m, p, cap)?;
                 }
                 InstrKind::Bound { len } => check_expr(m, p, len)?,
+                map => {
+                    for r in map.map_registers() {
+                        check_reg(p, r)?;
+                    }
+                    for e in map.map_operands().unwrap_or_default() {
+                        check_expr(m, p, e)?;
+                    }
+                }
             }
         }
         match &b.term {
@@ -956,12 +1168,14 @@ fn check_place(m: &Module, p: &Procedure, place: &Place) -> Result<(), Validatio
     Ok(())
 }
 
-fn check_mutex(m: &Module, p: &Procedure, name: &str) -> Result<(), ValidationError> {
+fn check_mutex(
+    m: &Module,
+    p: &Procedure,
+    name: &str,
+    kinds: &[FieldKind],
+) -> Result<(), ValidationError> {
     match m.field(name) {
-        Some(Field {
-            kind: FieldKind::Mutex,
-            ..
-        }) => Ok(()),
+        Some(f) if kinds.contains(&f.kind) => Ok(()),
         Some(_) => Err(ValidationError::NotAMutex {
             proc: p.name.clone(),
             field: name.into(),

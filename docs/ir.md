@@ -30,6 +30,9 @@ that types cannot express and the version history.
 - **Slices are views of heap arrays.** Loading or storing a slice moves the
   view; elements are reached with `elem` places. Emit `bound` before a slice
   gets longer, so that bounded backends can stop there and say so.
+- **Maps are references, and iteration order is a choice.** Each `map_*`
+  instruction is one visible access. `map_next` may take any key that was not
+  seen; a backend must explore all of them.
 - **Panics end the program.** Set `defers_effects` on a procedure when the
   source language would still run code with effects after a panic.
 
@@ -40,4 +43,4 @@ The core accepts every version listed here.
 | Version | Change |
 |---|---|
 | 1 | First version (V0.1) |
-| 2 | Optional additions: `call` in spans, `calls` and `defers_effects` in procedures; `string` and `struct` types and values; `path` places and the `path` of `load_local` and `store_local`; the expressions `project`, `struct_lit`, `array_lit`, `error_wrap` and `error_is`; `%w` in the message of an error declaration; the `slice` type, `elem` places, the instructions `make_slice` and `bound`, the expressions `reslice` and `grow_cap`, and the unary operators `len`, `cap`, `is_nil`, `array_id` and `offset`. A version 1 module means the same under version 2. |
+| 2 | Optional additions: `call` in spans, `calls` and `defers_effects` in procedures; `string` and `struct` types and values; `path` places and the `path` of `load_local` and `store_local`; the expressions `project`, `struct_lit`, `array_lit`, `error_wrap` and `error_is`; `%w` in the message of an error declaration; the `slice` type, `elem` places, the instructions `make_slice` and `bound`, the expressions `reslice` and `grow_cap`, and the unary operators `len`, `cap`, `is_nil`, `array_id` and `offset`; the `map` and `keys` types and the instructions `make_map`, `map_get`, `map_set`, `map_delete`, `map_len`, `map_range` and `map_next`; the field kind `rw_mutex`, the field flag `atomic`, and the instructions `announce_lock`, `lock_shared`, `unlock_shared` and `atomic`. A version 1 module means the same under version 2. |
