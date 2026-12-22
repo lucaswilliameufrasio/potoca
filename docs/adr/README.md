@@ -17,3 +17,4 @@ record that supersedes the old one.
 | [0009](0009-execution-off-by-default.md) | Running project code is opt-in; replay through overlays | Accepted |
 | [0010](0010-honest-statuses.md) | Status vocabulary, conditional results, vacuity | Accepted |
 | [0011](0011-static-calls-are-inlined.md) | Static calls are inlined by the frontend, with call stacks | Accepted |
+| [0013](0013-strings-structs-and-errors.md) | Strings, structs and wrapped errors as values | Accepted |
