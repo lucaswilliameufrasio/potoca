@@ -1,0 +1,23 @@
+version: 1
+description: "Payment-provider webhooks: duplicates, reordering, retries (planted bugs)."
+target:
+  language: rust
+  package: buggy::payment
+  type: Payment
+actions:
+  - name: handle
+    params:
+      seq: { range: [1, 3] }
+      event: { range: [0, 2] }
+invariants:
+  - name: SingleCapture
+    description: Duplicated, reordered or retried webhooks never capture twice.
+    assert: captures <= 1
+  - name: SingleRefund
+    assert: refunds <= 1
+  - name: RefundAfterCapture
+    assert: refunds <= captures
+  - name: BalanceMatchesEffects
+    assert: balance == captures - refunds
+  - name: RefundedMeansReturned
+    assert: state == Refunded => (captures == 1 && refunds == 1 && balance == 0)
