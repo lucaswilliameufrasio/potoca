@@ -38,6 +38,8 @@ type Value struct{ N int }
 
 func (v Value) Get() int { return v.N }
 
+func (g *Good) Blank(_, p0, _ int) int { return p0 }
+
 type Inner struct{ N int }
 
 func (i *Inner) Inc()    { i.N++ }

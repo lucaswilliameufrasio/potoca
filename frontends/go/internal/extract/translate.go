@@ -110,10 +110,18 @@ func (t *fnTranslator) run() {
 		return
 	}
 	t.env[t.fn.Params[0]] = binding{addr: &address{root: true}}
+	taken := map[string]bool{}
+	for _, p := range t.fn.Params[1:] {
+		taken[p.Name()] = true
+	}
 	for i, p := range t.fn.Params[1:] {
 		name := p.Name()
 		if name == "" || name == "_" {
 			name = "p" + strconv.Itoa(i)
+			for taken[name] {
+				name += "x"
+			}
+			taken[name] = true
 		}
 		ty, reason := t.x.mapType(p.Type())
 		if reason != "" {

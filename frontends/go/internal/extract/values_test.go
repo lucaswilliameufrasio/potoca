@@ -44,6 +44,20 @@ func TestStringsStructsAndErrorsAreSupported(t *testing.T) {
 	}
 }
 
+func TestBlankParametersGetFreeNames(t *testing.T) {
+	p := proc(extractValues(t, "Good", "Blank"), "Blank")
+	seen := map[string]bool{}
+	for _, prm := range p.Params {
+		if seen[prm.Name] {
+			t.Errorf("parameter name %s used twice: %+v", prm.Name, p.Params)
+		}
+		seen[prm.Name] = true
+	}
+	if !seen["p0"] || len(seen) != 3 {
+		t.Errorf("params: %+v", p.Params)
+	}
+}
+
 func TestPromotedMethodsAreActions(t *testing.T) {
 	m := extractValues(t, "Outer", "Inc", "Get")
 	for name, want := range map[string]string{"Inc": "load (*Inner).Inc", "Get": "load Get"} {
