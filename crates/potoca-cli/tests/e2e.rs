@@ -23,6 +23,10 @@ fn subset() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/subset")
 }
 
+fn rust_examples() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/tickets-rust")
+}
+
 fn ready() -> bool {
     let ok = cargo_bin_cmd!("potoca")
         .arg("-C")
@@ -40,26 +44,41 @@ fn ready() -> bool {
     ok
 }
 
-fn potoca(args: &[&str]) -> (i32, String, String) {
-    potoca_in(examples(), args)
+fn rust_frontend_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../frontends/rust/target/debug/potoca-rust-frontend")
+}
+
+fn ready_rust() -> bool {
+    let mut cmd = cargo_bin_cmd!("potoca");
+    cmd.arg("-C").arg(rust_examples()).arg("doctor");
+    let frontend = rust_frontend_bin();
+    if frontend.is_file() {
+        cmd.env("POTOCA_RUST_FRONTEND", frontend);
+    }
+    let ok = cmd.output().map(|o| o.status.success()).unwrap_or(false);
+    if !ok {
+        if std::env::var_os("POTOCA_REQUIRE_E2E").is_some() {
+            panic!("rust e2e prerequisites missing (run `potoca doctor` in examples/tickets-rust)");
+        }
+        eprintln!("SKIPPED: Rust frontend, Java or TLC missing");
+    }
+    ok
 }
 
 fn potoca_in(dir: PathBuf, args: &[&str]) -> (i32, String, String) {
-    let out = cargo_bin_cmd!("potoca")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
+    let mut cmd = cargo_bin_cmd!("potoca");
+    cmd.arg("-C").arg(dir).args(args);
+    let frontend = rust_frontend_bin();
+    if frontend.is_file() {
+        cmd.env("POTOCA_RUST_FRONTEND", frontend);
+    }
+    let out = cmd.output().unwrap();
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
-}
-
-fn json(args: &[&str]) -> (i32, Vec<Value>) {
-    json_in(examples(), args)
 }
 
 fn json_in(dir: PathBuf, args: &[&str]) -> (i32, Vec<Value>) {
@@ -69,6 +88,14 @@ fn json_in(dir: PathBuf, args: &[&str]) -> (i32, Vec<Value>) {
     let v: Vec<Value> =
         serde_json::from_str(&out).unwrap_or_else(|e| panic!("bad JSON ({e}): {out}\n{err}"));
     (code, v)
+}
+
+fn potoca(args: &[&str]) -> (i32, String, String) {
+    potoca_in(examples(), args)
+}
+
+fn json(args: &[&str]) -> (i32, Vec<Value>) {
+    json_in(examples(), args)
 }
 
 fn prop<'a>(r: &'a Value, name: &str) -> &'a Value {
@@ -2287,5 +2314,87 @@ func (d *Dup) Inc() {
             !outside.path().join("out.draft.yaml").exists(),
             "draft must NOT escape project via symlink"
         );
+
+fn crate_fingerprint(dir: &std::path::Path) -> String {
+    use std::collections::BTreeMap;
+    let mut files = BTreeMap::new();
+    fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut BTreeMap<String, Vec<u8>>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let e = e.unwrap();
+            let p = e.path();
+            let name = e.file_name();
+            if name == "target" || name == ".git" || name == ".potoca" {
+                continue;
+            }
+            if p.is_dir() {
+                walk(root, &p, out);
+            } else if p.extension().and_then(|x| x.to_str()) == Some("rs")
+                || name == "Cargo.toml"
+                || name == "Cargo.lock"
+            {
+                out.insert(
+                    p.strip_prefix(root).unwrap().display().to_string(),
+                    std::fs::read(&p).unwrap(),
+                );
+            }
+        }
+    }
+    walk(dir, dir, &mut files);
+    format!("{files:?}")
+}
+
+#[test]
+fn rust_buggy_inventory_is_violated_and_confirmed() {
+    if !ready_rust() {
+        return;
+    }
+    let before = crate_fingerprint(&rust_examples());
+    let (code, rs) = json_in(rust_examples(), &["verify", "inventory-buggy"]);
+    assert_eq!(code, 1);
+    let r = &rs[0];
+    assert_eq!(r["status"], "VIOLATED");
+    let p = prop(r, "NoOverselling");
+    assert_eq!(p["status"], "VIOLATED");
+    let steps = p["counterexample"]["steps"].as_array().unwrap();
+    assert!(steps.iter().any(|s| {
+        s["location"]["file"] == "src/buggy/inventory.rs"
+            && s["location"]["line"].as_u64().unwrap_or(0) > 0
+    }));
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+    assert_eq!(crate_fingerprint(&rust_examples()), before);
+}
+
+#[test]
+fn rust_correct_inventory_is_model_checked_and_conforms() {
+    if !ready_rust() {
+        return;
+    }
+    let (code, rs) = json_in(rust_examples(), &["verify", "inventory", "--conformance"]);
+    let r = &rs[0];
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(r["status"], "MODEL_CHECKED");
+    assert_eq!(prop(r, "Conformance")["status"], "PROPERTY_TESTED");
+    assert!(r["assumptions"].as_array().unwrap().iter().any(|a| {
+        a.as_str()
+            .unwrap_or("")
+            .contains("Assumed Rust profile: debug")
+    }));
+}
+
+#[test]
+fn rust_payment_variants_match_the_go_verdicts() {
+    if !ready() || !ready_rust() {
+        return;
+    }
+    for (go_name, rust_name, want) in [
+        ("inventory", "inventory", "MODEL_CHECKED"),
+        ("inventory-buggy", "inventory-buggy", "VIOLATED"),
+        ("payment", "payment", "MODEL_CHECKED"),
+        ("payment-buggy", "payment-buggy", "VIOLATED"),
+    ] {
+        let (_, go) = json(&["verify", go_name]);
+        let (_, rust) = json_in(rust_examples(), &["verify", rust_name]);
+        assert_eq!(go[0]["status"], want, "go {go_name}");
+        assert_eq!(rust[0]["status"], want, "rust {rust_name}");
     }
 }
