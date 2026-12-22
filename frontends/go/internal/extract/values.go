@@ -20,6 +20,8 @@ func (x *extractor) incomplete(t types.Type) string {
 	switch u := t.Underlying().(type) {
 	case *types.Array:
 		return x.incomplete(u.Elem())
+	case *types.Slice:
+		return x.incomplete(u.Elem())
 	case *types.Struct:
 		for i := 0; i < u.NumFields(); i++ {
 			f := u.Field(i)
@@ -87,6 +89,8 @@ func zeroValue(ty ir.Obj) ir.Obj {
 		return ir.BoolValue(false)
 	case "string":
 		return ir.StringValue("")
+	case "slice":
+		return ir.NilSlice()
 	case "array":
 		n := ty["len"].(int64)
 		items := make([]ir.Obj, n)
@@ -178,7 +182,7 @@ func (t *fnTranslator) fieldAddr(v *ssa.FieldAddr) *address {
 			return &address{bad: fmt.Sprintf("field %s is not modelled: %s", f.Name(), info.reason)}
 		}
 		return &address{field: f.Name()}
-	case base.field == "" && base.local == "":
+	case base.field == "" && base.local == "" && base.index == nil:
 		return &address{bad: fmt.Sprintf("field %s of this pointer is not supported", f.Name())}
 	}
 	if _, reason := t.x.mapField(f); reason != "" {
@@ -189,12 +193,26 @@ func (t *fnTranslator) fieldAddr(v *ssa.FieldAddr) *address {
 
 // indexAddr classifies &x[i].
 func (t *fnTranslator) indexAddr(v *ssa.IndexAddr) *address {
+	if _, ok := v.X.Type().Underlying().(*types.Slice); ok {
+		s, ok := t.expr(v.X)
+		if !ok {
+			if a := t.resolve(v.X); a != nil && a.bad != "" {
+				return a
+			}
+			_, reason := t.x.mapType(v.X.Type())
+			return &address{bad: fmt.Sprintf("slice %s is not modelled: %s", v.X.Name(), reason)}
+		}
+		return &address{slice: s, index: v.Index, owner: t}
+	}
 	base := t.resolve(v.X)
 	if base != nil && base.bad != "" {
 		return base
 	}
+	if base != nil && base.slice != nil && base.index == nil {
+		return &address{slice: base.slice, index: v.Index, owner: t}
+	}
 	p, isPtr := v.X.Type().Underlying().(*types.Pointer)
-	if !isPtr || base == nil || (base.field == "" && base.local == "") {
+	if !isPtr || base == nil || (base.field == "" && base.local == "" && base.slice == nil) {
 		return &address{bad: "indexing is only supported on arrays held by the receiver or a local variable"}
 	}
 	if _, isArray := p.Elem().Underlying().(*types.Array); !isArray {
@@ -210,14 +228,18 @@ func (t *fnTranslator) boundsCheck(index ssa.Value, n int64, ins ssa.Instruction
 		return nil, false
 	}
 	idxTy, _ := t.x.mapType(index.Type())
-	zero := ir.Const(ir.IntValue("0"), idxTy)
 	length := ir.Const(ir.IntValue(strconv.FormatInt(n, 10)), idxTy)
+	t.checkIndex(idx, length, idxTy, fmt.Sprintf(" with length %d", n), ins)
+	return idx, true
+}
+
+func (t *fnTranslator) checkIndex(idx, length, idxTy ir.Obj, detail string, ins ssa.Instruction) {
+	zero := ir.Const(ir.IntValue("0"), idxTy)
 	cond := ir.Binary("or", ir.BoolType(),
 		ir.Binary("lt", idxTy, idx, zero),
 		ir.Binary("ge", idxTy, idx, length))
 	t.emit("panic_if", ins.Pos(), "cond", cond,
-		"message", fmt.Sprintf("runtime error: index out of range with length %d", n))
-	return idx, true
+		"message", "runtime error: index out of range"+detail)
 }
 
 // copyable reports a copy of a value that is too large or not completely
@@ -265,7 +287,9 @@ func (t *fnTranslator) load(dst string, a *address, goType types.Type, ins ssa.I
 		return
 	}
 	if !isAggregate(ty) {
-		t.emit("load", ins.Pos(), "dst", dst, "place", ir.PathPlace(a.field, path))
+		if place, ok := t.leafPlace(a, path, nil, ins); ok {
+			t.emit("load", ins.Pos(), "dst", dst, "place", place)
+		}
 		return
 	}
 	n := 0
@@ -273,7 +297,9 @@ func (t *fnTranslator) load(dst string, a *address, goType types.Type, ins ssa.I
 		reg := fmt.Sprintf("%s_%d", dst, n)
 		n++
 		t.addRegister(reg, leafTy)
-		t.emit("load", ins.Pos(), "dst", reg, "place", t.leafPlace(a, path, leaf))
+		if place, ok := t.leafPlace(a, path, leaf, ins); ok {
+			t.emit("load", ins.Pos(), "dst", reg, "place", place)
+		}
 		return ir.Reg(reg)
 	}, nil)
 	t.emit("let", ins.Pos(), "dst", dst, "value", value)
@@ -281,11 +307,18 @@ func (t *fnTranslator) load(dst string, a *address, goType types.Type, ins ssa.I
 
 // leafPlace is the place of a leaf below address a. For the receiver itself
 // the first projection names one of its fields.
-func (t *fnTranslator) leafPlace(a *address, path, leaf []ir.Obj) ir.Obj {
-	if a.root {
-		return ir.PathPlace(leaf[0]["name"].(string), leaf[1:])
+func (t *fnTranslator) leafPlace(a *address, path, leaf []ir.Obj, ins ssa.Instruction) (ir.Obj, bool) {
+	full := append(append([]ir.Obj{}, path...), leaf...)
+	switch {
+	case a.root:
+		return ir.PathPlace(leaf[0]["name"].(string), leaf[1:]), true
+	case a.slice != nil && a.index == nil: // the whole array
+		return ir.ElemPlace(a.slice, full[0]["index"].(ir.Obj), full[1:]), true
+	case a.slice != nil:
+		idx, ok := a.owner.operand(a.index, ins)
+		return ir.ElemPlace(a.slice, idx, full), ok
 	}
-	return ir.PathPlace(a.field, append(append([]ir.Obj{}, path...), leaf...))
+	return ir.PathPlace(a.field, full), true
 }
 
 // gather builds a value of type ty from its leaves.
@@ -339,16 +372,15 @@ func (t *fnTranslator) store(a *address, v ssa.Value, ins ssa.Instruction) {
 		return
 	}
 	if !isAggregate(ty) {
-		t.emit("store", ins.Pos(), "place", ir.PathPlace(a.field, path), "value", val)
+		if place, ok := t.leafPlace(a, path, nil, ins); ok {
+			t.emit("store", ins.Pos(), "place", place, "value", val)
+		}
 		return
 	}
-	_, isConst := v.(*ssa.Const)
 	t.gather(ty, func(leafTy ir.Obj, leaf []ir.Obj) ir.Obj {
-		part := ir.Project(val, leaf)
-		if isConst { // a constant struct or array is the zero value
-			part = ir.Const(zeroValue(leafTy), leafTy)
+		if place, ok := t.leafPlace(a, path, leaf, ins); ok {
+			t.emit("store", ins.Pos(), "place", place, "value", part(val, leafTy, leaf))
 		}
-		t.emit("store", ins.Pos(), "place", t.leafPlace(a, path, leaf), "value", part)
-		return part
+		return nil
 	}, nil)
 }

@@ -49,6 +49,10 @@ money in small units, IDs as 1, 2, 3. Verifying code that needs wider values is 
 bit-precise backends (see ROADMAP.md)"
     )]
     OutOfRange { value: i128, origin: String },
+    #[error(
+        "action `{0}` can make a slice longer, so the contract must say how long slices may get: set model.max_len"
+    )]
+    NoLengthBound(String),
 }
 
 /// TLC integers are Java `int`s. `-2^31` is excluded because TLA+ writes it
@@ -64,6 +68,7 @@ fn check_value(v: &Value, origin: &dyn Fn() -> String) -> Result<(), GenError> {
         }),
         Value::Array(items) => items.iter().try_for_each(|x| check_value(x, origin)),
         Value::Struct(fields) => fields.values().try_for_each(|x| check_value(x, origin)),
+        Value::List(Some(items)) => items.iter().try_for_each(|x| check_value(x, origin)),
         _ => Ok(()),
     }
 }
@@ -79,6 +84,18 @@ fn check_ir_expr(e: &Expr, origin: &dyn Fn() -> String) -> Result<(), GenError> 
         | Expr::Convert { operand, .. }
         | Expr::ErrorWrap { inner: operand, .. }
         | Expr::ErrorIs { operand, .. } => check_ir_expr(operand, origin),
+        Expr::Reslice {
+            operand,
+            low,
+            high,
+            max,
+        } => [operand, low, high, max]
+            .into_iter()
+            .try_for_each(|x| check_ir_expr(x, origin)),
+        Expr::GrowCap { cap, need, .. } => {
+            check_ir_expr(cap, origin)?;
+            check_ir_expr(need, origin)
+        }
         Expr::Project { operand, path } => {
             check_ir_expr(operand, origin)?;
             check_indexes(potoca_ir::step_indexes(path), origin)
@@ -104,7 +121,9 @@ fn check_contract_expr(e: &CExpr, origin: &dyn Fn() -> String) -> Result<(), Gen
             check_contract_expr(a, origin)?;
             check_contract_expr(b, origin)
         }
-        ExprKind::Unary(_, x) | ExprKind::Member(x, _) => check_contract_expr(x, origin),
+        ExprKind::Unary(_, x) | ExprKind::Member(x, _) | ExprKind::Len(x) | ExprKind::IsNil(x) => {
+            check_contract_expr(x, origin)
+        }
         ExprKind::Quant { lo, hi, body, .. } => {
             check_contract_expr(lo, origin)?;
             check_contract_expr(hi, origin)?;
@@ -165,6 +184,11 @@ fn check_ranges(m: &Module, c: &Resolved) -> Result<(), GenError> {
                     }
                     InstrKind::Load { place, .. } => check_indexes(place.indexes(), &at)?,
                     InstrKind::PanicIf { cond, .. } => check_ir_expr(cond, &at)?,
+                    InstrKind::MakeSlice { len, cap, .. } => {
+                        check_ir_expr(len, &at)?;
+                        check_ir_expr(cap, &at)?;
+                    }
+                    InstrKind::Bound { len } => check_ir_expr(len, &at)?,
                     _ => {}
                 }
             }
@@ -208,6 +232,8 @@ pub enum PropertyKind {
     Builtin(&'static str),
     /// Vacuity witness for an action: expected to be violated.
     Witness(String),
+    /// Holds unless some behaviour was cut at `model.max_len`.
+    Bound,
 }
 
 #[derive(Debug, Clone)]
@@ -422,6 +448,10 @@ pub fn value(v: &Value) -> String {
         Value::Error(Some(id)) => error_id(id),
         Value::String(s) => tla_string(&format!("{STRING_TAG}{}", encode_text(s))),
         Value::Struct(fields) => record(fields.iter().map(|(k, v)| (k.as_str(), value(v)))),
+        Value::List(None) => "NilSlice".into(),
+        Value::List(Some(_)) | Value::Slice(_) => {
+            unreachable!("slices with contents live in the heap")
+        }
         Value::Array(items) => {
             if items.is_empty() {
                 return "<<>>".into();
@@ -449,7 +479,7 @@ fn record<'s>(fields: impl Iterator<Item = (&'s str, String)>) -> String {
 /// Struct field names become record fields, so they must be TLA+ identifiers.
 fn check_type(t: &Type) -> Result<(), GenError> {
     match t {
-        Type::Array { elem, .. } => check_type(elem),
+        Type::Array { elem, .. } | Type::Slice { elem } => check_type(elem),
         Type::Struct { fields, .. } => fields.iter().try_for_each(|f| {
             // `z_` is the filler of empty records.
             if f.name == "z_" {
@@ -469,7 +499,9 @@ fn uses_error_chains(m: &Module) -> bool {
             Expr::ErrorWrap { .. } | Expr::ErrorIs { .. } => true,
             Expr::Unary { operand, .. }
             | Expr::Convert { operand, .. }
+            | Expr::Reslice { operand, .. }
             | Expr::Project { operand, .. } => in_expr(operand),
+            Expr::GrowCap { .. } => false,
             Expr::Binary { lhs, rhs, .. } => in_expr(lhs) || in_expr(rhs),
             Expr::StructLit { fields: es, .. } | Expr::ArrayLit { elems: es } => {
                 es.iter().any(in_expr)
@@ -484,6 +516,74 @@ fn uses_error_chains(m: &Module) -> bool {
             .any(|i| matches!(&i.kind, InstrKind::Let { value, .. } if in_expr(value)))
     })
 }
+
+fn has_slice(t: &Type) -> bool {
+    match t {
+        Type::Slice { .. } => true,
+        Type::Struct { fields, .. } => fields.iter().any(|f| has_slice(&f.ty)),
+        Type::Array { elem, .. } => has_slice(elem),
+        _ => false,
+    }
+}
+
+/// The slices inside a value of type `t` written `base`.
+fn slices_in(t: &Type, base: &str, out: &mut Vec<String>) {
+    match t {
+        Type::Slice { .. } => out.push(base.to_string()),
+        Type::Struct { fields, .. } => {
+            for f in fields {
+                slices_in(&f.ty, &format!("{base}.{}", f.name), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `e` with every slice replaced by its contents in heap `h`.
+fn deep(t: &Type, e: &str, h: &str) -> String {
+    match t {
+        Type::Slice { .. } => format!("Contents({e}, {h})"),
+        Type::Struct { fields, .. } if has_slice(t) => record(
+            fields
+                .iter()
+                .map(|f| (f.name.as_str(), deep(&f.ty, &format!("{e}.{}", f.name), h))),
+        ),
+        _ => e.to_string(),
+    }
+}
+
+/// Whether the model needs a heap.
+fn uses_heap(m: &Module, c: &Resolved) -> bool {
+    let state = m
+        .state
+        .fields
+        .iter()
+        .any(|f| matches!(&f.kind, FieldKind::Data { ty } if has_slice(ty)));
+    state
+        || c.actions
+            .iter()
+            .filter_map(|a| m.procedure(&a.name))
+            .any(|p| {
+                let regs = p.registers.iter().map(|r| &r.ty);
+                regs.chain(p.locals.iter().map(|l| &l.ty)).any(has_slice)
+            })
+}
+
+const HEAP: &str = r#"\* Slices: a view [a: array, o: offset, n: length, c: capacity] of an array in
+\* `hp`, a sequence of sequences where <<>> marks a free slot. Array 0 is nil;
+\* array -1 is any array without room for an element.
+NilSlice == [a |-> 0, o |-> 0, n |-> 0, c |-> 0]
+EmptySlice == [a |-> -1, o |-> 0, n |-> 0, c |-> 0]
+Contents(s, h) == IF s.a = 0 THEN "nil" ELSE [i \in 1..s.n |-> h[s.a][s.o + i]]
+Reslice(s, l, h, m) == IF s.a = 0 THEN s ELSE IF l = m THEN EmptySlice ELSE [a |-> s.a, o |-> s.o + l, n |-> h - l, c |-> m - l]
+GrowCap(c, n, sizes) == sizes[(IF n > 2 * c THEN n ELSE 2 * c) + 1]
+FreeSlot(h) == CHOOSE i \in 1..(Len(h) + 1) : (IF i > Len(h) THEN TRUE ELSE h[i] = <<>>) /\ \A j \in 1..(i - 1) : h[j] # <<>>
+Put(h, i, x) == IF i > Len(h) THEN Append(h, x) ELSE [h EXCEPT ![i] = x]
+\* Free the arrays that nothing refers to, so equal states are equal.
+Collect(h, live) ==
+    LET top == {i \in 1..Len(h) : i \in live}
+    IN IF top = {} THEN <<>>
+       ELSE [i \in 1..(CHOOSE m \in top : \A j \in top : j <= m) |-> IF i \in live THEN h[i] ELSE <<>>]"#;
 
 fn set_of(values: &[Value]) -> String {
     let ints: Option<Vec<i128>> = values
@@ -522,6 +622,16 @@ struct Gen<'a> {
     /// (procedure, step label) pairs. A step is "about to access" a field
     /// when a caller's frame sits at it.
     accesses: std::collections::BTreeMap<String, (Vec<(String, String)>, Vec<(String, String)>)>,
+    heap: bool,
+    heap_accesses: Vec<HeapAccess>,
+}
+
+struct HeapAccess {
+    proc: String,
+    label: String,
+    /// TLA+ expression, over caller `c`, of the location about to be accessed.
+    location: String,
+    write: bool,
 }
 
 /// The visible effect of one atomic step.
@@ -530,6 +640,7 @@ enum Effect<'a> {
     Store(&'a Place, &'a Expr, &'a Span),
     Lock(&'a str),
     Unlock(&'a str, &'a Span),
+    Alloc,
 }
 
 /// How a step ends.
@@ -538,6 +649,12 @@ enum End<'a> {
     PanicIf {
         cond: &'a Expr,
         message: &'a str,
+        span: &'a Span,
+        next: String,
+    },
+    /// Stop exploring when `len` exceeds the bound.
+    Bound {
+        len: &'a Expr,
         span: &'a Span,
         next: String,
     },
@@ -575,6 +692,14 @@ pub fn generate(m: &Module, c: &Resolved, opts: Options) -> Result<GeneratedMode
         inner
             .chain(p.locals.iter().map(|l| &l.ty))
             .try_for_each(check_type)?;
+        let bounds = p
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instrs)
+            .any(|i| matches!(i.kind, InstrKind::Bound { .. }));
+        if bounds && c.max_len.is_none() {
+            return Err(GenError::NoLengthBound(a.name.clone()));
+        }
         let mut seen = Vec::new();
         for (_, d) in &a.params {
             if let Some(clock) = &d.clock {
@@ -604,6 +729,8 @@ pub fn generate(m: &Module, c: &Resolved, opts: Options) -> Result<GeneratedMode
         step_actions: Vec::new(),
         blocked: Vec::new(),
         accesses: Default::default(),
+        heap: uses_heap(m, c),
+        heap_accesses: Vec::new(),
     };
     let module_name = format!(
         "Potoca_{}",
@@ -650,9 +777,16 @@ impl<'a> Gen<'a> {
         self.w("EXTENDS Integers, Sequences, TLC");
         self.w("");
         self.w(format!("Callers == 1..{}", c.callers));
-        self.w("VARIABLES st, fr, locks, calls, clk, pnc, ovf, last");
-        self.w("vars == <<st, fr, locks, calls, clk, pnc, ovf, last>>");
-        self.w("View == <<st, fr, locks, calls, clk, pnc, ovf>>");
+        let hp = self.hp();
+        self.w(format!(
+            "VARIABLES st{hp}, fr, locks, calls, clk, pnc, ovf, last"
+        ));
+        self.w(format!(
+            "vars == <<st{hp}, fr, locks, calls, clk, pnc, ovf, last>>"
+        ));
+        self.w(format!(
+            "View == <<st{hp}, fr, locks, calls, clk, pnc, ovf>>"
+        ));
         self.w("");
         self.w("Abs(x) == IF x < 0 THEN -x ELSE x");
         self.w("\\* Go integer division truncates toward zero.");
@@ -676,6 +810,10 @@ impl<'a> Gen<'a> {
                 n - 1
             ));
         }
+        if self.heap {
+            self.w(HEAP);
+            self.roots();
+        }
         self.w("NoFault == [c |-> 0, msg |-> \"\", file |-> \"\", line |-> 0]");
         let idle = if self.opts.track_changes {
             "[proc |-> \"idle\", pc |-> \"\", r |-> [z_ |-> 0], s0 |-> \"none\"]"
@@ -686,8 +824,10 @@ impl<'a> Gen<'a> {
         self.w("");
 
         let mut init_fields = Vec::new();
+        let mut heap: Vec<String> = Vec::new();
         for (k, v) in &c.initial {
-            init_fields.push(format!("{k} |-> {}", value(v)));
+            let v = init_value(v, &mut heap);
+            init_fields.push(format!("{k} |-> {v}"));
         }
         let st = if init_fields.is_empty() {
             "[z_ |-> 0]".to_string()
@@ -720,6 +860,9 @@ impl<'a> Gen<'a> {
         };
         self.w("Init ==");
         self.w(format!("    /\\ st = {st}"));
+        if self.heap {
+            self.w(format!("    /\\ hp = <<{}>>", heap.join(", ")));
+        }
         self.w("    /\\ fr = [c \\in Callers |-> Idle]");
         self.w(format!("    /\\ locks = {locks}"));
         self.w("    /\\ calls = 0");
@@ -773,9 +916,9 @@ impl<'a> Gen<'a> {
             regs.push(format!("{} |-> {}", r.id, value(&Value::zero(&r.ty))));
         }
         let snapshot = if self.opts.track_changes {
-            ", s0 |-> st"
+            format!(", s0 |-> {}", self.observed("st", "hp"))
         } else {
-            ""
+            String::new()
         };
         let args = if p.params.is_empty() {
             "<<>>".to_string()
@@ -821,7 +964,10 @@ impl<'a> Gen<'a> {
         }
         let rec = self.last_record("call", &p.name, &args, "<<>>", &p.span, "FALSE");
         self.w(format!("    /\\ last' = {rec}"));
-        self.w("    /\\ UNCHANGED <<st, locks, pnc, ovf>>");
+        self.w(format!(
+            "    /\\ UNCHANGED <<st{}, locks, pnc, ovf>>",
+            self.hp()
+        ));
         self.w("");
         let quantified = if p.params.is_empty() {
             format!("Call_{}(c)", p.name)
@@ -886,6 +1032,11 @@ impl<'a> Gen<'a> {
                         span: &ins.span,
                         next: label(b.id, k + 1),
                     }),
+                    InstrKind::Bound { len } => Some(End::Bound {
+                        len,
+                        span: &ins.span,
+                        next: label(b.id, k + 1),
+                    }),
                     InstrKind::Unlock { .. } => Some(End::Next(label(b.id, k + 1))),
                     _ => None,
                 };
@@ -923,7 +1074,9 @@ impl<'a> Gen<'a> {
                         InstrKind::Store { place, .. } => (place, true),
                         _ => continue,
                     };
-                    let field = access_key(place);
+                    let Some(field) = access_key(place) else {
+                        continue; // see `HeapAccess`
+                    };
                     let e = self.accesses.entry(field).or_default();
                     let at = (p.name.clone(), s.label.clone());
                     if write { e.1.push(at) } else { e.0.push(at) }
@@ -946,7 +1099,10 @@ impl<'a> Gen<'a> {
         self.w(format!("S_{}_{}(c) ==", p.name, s.label));
         self.w(format!("    /\\ fr[c].proc = {}", tla_string(&p.name)));
         self.w(format!("    /\\ fr[c].pc = {}", tla_string(&s.label)));
-        self.w("    /\\ UNCHANGED <<st, calls, clk, ovf>>");
+        self.w(format!(
+            "    /\\ UNCHANGED <<st{}, calls, clk, ovf>>",
+            self.hp()
+        ));
         self.w("    /\\ LET d == fr[c].r.zd IN");
         self.w("       IF d = <<>>");
         self.w(format!(
@@ -999,6 +1155,7 @@ impl<'a> Gen<'a> {
                     }
                 }
                 InstrKind::Load { dst, place } => {
+                    self.heap_access(p, s, place, &lets, &cur, false);
                     let src = self.place_read(place, &cur, &mut ovf_conds, &ins.span);
                     {
                         let e = format!("[{cur} EXCEPT !.{dst} = {src}]");
@@ -1030,19 +1187,40 @@ impl<'a> Gen<'a> {
                     let snap = cur.clone();
                     effect = Effect::Store(place, value, &ins.span);
                     lets.push(format!("rs == {snap}"));
+                    self.heap_access(p, s, place, &lets, "rs", true);
+                }
+                InstrKind::MakeSlice {
+                    dst,
+                    elem,
+                    len,
+                    cap,
+                } => {
+                    let n = self.ir_expr(len, &cur, &mut ovf_conds, &ins.span);
+                    let k = self.ir_expr(cap, &cur, &mut ovf_conds, &ins.span);
+                    effect = Effect::Alloc;
+                    lets.push("slot == FreeSlot(hp)".into());
+                    lets.push(format!(
+                        "nhp == IF {k} = 0 THEN hp ELSE Put(hp, slot, [i \\in 1..{k} |-> {}])",
+                        value(&Value::zero(elem))
+                    ));
+                    let e = format!(
+                        "[{cur} EXCEPT !.{dst} = IF {k} = 0 THEN EmptySlice ELSE [a |-> slot, o |-> 0, n |-> {n}, c |-> {k}]]"
+                    );
+                    bind(&mut lets, &mut cur, e);
                 }
                 InstrKind::Lock { mutex } => effect = Effect::Lock(mutex),
                 InstrKind::Unlock { mutex } => effect = Effect::Unlock(mutex, &ins.span),
-                InstrKind::PanicIf { .. } | InstrKind::RunDefers => {}
+                InstrKind::PanicIf { .. } | InstrKind::Bound { .. } | InstrKind::RunDefers => {}
             }
         }
         let fallback = match &s.end {
             End::Term(t) => t.span().clone(),
-            End::PanicIf { span, .. } => (*span).clone(),
+            End::PanicIf { span, .. } | End::Bound { span, .. } => (*span).clone(),
             End::Next(_) => p.span.clone(),
         };
         let loc = loc.cloned().unwrap_or(fallback);
 
+        let mut new_hp = None;
         let new_st = match &effect {
             Effect::Store(place, value, span) => {
                 let v = self.ir_expr(value, "rs", &mut ovf_conds, span);
@@ -1055,6 +1233,13 @@ impl<'a> Gen<'a> {
                     Place::Path { field, path } => {
                         let at = self.steps(path, "rs", &mut ovf_conds, span);
                         format!("[st EXCEPT !.{field}{at} = {v}]")
+                    }
+                    Place::Elem { slice, index, path } => {
+                        let x = self.ir_expr(slice, "rs", &mut ovf_conds, span);
+                        let i = self.ir_expr(index, "rs", &mut ovf_conds, span);
+                        let at = self.steps(path, "rs", &mut ovf_conds, span);
+                        new_hp = Some(format!("[hp EXCEPT ![{x}.a][{x}.o + {i} + 1]{at} = {v}]"));
+                        "st".to_string()
                     }
                 }
             }
@@ -1095,9 +1280,20 @@ impl<'a> Gen<'a> {
         let mut lets_all = vec!["r0 == fr[c].r".to_string()];
         lets_all.extend(lets);
         lets_all.push(format!("nst == {new_st}"));
+        if self.heap && !matches!(effect, Effect::Alloc) {
+            lets_all.push(format!("nhp == {}", new_hp.as_deref().unwrap_or("hp")));
+        }
         self.w(format!("    /\\ LET {}", lets_all.join("\n           ")));
         self.w("       IN");
         self.w("       /\\ st' = nst");
+        if self.heap {
+            let returns = matches!(&s.end, End::Term(Terminator::Return { .. }));
+            self.w(if returns {
+                "       /\\ hp' = Collect(nhp, Live(nst, c))"
+            } else {
+                "       /\\ hp' = nhp"
+            });
+        }
         self.w(format!("       /\\ locks' = {new_locks}"));
         if ovf_conds.is_empty() {
             self.w("       /\\ ovf' = ovf");
@@ -1155,6 +1351,15 @@ impl<'a> Gen<'a> {
     ) -> String {
         match &s.end {
             End::Next(label) => self.continue_outcome(p, label, regs, loc),
+            End::Bound { len, span, next } => {
+                let n = self.ir_expr(len, regs, ovf, span);
+                let max = self.c.max_len.expect("checked in generate");
+                let rec = self.last_record("cut", &p.name, "<<>>", "<<>>", span, "FALSE");
+                let cont = self.continue_outcome(p, next, regs, loc);
+                format!(
+                    "IF {n} > {max} THEN (fr' = [fr EXCEPT ![c].proc = \"cut\", ![c].pc = \"\"] /\\ pnc' = pnc /\\ last' = {rec}) ELSE {cont}"
+                )
+            }
             End::PanicIf {
                 cond,
                 message,
@@ -1182,12 +1387,19 @@ impl<'a> Gen<'a> {
                 Terminator::Return { values, span } => {
                     let vals: Vec<String> = values
                         .iter()
-                        .map(|v| self.ir_expr(v, regs, ovf, span))
+                        .enumerate()
+                        .map(|(i, v)| {
+                            let e = self.ir_expr(v, regs, ovf, span);
+                            match p.results.get(i) {
+                                Some(ty) => deep(ty, &e, "nhp"),
+                                None => e,
+                            }
+                        })
                         .collect();
                     let chg = if self.opts.track_changes {
-                        "nst # fr[c].s0"
+                        format!("{} # fr[c].s0", self.observed("nst", "nhp"))
                     } else {
-                        "FALSE"
+                        "FALSE".to_string()
                     };
                     let rec = self.last_record(
                         "return",
@@ -1195,7 +1407,7 @@ impl<'a> Gen<'a> {
                         "<<>>",
                         &format!("<<{}>>", vals.join(", ")),
                         span,
-                        chg,
+                        &chg,
                     );
                     format!("(fr' = [fr EXCEPT ![c] = Idle] /\\ pnc' = pnc /\\ last' = {rec})")
                 }
@@ -1219,7 +1431,103 @@ impl<'a> Gen<'a> {
             Place::Path { field, path } => {
                 format!("st.{field}{}", self.steps(path, regs, ovf, span))
             }
+            Place::Elem { slice, index, path } => {
+                let x = self.ir_expr(slice, regs, ovf, span);
+                let i = self.ir_expr(index, regs, ovf, span);
+                let at = self.steps(path, regs, ovf, span);
+                format!("hp[{x}.a][{x}.o + {i} + 1]{at}")
+            }
         }
+    }
+
+    /// `, hp` in models with a heap, for lists of variables.
+    fn hp(&self) -> &'static str {
+        if self.heap { ", hp" } else { "" }
+    }
+
+    /// What a client can observe of the state, to tell whether a call changed
+    /// it: with slices, that includes the elements they refer to.
+    fn observed(&self, st: &str, hp: &str) -> String {
+        if !self.heap {
+            return st.to_string();
+        }
+        let mut slices = Vec::new();
+        for f in &self.m.state.fields {
+            if let FieldKind::Data { ty } = &f.kind {
+                slices_in(ty, &format!("{st}.{}", f.name), &mut slices);
+            }
+        }
+        let mut parts = vec![st.to_string()];
+        parts.extend(slices.iter().map(|s| format!("Contents({s}, {hp})")));
+        format!("<<{}>>", parts.join(", "))
+    }
+
+    /// The arrays that the state and the running calls refer to.
+    fn roots(&mut self) {
+        let ids = |slices: Vec<String>| {
+            let v: Vec<String> = slices.iter().map(|s| format!("{s}.a")).collect();
+            format!("{{{}}}", v.join(", "))
+        };
+        let mut state = Vec::new();
+        for f in &self.m.state.fields {
+            if let FieldKind::Data { ty } = &f.kind {
+                slices_in(ty, &format!("s.{}", f.name), &mut state);
+            }
+        }
+        let mut cases = Vec::new();
+        for a in &self.c.actions {
+            let p = self.m.procedure(&a.name).expect("checked in generate");
+            let mut regs = Vec::new();
+            for r in &p.registers {
+                slices_in(&r.ty, &format!("fr[d].r.{}", r.id), &mut regs);
+            }
+            for l in &p.locals {
+                slices_in(&l.ty, &format!("fr[d].r.{}", l.id), &mut regs);
+            }
+            if !regs.is_empty() {
+                cases.push(format!(
+                    "fr[d].proc = {} -> {}",
+                    tla_string(&p.name),
+                    ids(regs)
+                ));
+            }
+        }
+        cases.push("OTHER -> {}".into());
+        self.w(format!("FrameRoots(d) == CASE {}", cases.join("\n    [] ")));
+        self.w(format!(
+            "Live(s, c) == {} \\cup UNION {{FrameRoots(d) : d \\in Callers \\ {{c}}}}",
+            ids(state)
+        ));
+    }
+
+    fn heap_access(
+        &mut self,
+        p: &Procedure,
+        s: &Step<'_>,
+        place: &Place,
+        lets: &[String],
+        regs: &str,
+        write: bool,
+    ) {
+        let Place::Elem { slice, index, path } = place else {
+            return;
+        };
+        let mut ignored = Vec::new();
+        let span = Span::default();
+        let x = self.ir_expr(slice, regs, &mut ignored, &span);
+        let i = self.ir_expr(index, regs, &mut ignored, &span);
+        let mut all = vec!["r0 == fr[c].r".to_string()];
+        all.extend_from_slice(lets);
+        self.heap_accesses.push(HeapAccess {
+            proc: p.name.clone(),
+            label: s.label.clone(),
+            location: format!(
+                "LET {} IN <<{x}.a, {x}.o + {i}, {}>>",
+                all.join(" "),
+                tla_string(&field_path(path))
+            ),
+            write,
+        });
     }
 
     /// `.a[i].b`, as used after a value and in `EXCEPT`.
@@ -1276,7 +1584,37 @@ impl<'a> Gen<'a> {
                 match op {
                     UnOp::Neg => self.wrap(format!("(-{x})"), ty, ovf, span),
                     UnOp::Not => format!("(~{x})"),
+                    UnOp::Len => format!("{x}.n"),
+                    UnOp::Cap => format!("{x}.c"),
+                    UnOp::IsNil => format!("({x}.a = 0)"),
+                    UnOp::ArrayId => format!("{x}.a"),
+                    UnOp::Offset => format!("{x}.o"),
                 }
+            }
+            Expr::Reslice {
+                operand,
+                low,
+                high,
+                max,
+            } => {
+                let args: Vec<String> = [operand, low, high, max]
+                    .into_iter()
+                    .map(|e| self.ir_expr(e, regs, ovf, span))
+                    .collect();
+                format!("Reslice({})", args.join(", "))
+            }
+            Expr::GrowCap { cap, need, sizes } => {
+                // `need` is within the bound, and `cap` below it.
+                let max = 2 * self.c.max_len.unwrap_or(0) as usize;
+                let table: Vec<String> = (0..=max)
+                    .map(|n| sizes.get(n).map_or(n, |s| *s as usize).to_string())
+                    .collect();
+                format!(
+                    "GrowCap({}, {}, <<{}>>)",
+                    self.ir_expr(cap, regs, ovf, span),
+                    self.ir_expr(need, regs, ovf, span),
+                    table.join(", ")
+                )
             }
             Expr::Project { operand, path } => {
                 let x = self.ir_expr(operand, regs, ovf, span);
@@ -1354,8 +1692,19 @@ impl<'a> Gen<'a> {
     }
 
     fn footer(&mut self) -> Vec<Property> {
+        let bounded = self.c.actions.iter().any(|a| {
+            let p = self.m.procedure(&a.name).expect("checked in generate");
+            let mut instrs = p.blocks.iter().flat_map(|b| &b.instrs);
+            instrs.any(|i| matches!(i.kind, InstrKind::Bound { .. }))
+        });
+        if bounded {
+            self.w("WithinBound == \\A c \\in Callers : fr[c].proc # \"cut\"");
+        }
         self.w("Next ==");
         self.w("    /\\ pnc.c = 0  \\* an unrecovered panic stops the whole program");
+        if bounded {
+            self.w("    /\\ WithinBound  \\* explored no further than model.max_len");
+        }
         self.w("    /\\ \\E c \\in Callers :");
         let actions = std::mem::take(&mut self.step_actions);
         for a in &actions {
@@ -1364,7 +1713,11 @@ impl<'a> Gen<'a> {
         self.w("");
         self.w("Quiescent == \\A c \\in Callers : fr[c].proc = \"idle\"");
         self.w("Healthy == pnc.c = 0 /\\ ovf.c = 0");
-        self.w("Busy(c) == fr[c].proc \\notin {\"idle\", \"panicked\"}");
+        self.w(if bounded {
+            "Busy(c) == fr[c].proc \\notin {\"idle\", \"panicked\"} \\/ ~WithinBound"
+        } else {
+            "Busy(c) == fr[c].proc \\notin {\"idle\", \"panicked\"}"
+        });
         let blocked = if self.blocked.is_empty() {
             "FALSE".to_string()
         } else {
@@ -1374,6 +1727,12 @@ impl<'a> Gen<'a> {
         self.w("");
 
         let mut props = Vec::new();
+        if bounded {
+            props.push(Property {
+                tla_name: "WithinBound".into(),
+                kind: PropertyKind::Bound,
+            });
+        }
         let checks = &self.c.checks;
         self.w("\\* Built-in properties.");
         if checks.no_panic {
@@ -1426,6 +1785,7 @@ impl<'a> Gen<'a> {
                     .join(" \\/ ")
             };
             let mut terms = Vec::new();
+            let mut defs = Vec::new();
             for (field, (reads, writes)) in &self.accesses {
                 if writes.is_empty() {
                     continue;
@@ -1437,11 +1797,43 @@ impl<'a> Gen<'a> {
                     at(&all, "c2")
                 ));
             }
+            if self.heap_accesses.iter().any(|a| a.write) {
+                let when = |a: &HeapAccess| {
+                    format!(
+                        "fr[c].proc = {} /\\ fr[c].pc = {}",
+                        tla_string(&a.proc),
+                        tla_string(&a.label)
+                    )
+                };
+                let cases: Vec<String> = self
+                    .heap_accesses
+                    .iter()
+                    .map(|a| format!("{} -> {}", when(a), a.location))
+                    .collect();
+                let writes: Vec<String> = self
+                    .heap_accesses
+                    .iter()
+                    .filter(|a| a.write)
+                    .map(|a| format!("({})", when(a)))
+                    .collect();
+                defs.push(format!(
+                    "HeapAt(c) == CASE {}\n    [] OTHER -> <<0, 0, \"\">>",
+                    cases.join("\n    [] ")
+                ));
+                defs.push(format!("HeapWrite(c) == {}", writes.join(" \\/ ")));
+                terms.push(
+                    "    \\* elements of slices, by address\n    \\/ \\E c1, c2 \\in Callers : c1 # c2 /\\ HeapWrite(c1) /\\ HeapAt(c1) = HeapAt(c2)"
+                        .to_string(),
+                );
+            }
             let body = if terms.is_empty() {
                 "    FALSE".to_string()
             } else {
                 terms.join("\n")
             };
+            for d in defs {
+                self.w(d);
+            }
             self.w(format!("Race ==\n{body}"));
             self.w("NoDataRace == ~Race");
             props.push(Property {
@@ -1490,17 +1882,45 @@ impl<'a> Gen<'a> {
 
 /// The location a race is about: the path of struct fields. All elements of
 /// an array are one location (conservative).
-fn access_key(place: &Place) -> String {
-    let mut key = place.field().to_string();
+fn access_key(place: &Place) -> Option<String> {
+    let mut key = place.field()?.to_string();
     if let Place::Path { path, .. } = place {
-        for s in path {
-            if let potoca_ir::Step::Field { name } = s {
-                key.push('.');
-                key.push_str(name);
-            }
-        }
+        key.push_str(&field_path(path));
     }
-    key
+    Some(key)
+}
+
+fn field_path(path: &[potoca_ir::Step]) -> String {
+    path.iter()
+        .filter_map(|s| match s {
+            potoca_ir::Step::Field { name } => Some(format!(".{name}")),
+            potoca_ir::Step::Index { .. } => None,
+        })
+        .collect()
+}
+
+/// TLA+ for an initial value; the contents of its slices go to `heap`.
+fn init_value(v: &Value, heap: &mut Vec<String>) -> String {
+    match v {
+        Value::List(Some(items)) if items.is_empty() => "EmptySlice".into(),
+        Value::List(Some(items)) => {
+            let parts: Vec<String> = items.iter().map(value).collect();
+            heap.push(format!("<<{}>>", parts.join(", ")));
+            format!(
+                "[a |-> {}, o |-> 0, n |-> {n}, c |-> {n}]",
+                heap.len(),
+                n = items.len()
+            )
+        }
+        Value::Struct(fields) => {
+            let parts: Vec<(&str, String)> = fields
+                .iter()
+                .map(|(k, v)| (k.as_str(), init_value(v, heap)))
+                .collect();
+            record(parts.into_iter())
+        }
+        other => value(other),
+    }
 }
 
 /// Translate a contract expression into TLA+ over the state record `st`.
@@ -1515,7 +1935,13 @@ pub fn contract_expr(e: &CExpr) -> String {
         ExprKind::Field(f) => format!("st.{f}"),
         ExprKind::Constant(_, v) => value(v),
         ExprKind::Var(v) => format!("q_{v}"),
+        ExprKind::Index(b, i) if matches!(b.ty, potoca_contracts::expr::Ty::Slice(_)) => {
+            let s = contract_expr(b);
+            format!("hp[{s}.a][{s}.o + {} + 1]", contract_expr(i))
+        }
         ExprKind::Index(b, i) => format!("{}[{}]", contract_expr(b), contract_expr(i)),
+        ExprKind::Len(x) => format!("{}.n", contract_expr(x)),
+        ExprKind::IsNil(x) => format!("({}.a = 0)", contract_expr(x)),
         ExprKind::Unary(UnaryOp::Neg, x) => format!("(-{})", contract_expr(x)),
         ExprKind::Unary(UnaryOp::Not, x) => format!("(~{})", contract_expr(x)),
         ExprKind::Binary(op, l, r) => {

@@ -8,15 +8,20 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    BinOp, ERROR_CHAIN, Expr, FieldKind, InstrKind, Module, Place, Procedure, Step, Terminator,
-    Type, UnOp, Value, error_is,
+    BinOp, ERROR_CHAIN, Expr, FieldKind, InstrKind, Module, Place, Procedure, SliceRef, Step,
+    Terminator, Type, UnOp, Value, error_is,
 };
+
+/// Largest array the interpreter allocates.
+const MAX_ARRAY: usize = 1 << 16;
 
 /// Shared state: data fields plus the holder of each mutex.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct State {
     pub fields: BTreeMap<String, Value>,
     pub mutexes: BTreeMap<String, bool>,
+    /// Backing arrays of slices, by number. Never collected.
+    pub heap: BTreeMap<u32, Vec<Value>>,
 }
 
 impl State {
@@ -34,6 +39,68 @@ impl State {
             }
         }
         s
+    }
+
+    /// Set a field to a value from a contract, allocating its slices.
+    pub fn set(&mut self, field: &str, v: &Value) {
+        let v = self.install(v);
+        self.fields.insert(field.into(), v);
+    }
+
+    fn install(&mut self, v: &Value) -> Value {
+        match v {
+            Value::List(Some(items)) => Value::Slice(self.alloc(items.clone(), items.len())),
+            Value::Struct(fields) => Value::Struct(
+                fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), self.install(v)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    fn alloc(&mut self, items: Vec<Value>, len: usize) -> SliceRef {
+        if items.is_empty() {
+            return SliceRef::EMPTY;
+        }
+        let array = self.heap.keys().last().map_or(1, |k| k + 1);
+        let cap = items.len() as u32;
+        self.heap.insert(array, items);
+        SliceRef {
+            array,
+            offset: 0,
+            len: len as u32,
+            cap,
+        }
+    }
+
+    /// The value with every slice replaced by its contents.
+    pub fn deep(&self, v: &Value) -> Value {
+        match v {
+            Value::Slice(s) if s.array == 0 => Value::List(None),
+            Value::Slice(s) => Value::List(Some(
+                self.heap
+                    .get(&s.array)
+                    .map(|a| a[s.offset as usize..(s.offset + s.len) as usize].to_vec())
+                    .unwrap_or_default(),
+            )),
+            Value::Struct(fields) => Value::Struct(
+                fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), self.deep(v)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+}
+
+fn as_slice(v: &Value) -> Result<SliceRef, InterpError> {
+    match v {
+        Value::Slice(s) => Ok(*s),
+        Value::List(None) => Ok(SliceRef::NIL),
+        other => Err(InterpError::Type(format!("expected a slice, got {other}"))),
     }
 }
 
@@ -194,6 +261,25 @@ pub fn call(
                         }
                     }
                 }
+                InstrKind::MakeSlice {
+                    dst,
+                    elem,
+                    len,
+                    cap,
+                } => {
+                    let size = |e| -> Result<usize, InterpError> {
+                        let n = as_int(&eval(&frame, e)?)?;
+                        usize::try_from(n)
+                            .ok()
+                            .filter(|n| *n <= MAX_ARRAY)
+                            .ok_or_else(|| InterpError::Type(format!("array of {n} elements")))
+                    };
+                    let (len, cap) = (size(len)?, size(cap)?);
+                    let s = state.alloc(vec![Value::zero(elem); cap], len);
+                    frame.regs.insert(dst.clone(), Value::Slice(s));
+                }
+                // Only bounded backends stop here.
+                InstrKind::Bound { .. } => {}
                 InstrKind::PanicIf { cond, message } => {
                     if as_bool(&eval(&frame, cond)?)? {
                         return Ok(Outcome::Panicked {
@@ -226,7 +312,7 @@ pub fn call(
             Terminator::Return { values, .. } => {
                 let vals = values
                     .iter()
-                    .map(|v| eval(&frame, v))
+                    .map(|v| Ok(state.deep(&eval(&frame, v)?)))
                     .collect::<Result<Vec<_>, _>>()?;
                 return Ok(Outcome::Returned(vals));
             }
@@ -289,8 +375,19 @@ fn place_steps<'a>(frame: &Frame<'_>, place: &'a Place) -> Result<Vec<At<'a>>, I
     match place {
         Place::Field { .. } => Ok(vec![]),
         Place::Index { index, .. } => Ok(vec![At::Index(as_int(&eval(frame, index)?)?)]),
-        Place::Path { path, .. } => steps(frame, path),
+        Place::Path { path, .. } | Place::Elem { path, .. } => steps(frame, path),
     }
+}
+
+/// The array and position an element place denotes.
+fn elem_at(frame: &Frame<'_>, slice: &Expr, index: &Expr) -> Result<(u32, usize), InterpError> {
+    let s = as_slice(&eval(frame, slice)?)?;
+    let i = as_int(&eval(frame, index)?)?;
+    // `append` writes past the length but never past the capacity.
+    if i < 0 || i >= i128::from(s.cap) {
+        return Err(bad_step(&At::Index(i)));
+    }
+    Ok((s.array, s.offset as usize + i as usize))
 }
 
 fn select<'v>(mut v: &'v Value, path: &[At<'_>]) -> Result<&'v Value, InterpError> {
@@ -329,10 +426,14 @@ fn bad_step(at: &At<'_>) -> InterpError {
 }
 
 fn read_place(frame: &Frame<'_>, state: &State, place: &Place) -> Result<Value, InterpError> {
-    let base = state
-        .fields
-        .get(place.field())
-        .ok_or_else(|| InterpError::Type(format!("unknown field {}", place.field())))?;
+    let base = match place {
+        Place::Elem { slice, index, .. } => {
+            let (array, i) = elem_at(frame, slice, index)?;
+            state.heap.get(&array).and_then(|a| a.get(i))
+        }
+        _ => state.fields.get(place.field().unwrap_or_default()),
+    }
+    .ok_or_else(|| InterpError::Type("unknown place".into()))?;
     Ok(select(base, &place_steps(frame, place)?)?.clone())
 }
 
@@ -343,10 +444,14 @@ fn write_place(
     v: Value,
 ) -> Result<(), InterpError> {
     let path = place_steps(frame, place)?;
-    let base = state
-        .fields
-        .get_mut(place.field())
-        .ok_or_else(|| InterpError::Type(format!("unknown field {}", place.field())))?;
+    let base = match place {
+        Place::Elem { slice, index, .. } => {
+            let (array, i) = elem_at(frame, slice, index)?;
+            state.heap.get_mut(&array).and_then(|a| a.get_mut(i))
+        }
+        _ => state.fields.get_mut(place.field().unwrap_or_default()),
+    }
+    .ok_or_else(|| InterpError::Type("unknown place".into()))?;
     *select_mut(base, &path)? = v;
     Ok(())
 }
@@ -383,7 +488,49 @@ fn eval(frame: &Frame<'_>, e: &Expr) -> Result<Value, InterpError> {
             match op {
                 UnOp::Neg => Ok(Value::Int(wrap(-as_int(&v)?, ty)?)),
                 UnOp::Not => Ok(Value::Bool(!as_bool(&v)?)),
+                UnOp::Len => Ok(Value::Int(as_slice(&v)?.len.into())),
+                UnOp::Cap => Ok(Value::Int(as_slice(&v)?.cap.into())),
+                UnOp::IsNil => Ok(Value::Bool(as_slice(&v)?.array == 0)),
+                UnOp::ArrayId => Ok(Value::Int(as_slice(&v)?.array.into())),
+                UnOp::Offset => Ok(Value::Int(as_slice(&v)?.offset.into())),
             }
+        }
+        Expr::Reslice {
+            operand,
+            low,
+            high,
+            max,
+        } => {
+            let s = as_slice(&eval(frame, operand)?)?;
+            let int = |e| as_int(&eval(frame, e)?);
+            let (lo, hi, max) = (int(low)?, int(high)?, int(max)?);
+            if !(0 <= lo && lo <= hi && hi <= max && max <= i128::from(s.cap)) {
+                return Err(InterpError::Type(format!(
+                    "slice bounds {lo}:{hi}:{max} out of range (missing check)"
+                )));
+            }
+            Ok(Value::Slice(if s.array == 0 {
+                s
+            } else if lo == max {
+                SliceRef::EMPTY
+            } else {
+                SliceRef {
+                    array: s.array,
+                    offset: s.offset + lo as u32,
+                    len: (hi - lo) as u32,
+                    cap: (max - lo) as u32,
+                }
+            }))
+        }
+        Expr::GrowCap { cap, need, sizes } => {
+            let cap = as_int(&eval(frame, cap)?)?;
+            let need = as_int(&eval(frame, need)?)?;
+            let want = need.max(2 * cap);
+            let i = usize::try_from(want).ok();
+            Ok(Value::Int(
+                i.and_then(|i| sizes.get(i))
+                    .map_or(want, |n| i128::from(*n)),
+            ))
         }
         Expr::Project { operand, path } => {
             let v = eval(frame, operand)?;

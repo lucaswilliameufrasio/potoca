@@ -202,6 +202,9 @@ pub struct Exploration {
     pub depth: Option<u64>,
     /// Bound on the number of calls, when the run was bounded.
     pub max_calls: Option<u32>,
+    /// Longest slice explored, when some behaviour needed a longer one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_len: Option<u32>,
     /// Concurrent callers in the model.
     pub callers: u32,
     pub duration_ms: u128,

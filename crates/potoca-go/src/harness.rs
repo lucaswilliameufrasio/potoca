@@ -157,6 +157,14 @@ fn assign(s: &mut String, place: &str, v: &Value) {
                 assign(s, &format!("{place}.{k}"), it);
             }
         }
+        Value::List(None) => {}
+        Value::List(Some(items)) => {
+            let _ = writeln!(s, "\tpotocaHarnessMake(&{place}, {})", items.len());
+            for (j, it) in items.iter().enumerate() {
+                assign(s, &format!("{place}[{j}]"), it);
+            }
+        }
+        Value::Slice(_) => unreachable!("contracts give the contents of slices"),
         // Contracts cannot set errors: they start as nil.
         Value::Error(_) => {}
         Value::Int(i) => {
@@ -178,6 +186,10 @@ fn format_expr(ty: &Type, expr: &str) -> String {
         Type::Bool => format!("strconv.FormatBool(bool({expr}))"),
         Type::Error => format!("potocaHarnessErr({expr})"),
         Type::String { .. } => format!("potocaHarnessStr(string({expr}))"),
+        Type::Slice { elem } => format!(
+            "func() string {{ s := {expr}; if s == nil {{ return \"nil\" }}; parts := []string{{}}; for _, e := range s {{ parts = append(parts, {}) }}; return \"[\" + strings.Join(parts, \", \") + \"]\" }}()",
+            format_expr(elem, "e")
+        ),
         Type::Array { elem, .. } => format!(
             "func() string {{ parts := []string{{}}; for _, e := range {expr} {{ parts = append(parts, {}) }}; return \"[\" + strings.Join(parts, \", \") + \"]\" }}()",
             format_expr(elem, "e")
@@ -229,6 +241,10 @@ pub fn generate(
     let _ = writeln!(
         s,
         "func potocaHarnessStr(s string) string {{\n\tvar b strings.Builder\n\tb.WriteByte('\"')\n\tfor _, c := range s {{\n\t\tswitch {{\n\t\tcase c == '\"' || c == '\\\\':\n\t\t\tb.WriteByte('\\\\')\n\t\t\tb.WriteRune(c)\n\t\tcase c >= ' ' && c <= '~':\n\t\t\tb.WriteRune(c)\n\t\tdefault:\n\t\t\tfmt.Fprintf(&b, \"\\\\u{{%x}}\", c)\n\t\t}}\n\t}}\n\tb.WriteByte('\"')\n\treturn b.String()\n}}\n"
+    );
+    let _ = writeln!(
+        s,
+        "func potocaHarnessMake[T any](p *[]T, n int) {{ *p = make([]T, n) }}\n"
     );
     let _ = writeln!(
         s,

@@ -10,7 +10,7 @@ diagnostics without running TLC.
 
 | Area | Supported |
 |---|---|
-| State | Fields of the target struct: signed and unsigned integers of every width (`int`, `int8`…`int64`, `uint`…`uint64`, named integer types such as `type Status int`), `bool`, `string`, `error`, structs and fixed-size arrays of those (nested, but without errors or mutexes inside them), `sync.Mutex` |
+| State | Fields of the target struct: signed and unsigned integers of every width (`int`, `int8`…`int64`, `uint`…`uint64`, named integer types such as `type Status int`), `bool`, `string`, `error`, structs and fixed-size arrays of those (nested, but without errors or mutexes inside them), slices of those (not of other slices), `sync.Mutex` |
 | Methods | Pointer and value receivers, and methods promoted from embedded structs; parameters and results of the types above; named and multiple results |
 | Constants | Package-level constants of those types (usable in contracts) |
 | Strings | Opaque values: constants, copies, `==`, `!=` and `switch` ([ADR 0013](adr/0013-strings-structs-and-errors.md)) |
@@ -19,6 +19,7 @@ diagnostics without running TLC.
 | Control flow | `if`/`else`, `for` loops, `switch`, early `return`, `break`/`continue` (everything that compiles to SSA branches and φ-nodes) |
 | Arithmetic | `+ - * / %` with Go's wrapping, truncation and division-by-zero panic; unary `-`, `!`; comparisons; `&&`, `\|\|`; integer conversions |
 | Arrays | Indexing with Go's bounds-check panic; non-escaping local variables |
+| Slices | `nil` and empty, indexing, `a[i:j]` and `a[i:j:k]`, `len`, `append`, `copy`, `make`, literals, `range`, variadic calls, comparing with `nil`; shared backing arrays, growth and overlapping copies behave as in Go ([ADR 0012](adr/0012-bounded-collections.md)). A contract whose actions can make a slice longer must set `model.max_len` |
 | Calls | Static calls to methods and functions of the main module (any package, generic functions included) and to closures that are called or deferred where they are written, inlined with their call stack ([ADR 0011](adr/0011-static-calls-are-inlined.md)). Pointer arguments that denote the receiver, one of its fields, an array element, a mutex field or a local variable |
 | Defers | `defer` of any supported call, outside loops, in the action or in a callee: last in, first out, arguments evaluated by the `defer` statement, closures can change named results. In a loop: only `defer mu.Unlock()`, and only in a method under contract that defers nothing else |
 | Concurrency | `mu.Lock()` and `mu.Unlock()` on mutex fields of the receiver; concurrent callers via `model.callers` |
@@ -36,7 +37,9 @@ diagnostics without running TLC.
 | Copying or comparing a whole struct that has an unmodelled field (its other fields can be used), or copying more than 64 scalars | `go.unsupported.copy`, `go.unsupported.binop` |
 | Comparing two errors when neither is `nil` or a sentinel | `go.unsupported.error-compare` |
 | Other uses of `fmt.Errorf`, such as arguments with a `String` or `Error` method | `go.unsupported.errorf` |
-| Maps, slices, pointers, interfaces other than `error`, floats | `go.unmodelled.field`, `go.unsupported.access`, `go.unsupported.interface` |
+| Slices of slices or of errors; slicing an array that is a field or that is also used directly; slice parameters of an action (parameters of called functions are fine); conversions between strings and byte slices | `go.unmodelled.field`, `go.unsupported.slice`, `go.unsupported.param`, `go.unsupported.convert` |
+| `cap`, `clear`, `min`, `max` and other builtins | `go.unsupported.call` |
+| Maps, pointers, interfaces other than `error`, floats | `go.unmodelled.field`, `go.unsupported.access`, `go.unsupported.interface` |
 | Channels, `select`, goroutines started inside a method | `go.unsupported.channel`, `go.unsupported.instruction` |
 | Closures used as values (stored, passed, returned) | `go.unsupported.closure` |
 | `defer` in a loop, except as above | `go.unsupported.defer` |
@@ -70,8 +73,14 @@ results list as an assumption when a deferred call does more than unlock.
   sizes for the current `GOARCH`). Both supported platforms (amd64 and
   arm64) use 64 bits.
 
+- Go does not specify the capacity that `append` gives a new array. The model
+  uses what the Go runtime picks (`go.assumption.append`). The compiler may
+  pick another one for a slice that never leaves the function.
+- Callers do not modify a slice an action returns, nor read it while other
+  calls run (`go.assumption.returned-slice`).
+
 ## Roadmap
 
-V0.2 also widens the subset to slices and maps with bounded models, `sync.RWMutex` and `sync/atomic`
+V0.2 also widens the subset to maps, `sync.RWMutex` and `sync/atomic`
 ([ROADMAP.md](../ROADMAP.md)). A new construct ships with differential tests
 against compiled Go before it counts as supported.

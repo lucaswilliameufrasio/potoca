@@ -22,6 +22,7 @@ pub const CONTRACT_VERSION: u32 = 1;
 pub const MAX_DOMAIN: usize = 256;
 /// Upper bound on concurrent callers.
 pub const MAX_CALLERS: u32 = 8;
+const MAX_LEN: u32 = 32;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,6 +115,8 @@ pub struct ModelSpec {
     /// BOUNDED_VERIFIED instead of MODEL_CHECKED.
     #[serde(default)]
     pub max_calls: Option<u32>,
+    /// Longest slice explored.
+    pub max_len: Option<u32>,
 }
 
 fn one() -> u32 {
@@ -125,6 +128,7 @@ impl Default for ModelSpec {
         ModelSpec {
             callers: 1,
             max_calls: None,
+            max_len: None,
         }
     }
 }
@@ -247,6 +251,8 @@ pub struct Resolved {
     pub actions: Vec<ResolvedAction>,
     pub callers: u32,
     pub max_calls: Option<u32>,
+    /// Longest slice explored.
+    pub max_len: Option<u32>,
     pub invariants: Vec<ResolvedInvariant>,
     pub checks: Checks,
     pub assumptions: Vec<String>,
@@ -321,6 +327,12 @@ fn literal_value(lit: &Literal, ty: &Type, what: &str) -> Result<Value, String> 
                 .collect::<Result<_, String>>()
                 .map(Value::Struct)
         }
+        (Literal::List(items), Type::Slice { elem }) => items
+            .iter()
+            .enumerate()
+            .map(|(i, x)| literal_value(x, elem, &format!("{what}[{i}]")))
+            .collect::<Result<_, _>>()
+            .map(|v| Value::List(Some(v))),
         (_, Type::Error) => Err(format!(
             "{what}: error values cannot be set from a contract"
         )),
@@ -493,6 +505,11 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
     if c.model.max_calls == Some(0) {
         return Err(invalid("model.max_calls must be at least 1".into()));
     }
+    if c.model.max_len.is_some_and(|n| n == 0 || n > MAX_LEN) {
+        return Err(invalid(format!(
+            "model.max_len must be between 1 and {MAX_LEN}"
+        )));
+    }
 
     // Invariants.
     let mut invariants = Vec::new();
@@ -544,6 +561,7 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
         actions,
         callers: c.model.callers,
         max_calls: c.model.max_calls,
+        max_len: c.model.max_len,
         invariants,
         checks: c.checks.clone(),
         assumptions: c.assumptions.clone(),

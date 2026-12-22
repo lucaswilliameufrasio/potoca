@@ -27,6 +27,9 @@ that types cannot express and the version history.
   statement that made it. Do not emit a comparison of two errors unless one
   side is `nil` or a sentinel. `error_wrap` prepends its id to the wrapped
   chain, separated by ` <- `, and `error_is` looks for a sentinel in it.
+- **Slices are views of heap arrays.** Loading or storing a slice moves the
+  view; elements are reached with `elem` places. Emit `bound` before a slice
+  gets longer, so that bounded backends can stop there and say so.
 - **Panics end the program.** Set `defers_effects` on a procedure when the
   source language would still run code with effects after a panic.
 
@@ -37,4 +40,4 @@ The core accepts every version listed here.
 | Version | Change |
 |---|---|
 | 1 | First version (V0.1) |
-| 2 | Optional additions: `call` in spans, `calls` and `defers_effects` in procedures; `string` and `struct` types and values; `path` places and the `path` of `load_local` and `store_local`; the expressions `project`, `struct_lit`, `array_lit`, `error_wrap` and `error_is`; `%w` in the message of an error declaration. A version 1 module means the same under version 2. |
+| 2 | Optional additions: `call` in spans, `calls` and `defers_effects` in procedures; `string` and `struct` types and values; `path` places and the `path` of `load_local` and `store_local`; the expressions `project`, `struct_lit`, `array_lit`, `error_wrap` and `error_is`; `%w` in the message of an error declaration; the `slice` type, `elem` places, the instructions `make_slice` and `bound`, the expressions `reslice` and `grow_cap`, and the unary operators `len`, `cap`, `is_nil`, `array_id` and `offset`. A version 1 module means the same under version 2. |

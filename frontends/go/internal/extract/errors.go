@@ -65,7 +65,7 @@ type formatArg struct {
 }
 
 // markVarargs recognises the array the compiler builds for the variadic
-// argument of a fmt.Errorf call and marks its instructions as part of that
+// argument of a fmt.Errorf or append call and marks its instructions as part of that
 // call, which translates (or reports) every element.
 func (t *fnTranslator) markVarargs(v *ssa.Alloc) bool {
 	if v.Comment != "varargs" {
@@ -120,7 +120,9 @@ func (t *fnTranslator) markVarargs(v *ssa.Alloc) bool {
 	if !ok {
 		return false
 	}
-	if callee := call.Call.StaticCallee(); callee == nil || callee.String() != "fmt.Errorf" {
+	builtin, _ := call.Call.Value.(*ssa.Builtin)
+	isAppend := builtin != nil && builtin.Name() == "append" && call.Call.Args[0] != slice
+	if callee := call.Call.StaticCallee(); !isAppend && (callee == nil || callee.String() != "fmt.Errorf") {
 		return false
 	}
 	list := make([]formatArg, len(args))

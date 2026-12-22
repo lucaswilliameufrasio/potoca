@@ -16,7 +16,7 @@
 //! mul     := unary (('*'|'/'|'%') unary)*
 //! unary   := '-' unary | postfix
 //! postfix := primary ('[' expr ']' | '.' IDENT)*
-//! primary := INT | STRING | 'true' | 'false' | 'nil' | IDENT | '(' expr ')'
+//! primary := INT | STRING | 'len' '(' expr ')' | 'true' | 'false' | 'nil' | IDENT | '(' expr ')'
 //!          | ('forall'|'exists') IDENT 'in' add '..' add ':' expr
 //! ```
 //!
@@ -50,6 +50,10 @@ pub enum ExprKind {
     Index(Box<Expr>, Box<Expr>),
     /// A field of a struct value.
     Member(Box<Expr>, String),
+    /// Length of a slice.
+    Len(Box<Expr>),
+    /// `x == nil` for a slice.
+    IsNil(Box<Expr>),
     Unary(UnaryOp, Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
     Quant {
@@ -115,6 +119,7 @@ pub enum Ty {
     Array(Box<Ty>, u32),
     Str,
     Struct(String, Vec<(String, Ty)>),
+    Slice(Box<Ty>),
 }
 
 impl Ty {
@@ -125,6 +130,7 @@ impl Ty {
             Type::Error => Ty::Error,
             Type::Array { len, elem } => Ty::Array(Box::new(Ty::from_ir(elem)), *len),
             Type::String { .. } => Ty::Str,
+            Type::Slice { elem } => Ty::Slice(Box::new(Ty::from_ir(elem))),
             Type::Struct { name, fields } => Ty::Struct(
                 name.clone(),
                 fields
@@ -142,6 +148,7 @@ impl Ty {
             Ty::Error => "error".into(),
             Ty::Array(e, n) => format!("[{n}]{}", e.name()),
             Ty::Str => "string".into(),
+            Ty::Slice(e) => format!("[]{}", e.name()),
             Ty::Struct(n, _) if n.is_empty() => "struct".into(),
             Ty::Struct(n, _) => n.clone(),
         }
@@ -264,6 +271,7 @@ enum Syn {
     Ident(String),
     Index(Box<Node>, Box<Node>),
     Member(Box<Node>, String),
+    Len(Box<Node>),
     Unary(UnaryOp, Box<Node>),
     Binary(BinaryOp, Box<Node>, Box<Node>),
     Quant {
@@ -495,6 +503,15 @@ impl Parser {
                 syn: Syn::Str(s),
                 span,
             }),
+            Tok::Ident(name) if name == "len" && self.eat("(") => {
+                let e = self.implies()?;
+                let end = self.span();
+                self.expect(")")?;
+                Ok(Node {
+                    syn: Syn::Len(Box::new(e)),
+                    span: Self::join(span, end),
+                })
+            }
             Tok::Ident(name) => match name.as_str() {
                 "true" => Ok(Node {
                     syn: Syn::Bool(true),
@@ -622,6 +639,17 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprErro
             let ty = ty.clone();
             Ok(mk(ExprKind::Member(Box::new(b), name.clone()), ty))
         }
+        Syn::Len(x) => {
+            let e = check(x, m, scope)?;
+            match e.ty {
+                Ty::Slice(_) => Ok(mk(ExprKind::Len(Box::new(e)), Ty::Int)),
+                Ty::Array(_, n) => Ok(mk(ExprKind::Int(i128::from(n)), Ty::Int)),
+                _ => err(
+                    format!("a value of type {} has no length", e.ty.name()),
+                    x.span,
+                ),
+            }
+        }
         Syn::Ident(name) => {
             if scope.iter().any(|v| v == name) {
                 return Ok(mk(ExprKind::Var(name.clone()), Ty::Int));
@@ -670,7 +698,7 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprErro
         Syn::Index(base, idx) => {
             let b = check(base, m, scope)?;
             let i = check(idx, m, scope)?;
-            let Ty::Array(elem, _) = b.ty.clone() else {
+            let (Ty::Array(elem, _) | Ty::Slice(elem)) = b.ty.clone() else {
                 return err(
                     format!("cannot index a value of type {}", b.ty.name()),
                     base.span,
@@ -713,6 +741,20 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprErro
                     Ty::Bool
                 }
                 Eq | Ne => {
+                    if matches!(a.ty, Ty::Slice(_)) {
+                        if !matches!(b.kind, ExprKind::Nil) {
+                            return err(
+                                "slices can only be compared with nil; compare elements with forall",
+                                a.span,
+                            );
+                        }
+                        let is_nil = mk(ExprKind::IsNil(Box::new(a)), Ty::Bool);
+                        return Ok(if *op == Eq {
+                            is_nil
+                        } else {
+                            mk(ExprKind::Unary(UnaryOp::Not, Box::new(is_nil)), Ty::Bool)
+                        });
+                    }
                     if matches!(a.ty, Ty::Array(..)) {
                         return err(
                             "arrays cannot be compared; compare elements with forall",
@@ -791,6 +833,7 @@ pub enum Val {
     Array(Vec<Val>),
     Str(String),
     Struct(BTreeMap<String, Val>),
+    List(Option<Vec<Val>>),
 }
 
 impl Val {
@@ -801,6 +844,10 @@ impl Val {
             Value::Error(e) => Val::Error(e.clone()),
             Value::Array(items) => Val::Array(items.iter().map(Val::from_ir).collect()),
             Value::String(s) => Val::Str(s.clone()),
+            Value::List(items) => {
+                Val::List(items.as_ref().map(|v| v.iter().map(Val::from_ir).collect()))
+            }
+            Value::Slice(_) => unreachable!("contracts see the contents of slices"),
             Value::Struct(fields) => Val::Struct(
                 fields
                     .iter()
@@ -823,6 +870,11 @@ impl std::fmt::Display for Val {
                 write!(f, "[{}]", parts.join(", "))
             }
             Val::Str(s) => write!(f, "{}", potoca_ir::text::quote(s)),
+            Val::List(None) => write!(f, "nil"),
+            Val::List(Some(items)) => {
+                let parts: Vec<String> = items.iter().map(ToString::to_string).collect();
+                write!(f, "[{}]", parts.join(", "))
+            }
             Val::Struct(fields) => {
                 let parts: Vec<String> = fields.iter().map(|(k, v)| format!("{k}: {v}")).collect();
                 write!(f, "{{{}}}", parts.join(", "))
@@ -862,6 +914,14 @@ fn eval_in(
         ExprKind::Bool(b) => Ok(Val::Bool(*b)),
         ExprKind::Str(s) => Ok(Val::Str(s.clone())),
         ExprKind::Nil => Ok(Val::Error(None)),
+        ExprKind::Len(x) => match eval_in(x, st, env)? {
+            Val::List(items) => Ok(Val::Int(items.map_or(0, |v| v.len() as i128))),
+            other => Err(EvalError(format!("{other} has no length"))),
+        },
+        ExprKind::IsNil(x) => match eval_in(x, st, env)? {
+            Val::List(items) => Ok(Val::Bool(items.is_none())),
+            other => Err(EvalError(format!("{other} is not a slice"))),
+        },
         ExprKind::Member(b, name) => match eval_in(b, st, env)? {
             Val::Struct(mut fields) => fields
                 .remove(name)
@@ -881,7 +941,7 @@ fn eval_in(
             let base = eval_in(b, st, env)?;
             let idx = int(eval_in(i, st, env)?)?;
             match base {
-                Val::Array(items) => usize::try_from(idx)
+                Val::Array(items) | Val::List(Some(items)) => usize::try_from(idx)
                     .ok()
                     .and_then(|k| items.get(k).cloned())
                     .ok_or_else(|| {
@@ -977,6 +1037,8 @@ pub fn render(e: &Expr) -> String {
         ExprKind::Str(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
         ExprKind::Nil => "nil".into(),
         ExprKind::Member(b, name) => format!("{}.{name}", render(b)),
+        ExprKind::Len(x) => format!("len({})", render(x)),
+        ExprKind::IsNil(x) => format!("({} == nil)", render(x)),
         ExprKind::Field(f) | ExprKind::Constant(f, _) | ExprKind::Var(f) => f.clone(),
         ExprKind::Index(b, i) => format!("{}[{}]", render(b), render(i)),
         ExprKind::Unary(UnaryOp::Neg, x) => format!("-{}", render(x)),
@@ -1028,9 +1090,18 @@ pub fn pretty(e: &Expr) -> String {
                 if needs { format!("({s})") } else { s }
             }
             ExprKind::Unary(UnaryOp::Neg, x) => format!("-{}", go(x, 7, false)),
+            ExprKind::Unary(UnaryOp::Not, x) if matches!(x.kind, ExprKind::IsNil(_)) => {
+                let s = go(x, 0, false).replace(" == nil", " != nil");
+                if parent > 4 { format!("({s})") } else { s }
+            }
             ExprKind::Unary(UnaryOp::Not, x) => format!("!{}", go(x, 7, false)),
             ExprKind::Index(b, i) => format!("{}[{}]", go(b, 8, false), go(i, 0, false)),
             ExprKind::Member(b, name) => format!("{}.{name}", go(b, 8, false)),
+            ExprKind::Len(x) => format!("len({})", go(x, 0, false)),
+            ExprKind::IsNil(x) => {
+                let s = format!("{} == nil", go(x, 4, false));
+                if parent > 4 { format!("({s})") } else { s }
+            }
             ExprKind::Quant { .. } => {
                 format!("({})", render(e).trim_matches(|c| c == '(' || c == ')'))
             }
@@ -1044,7 +1115,7 @@ pub fn pretty(e: &Expr) -> String {
 /// indexed elements and arithmetic terms.
 pub fn interesting_terms(e: &Expr, out: &mut Vec<Expr>) {
     match &e.kind {
-        ExprKind::Field(_) | ExprKind::Index(..) | ExprKind::Member(..) => {
+        ExprKind::Field(_) | ExprKind::Index(..) | ExprKind::Member(..) | ExprKind::Len(_) => {
             if !out.iter().any(|x| render(x) == render(e)) {
                 out.push(e.clone());
             }
@@ -1064,14 +1135,14 @@ pub fn interesting_terms(e: &Expr, out: &mut Vec<Expr>) {
             interesting_terms(l, out);
             interesting_terms(r, out);
         }
-        ExprKind::Unary(_, x) => interesting_terms(x, out),
+        ExprKind::Unary(_, x) | ExprKind::IsNil(x) => interesting_terms(x, out),
         _ => {}
     }
 }
 
 fn atoms(e: &Expr, out: &mut Vec<Expr>) {
     match &e.kind {
-        ExprKind::Field(_) | ExprKind::Index(..) | ExprKind::Member(..) => {
+        ExprKind::Field(_) | ExprKind::Index(..) | ExprKind::Member(..) | ExprKind::Len(_) => {
             if !out.iter().any(|x| render(x) == render(e)) {
                 out.push(e.clone());
             }
@@ -1091,7 +1162,9 @@ pub fn has_free_vars(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Var(_) => true,
         ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => has_free_vars(a) || has_free_vars(b),
-        ExprKind::Unary(_, x) | ExprKind::Member(x, _) => has_free_vars(x),
+        ExprKind::Unary(_, x) | ExprKind::Member(x, _) | ExprKind::Len(x) | ExprKind::IsNil(x) => {
+            has_free_vars(x)
+        }
         ExprKind::Quant { .. } => false,
         _ => false,
     }
@@ -1109,7 +1182,9 @@ pub fn fields(e: &Expr, out: &mut Vec<String>) {
             fields(a, out);
             fields(b, out);
         }
-        ExprKind::Unary(_, x) | ExprKind::Member(x, _) => fields(x, out),
+        ExprKind::Unary(_, x) | ExprKind::Member(x, _) | ExprKind::Len(x) | ExprKind::IsNil(x) => {
+            fields(x, out)
+        }
         ExprKind::Quant { lo, hi, body, .. } => {
             fields(lo, out);
             fields(hi, out);
@@ -1192,6 +1267,56 @@ mod tests {
 
     fn ev(src: &str) -> Val {
         eval(&compile(src, &module()).unwrap(), &state()).unwrap()
+    }
+
+    #[test]
+    fn slices_have_a_length_and_can_be_nil() {
+        let mut m = module();
+        m.state.fields.push(Field {
+            name: "Jobs".into(),
+            kind: FieldKind::Data {
+                ty: Type::Slice {
+                    elem: Box::new(int()),
+                },
+            },
+            span: Span::default(),
+        });
+        let with = |v: Option<Vec<i128>>| {
+            let mut st = state();
+            let items = v.map(|v| v.into_iter().map(Value::Int).collect());
+            st.insert("Jobs".into(), Value::List(items));
+            st
+        };
+        let ev = |src: &str, st: &BTreeMap<String, Value>| eval(&compile(src, &m).unwrap(), st);
+        let (nil, some) = (with(None), with(Some(vec![4, 5])));
+        assert_eq!(ev("Jobs == nil", &nil), Ok(Val::Bool(true)));
+        assert_eq!(ev("len(Jobs)", &nil), Ok(Val::Int(0)));
+        assert_eq!(ev("Jobs == nil", &with(Some(vec![]))), Ok(Val::Bool(false)));
+        assert_eq!(
+            ev("forall i in 0..len(Jobs) - 1: Jobs[i] > 3", &some),
+            Ok(Val::Bool(true))
+        );
+        assert!(ev("Jobs[2] == 0", &some).is_err());
+        assert_eq!(ev("len(Seats)", &some), Ok(Val::Int(3)));
+        for src in [
+            "Jobs != nil",
+            "Open && Jobs == nil",
+            "!(Jobs != nil)",
+            "len(Jobs) + 1",
+        ] {
+            let e = compile(src, &m).unwrap();
+            assert_eq!(pretty(&compile(&pretty(&e), &m).unwrap()), pretty(&e));
+            assert_eq!(
+                ev(&pretty(&e), &some),
+                ev(src, &some),
+                "{src} printed as {}",
+                pretty(&e)
+            );
+        }
+        for bad in ["Jobs == Jobs", "len(Sold)", "Jobs", "len Jobs"] {
+            let r = compile(bad, &m);
+            assert!(r.is_err() || r.unwrap().ty != Ty::Bool, "{bad}");
+        }
     }
 
     #[test]

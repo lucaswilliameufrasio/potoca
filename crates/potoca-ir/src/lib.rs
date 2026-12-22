@@ -84,6 +84,10 @@ pub enum Type {
         name: String,
         fields: Vec<StructField>,
     },
+    /// A reference to a run of elements of an array in the heap (ADR 0012).
+    Slice {
+        elem: Box<Type>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -143,6 +147,7 @@ impl Type {
             Type::String { name: None } => "string".into(),
             Type::Struct { name, .. } if name.is_empty() => "struct".into(),
             Type::Struct { name, .. } => name.clone(),
+            Type::Slice { elem } => format!("[]{}", elem.describe()),
         }
     }
 }
@@ -159,6 +164,35 @@ pub enum Value {
     Array(Vec<Value>),
     String(String),
     Struct(BTreeMap<String, Value>),
+    /// The contents of a slice; `None` is a nil slice.
+    List(Option<Vec<Value>>),
+    /// A slice inside a running program: a view of a heap array.
+    Slice(SliceRef),
+}
+
+/// What a slice holds at run time. Array 0 is the nil slice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SliceRef {
+    pub array: u32,
+    pub offset: u32,
+    pub len: u32,
+    pub cap: u32,
+}
+
+impl SliceRef {
+    pub const NIL: SliceRef = SliceRef {
+        array: 0,
+        offset: 0,
+        len: 0,
+        cap: 0,
+    };
+    /// Not nil, but without room for any element, so its array is irrelevant.
+    pub const EMPTY: SliceRef = SliceRef {
+        array: u32::MAX,
+        offset: 0,
+        len: 0,
+        cap: 0,
+    };
 }
 
 impl Value {
@@ -175,6 +209,7 @@ impl Value {
                     .map(|f| (f.name.clone(), Value::zero(&f.ty)))
                     .collect(),
             ),
+            Type::Slice { .. } => Value::List(None),
         }
     }
 }
@@ -197,6 +232,25 @@ impl std::fmt::Display for Value {
                 write!(f, "]")
             }
             Value::String(s) => write!(f, "{}", text::quote(s)),
+            Value::List(None) => write!(f, "nil"),
+            Value::List(Some(items)) => {
+                write!(f, "[")?;
+                for (i, v) in items.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{v}")?;
+                }
+                write!(f, "]")
+            }
+            Value::Slice(s) => write!(
+                f,
+                "slice(array {}, {}..{}, cap {})",
+                s.array,
+                s.offset,
+                s.offset + s.len,
+                s.cap
+            ),
             Value::Struct(fields) => {
                 write!(f, "{{")?;
                 for (i, (k, v)) in fields.iter().enumerate() {
@@ -420,6 +474,13 @@ pub enum Place {
         field: String,
         path: Vec<Step>,
     },
+    /// `slice[index].path`: part of an element of a heap array.
+    Elem {
+        slice: Expr,
+        index: Expr,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        path: Vec<Step>,
+    },
 }
 
 pub fn step_indexes(path: &[Step]) -> Vec<&Expr> {
@@ -440,20 +501,27 @@ pub enum Step {
 }
 
 impl Place {
-    pub fn field(&self) -> &str {
+    /// The state field accessed; `None` for heap elements.
+    pub fn field(&self) -> Option<&str> {
         match self {
             Place::Field { field } | Place::Index { field, .. } | Place::Path { field, .. } => {
-                field
+                Some(field)
             }
+            Place::Elem { .. } => None,
         }
     }
 
-    /// Index expressions evaluated to reach the place.
+    /// Expressions evaluated to reach the place.
     pub fn indexes(&self) -> Vec<&Expr> {
         match self {
             Place::Field { .. } => vec![],
             Place::Index { index, .. } => vec![index],
             Place::Path { path, .. } => step_indexes(path),
+            Place::Elem { slice, index, path } => {
+                let mut v = vec![slice, index];
+                v.extend(step_indexes(path));
+                v
+            }
         }
     }
 }
@@ -492,6 +560,17 @@ pub enum InstrKind {
     RunDefers,
     /// Panic when `cond` holds (division by zero, index out of range, ...).
     PanicIf { cond: Expr, message: String },
+    /// Allocate a zeroed array of `cap` elements and point `dst` at its first
+    /// `len` (`0 <= len <= cap` is guaranteed by the frontend).
+    MakeSlice {
+        dst: String,
+        elem: Type,
+        len: Expr,
+        cap: Expr,
+    },
+    /// A collection is about to hold `len` elements. Bounded backends stop
+    /// exploring here when that exceeds their bound, and must say so.
+    Bound { len: Expr },
 }
 
 impl InstrKind {
@@ -504,6 +583,7 @@ impl InstrKind {
                 | InstrKind::Lock { .. }
                 | InstrKind::Unlock { .. }
                 | InstrKind::RunDefers
+                | InstrKind::MakeSlice { .. }
         )
     }
 }
@@ -582,6 +662,13 @@ pub enum BinOp {
 pub enum UnOp {
     Neg,
     Not,
+    /// Of a slice.
+    Len,
+    Cap,
+    IsNil,
+    /// Identity of the backing array; only comparisons are meaningful.
+    ArrayId,
+    Offset,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -629,6 +716,20 @@ pub enum Expr {
     /// Build an array from its elements.
     ArrayLit {
         elems: Vec<Expr>,
+    },
+    /// `operand[low:high:max]`; the frontend checks the bounds first.
+    Reslice {
+        operand: Box<Expr>,
+        low: Box<Expr>,
+        high: Box<Expr>,
+        max: Box<Expr>,
+    },
+    /// Capacity Go's `append` picks when `need` elements do not fit in `cap`.
+    /// `sizes[n]` is the capacity the allocator really gives for `n`.
+    GrowCap {
+        cap: Box<Expr>,
+        need: Box<Expr>,
+        sizes: Vec<u32>,
     },
     /// A new error made at `id` that wraps `inner` (Go `%w`). Wrapping `nil`
     /// wraps nothing.
@@ -785,6 +886,12 @@ fn validate_procedure(m: &Module, p: &Procedure) -> Result<(), ValidationError> 
                 | InstrKind::DeferUnlock { mutex } => check_mutex(m, p, mutex)?,
                 InstrKind::RunDefers => {}
                 InstrKind::PanicIf { cond, .. } => check_expr(m, p, cond)?,
+                InstrKind::MakeSlice { dst, len, cap, .. } => {
+                    check_reg(p, dst)?;
+                    check_expr(m, p, len)?;
+                    check_expr(m, p, cap)?;
+                }
+                InstrKind::Bound { len } => check_expr(m, p, len)?,
             }
         }
         match &b.term {
@@ -833,16 +940,14 @@ fn check_local(p: &Procedure, id: &str) -> Result<(), ValidationError> {
 }
 
 fn check_place(m: &Module, p: &Procedure, place: &Place) -> Result<(), ValidationError> {
-    let field = m
-        .field(place.field())
-        .ok_or_else(|| ValidationError::UnknownField {
-            proc: p.name.clone(),
-            field: place.field().into(),
-        })?;
-    if matches!(field.kind, FieldKind::Mutex) {
+    if let Some(name) = place.field()
+        && !m
+            .field(name)
+            .is_some_and(|f| matches!(f.kind, FieldKind::Data { .. }))
+    {
         return Err(ValidationError::UnknownField {
             proc: p.name.clone(),
-            field: place.field().into(),
+            field: name.into(),
         });
     }
     for i in place.indexes() {
@@ -891,6 +996,18 @@ fn check_expr(m: &Module, p: &Procedure, e: &Expr) -> Result<(), ValidationError
         | Expr::Convert { operand, .. }
         | Expr::ErrorWrap { inner: operand, .. }
         | Expr::ErrorIs { operand, .. } => check_expr(m, p, operand),
+        Expr::Reslice {
+            operand,
+            low,
+            high,
+            max,
+        } => [operand, low, high, max]
+            .into_iter()
+            .try_for_each(|e| check_expr(m, p, e)),
+        Expr::GrowCap { cap, need, .. } => {
+            check_expr(m, p, cap)?;
+            check_expr(m, p, need)
+        }
         Expr::Project { operand, path } => {
             check_expr(m, p, operand)?;
             step_indexes(path)

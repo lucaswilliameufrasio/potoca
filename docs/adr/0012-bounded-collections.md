@@ -21,12 +21,11 @@ also unbounded, while explicit-state model checking needs finite states.
   a new array. The spec leaves the new capacity open, so the frontend takes it
   from the runtime it is built with and records that as an assumption. `cap`
   itself is a diagnostic, because its value is not specified.
-- **Races** are compared per element type of the heap object's field of
-  origin where it is known, and otherwise between all accesses of objects with
-  the same element type. This can only report too much.
+- **Races** on elements are compared by address: array, position and struct
+  field. Slices that a call keeps to itself never race.
 - **Bounds are declared**: a contract whose actions can grow a collection
-  must set `model.max_len`. A behaviour that would exceed it is cut there. If
-  any behaviour was cut, every property is at best `BOUNDED_VERIFIED`, with
+  must set `model.max_len`; without it there is no verdict. A behaviour that
+  would exceed it is cut there. If any behaviour was cut, every property is at best `BOUNDED_VERIFIED`, with
   the bound in the message; if none was, the bound did not limit the result.
 - **Map iteration order is a choice** made at every step of the loop, and all
   choices are explored. Deleted entries are not visited, and entries added

@@ -100,6 +100,20 @@ impl Reader<'_> {
                 self.eat("]")?;
                 Some(Value::Array(items))
             }
+            Type::Slice { elem } => {
+                if self.eat("nil").is_some() {
+                    return Some(Value::List(None));
+                }
+                self.eat("[")?;
+                let mut items = Vec::new();
+                while self.eat("]").is_none() {
+                    if !items.is_empty() {
+                        self.eat(", ")?;
+                    }
+                    items.push(self.value(elem)?);
+                }
+                Some(Value::List(Some(items)))
+            }
             Type::Struct { fields, .. } => {
                 self.eat("{")?;
                 let mut out = BTreeMap::new();
@@ -167,5 +181,23 @@ mod tests {
         let v = Value::Array(vec![item("a, b}"), item("\"\\é")]);
         assert_eq!(parse(&v.to_string(), &ty), Some(v));
         assert_eq!(parse("[1]", &ty), None);
+    }
+
+    #[test]
+    fn nil_and_empty_slices_are_different() {
+        let ty = Type::Slice {
+            elem: Box::new(string()),
+        };
+        for v in [
+            Value::List(None),
+            Value::List(Some(vec![])),
+            Value::List(Some(vec![
+                Value::String("a".into()),
+                Value::String("]".into()),
+            ])),
+        ] {
+            assert_eq!(parse(&v.to_string(), &ty), Some(v));
+        }
+        assert_eq!(parse("[\"a\"", &ty), None);
     }
 }

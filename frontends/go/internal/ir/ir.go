@@ -132,6 +132,8 @@ func StructType(name string, fields []StructField) Obj {
 	return Obj{"kind": "struct", "name": name, "fields": fields}
 }
 
+func SliceType(elem Obj) Obj { return Obj{"kind": "slice", "elem": elem} }
+
 func StringType(name string) Obj {
 	o := Obj{"kind": "string"}
 	if name != "" {
@@ -162,6 +164,28 @@ func Binary(op string, ty, l, r Obj) Obj {
 }
 func Unary(op string, ty, x Obj) Obj { return Obj{"expr": "unary", "op": op, "ty": ty, "operand": x} }
 func Convert(to, x Obj) Obj          { return Obj{"expr": "convert", "to": to, "operand": x} }
+
+// Reslice is x[low:high:max]; the bounds must have been checked.
+func Reslice(x, low, high, max Obj) Obj {
+	return Obj{"expr": "reslice", "operand": x, "low": low, "high": high, "max": max}
+}
+
+// GrowCap is the capacity append picks when need elements do not fit in cap.
+func GrowCap(cap, need Obj, sizes []int) Obj {
+	return Obj{"expr": "grow_cap", "cap": cap, "need": need, "sizes": sizes}
+}
+
+// ElemPlace is slice[index] followed by path.
+func ElemPlace(slice, index Obj, path []Obj) Obj {
+	o := Obj{"place": "elem", "slice": slice, "index": index}
+	if len(path) > 0 {
+		o["path"] = path
+	}
+	return o
+}
+
+// NilSlice is the nil slice as a value.
+func NilSlice() Obj { return Obj{"kind": "list", "value": nil} }
 
 func Project(x Obj, path []Obj) Obj { return Obj{"expr": "project", "operand": x, "path": path} }
 func StructLit(ty Obj, fields []Obj) Obj {

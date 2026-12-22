@@ -20,6 +20,10 @@ uses [Semantic Versioning](https://semver.org/).
   for struct values. Comparing two errors when neither is `nil` or a sentinel
   is now a diagnostic: it was modelled as equal when both came from the same
   statement, which Go does not do.
+- Go: slices, with shared backing arrays, `append` growth, overlapping `copy`,
+  `nil` versus empty and bounds panics (ADR 0012). Contracts gain
+  `model.max_len`, `len(x)` and `x == nil`. Reaching the bound turns results
+  into `BOUNDED_VERIFIED`.
 - IR protocol 2 (additive; version 1 is still accepted), documented in
   `docs/ir.md`. Result steps gain an optional `call_stack`.
 - The source fingerprint covers the main-module packages the target imports,

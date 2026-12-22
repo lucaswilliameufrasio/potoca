@@ -53,7 +53,7 @@ pub struct Expected {
 fn canon_state(s: &State, p: &Prepared) -> BTreeMap<String, String> {
     s.fields
         .iter()
-        .map(|(k, v)| (k.clone(), harness::canon(v, &p.module)))
+        .map(|(k, v)| (k.clone(), harness::canon(&s.deep(v), &p.module)))
         .collect()
 }
 
@@ -72,11 +72,14 @@ pub fn normalize_panic(msg: &str) -> String {
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     // Go prints "[i] with length n" for i >= 0 but only "[i]" for negative
     // indices; the model records the length. Compare the panic kind.
-    const INDEX: &str = "runtime error: index out of range";
-    if out.starts_with(INDEX) {
-        INDEX.to_string()
-    } else {
-        out
+    // The same goes for the bounds and lengths of slices.
+    const KINDS: [&str; 2] = [
+        "runtime error: index out of range",
+        "runtime error: slice bounds out of range",
+    ];
+    match KINDS.iter().find(|k| out.starts_with(*k)) {
+        Some(kind) => kind.to_string(),
+        None => out,
     }
 }
 
@@ -88,7 +91,7 @@ pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Vec<(Vec<Call>, Vec<Exp
         let len = 1 + rng.below(max_len);
         let mut st = State::zero(&p.module);
         for (k, v) in &p.resolved.initial {
-            st.fields.insert(k.clone(), v.clone());
+            st.set(k, v);
         }
         let mut clocks: BTreeMap<String, i128> = p
             .resolved

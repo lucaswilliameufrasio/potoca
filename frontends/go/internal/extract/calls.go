@@ -25,6 +25,7 @@ type procBuilder struct {
 	// reported avoids repeating a diagnostic for each inlined copy.
 	reported map[string]bool
 	limitHit bool
+	temps    int
 	// sentinelRegs are the registers that always hold one sentinel.
 	sentinelRegs map[string]ir.Obj
 }
@@ -44,9 +45,14 @@ func (p *procBuilder) newLocal(name string, ty ir.Obj) string {
 // address is what a pointer value denotes. Pointers have no IR value: they
 // are resolved to the place they point at, or reported.
 type address struct {
-	root  bool     // the receiver itself
-	field string   // a data field of the receiver
-	path  []step   // projections inside field or local
+	root  bool   // the receiver itself
+	field string // a data field of the receiver
+	path  []step // projections inside field, local or element
+	// slice is set for heap arrays: the array itself when index is nil, or
+	// slice[index], evaluated by owner.
+	slice ir.Obj
+	index ssa.Value
+	owner *fnTranslator
 	mutex string   // a mutex field of the receiver
 	local string   // a local variable
 	cell  *address // a variable that holds a pointer and is assigned once
@@ -130,7 +136,7 @@ func (t *fnTranslator) call(cc *ssa.CallCommon, pos token.Pos, dsts [][]string, 
 			t.unsupported("go.unsupported.recover", "recover is not supported: the model stops at the first panic", pos)
 			return
 		}
-		t.unsupported("go.unsupported.call", fmt.Sprintf("builtin %s is not supported", b.Name()), pos)
+		t.builtin(b.Name(), cc, pos, dsts)
 		return
 	}
 	if cc.IsInvoke() {

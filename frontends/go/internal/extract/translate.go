@@ -129,6 +129,8 @@ func (t *fnTranslator) run() {
 			ty = ir.BoolType()
 		} else if ty["kind"] == "array" {
 			t.unsupported("go.unsupported.param", fmt.Sprintf("parameter %s: array parameters of an action are not supported", name), p.Pos())
+		} else if hasSlice(ty) {
+			t.unsupported("go.unsupported.param", fmt.Sprintf("parameter %s: slice parameters of an action are not supported yet", name), p.Pos())
 		} else if r := t.x.incomplete(p.Type()); r != "" {
 			t.unsupported("go.unsupported.param", fmt.Sprintf("parameter %s: %s", name, r), p.Pos())
 		}
@@ -143,6 +145,9 @@ func (t *fnTranslator) run() {
 			ty = ir.BoolType()
 		} else if r := t.x.incomplete(res.At(i).Type()); r != "" {
 			t.unsupported("go.unsupported.result", "result: "+r, t.fn.Pos())
+		} else if hasSlice(ty) {
+			t.x.assume("go.assumption.returned-slice", fmt.Sprintf(
+				"assumes callers of %s do not modify the slice it returns, nor read it while other calls run", t.b.proc.Name))
 		}
 		t.b.proc.Results = append(t.b.proc.Results, ty)
 	}
@@ -242,6 +247,14 @@ func (t *fnTranslator) classify(ins ssa.Instruction) {
 				t.unsupported("go.unsupported.alloc", "heap allocation (escaping value) is not supported: "+reason, v.Pos())
 			} else {
 				t.unsupported("go.unsupported.local", "local variable: "+reason, v.Pos())
+			}
+			return
+		}
+		if slicedArray(v) {
+			if t.copyable(elem, ty, v.Pos()) {
+				id := t.prefix + v.Name()
+				t.addRegister(id, ir.SliceType(ty["elem"].(ir.Obj)))
+				t.addrs[v] = &address{slice: ir.Reg(id)}
 			}
 			return
 		}
@@ -388,6 +401,13 @@ func (t *fnTranslator) instr(ins ssa.Instruction) {
 		if t.addrs[v].bad != "" {
 			return // reported at use
 		}
+		if _, ok := v.X.Type().Underlying().(*types.Slice); ok {
+			if idx, ok := t.operand(v.Index, ins); ok {
+				idxTy, _ := t.x.mapType(v.Index.Type())
+				t.checkIndex(idx, lenOf(t.addrs[v].slice), idxTy, "", ins)
+			}
+			return
+		}
 		// Go checks array bounds when the address is computed.
 		n := v.X.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array).Len()
 		t.boundsCheck(v.Index, n, ins)
@@ -410,7 +430,18 @@ func (t *fnTranslator) instr(ins ssa.Instruction) {
 			idx, ok := t.boundsCheck(v.Index, arr.Len(), ins)
 			return ir.IndexStep(idx), ok
 		})
+	case *ssa.MakeSlice:
+		t.makeSlice(v)
+	case *ssa.Slice:
+		t.reslice(v)
 	case *ssa.Alloc:
+		if a := t.addrs[v]; a != nil && a.slice != nil {
+			arr := v.Type().(*types.Pointer).Elem().Underlying().(*types.Array)
+			elem, _ := t.x.mapType(arr.Elem())
+			n := intConst(arr.Len())
+			t.emit("make_slice", v.Pos(), "dst", a.slice["id"], "elem", elem, "len", n, "cap", n)
+			return
+		}
 		// Locals are declared in pass 1. Go zeroes a fresh local.
 		if a := t.addrs[v]; a != nil && a.local != "" {
 			ty := t.b.proc.Locals[localIndex(a.local)].Ty
@@ -458,7 +489,7 @@ func (t *fnTranslator) instr(ins ssa.Instruction) {
 		case a != nil && a.bad != "":
 			t.unsupported("go.unsupported.access", a.bad, v.Pos())
 			return
-		case a == nil || (a.local == "" && a.field == "" && !a.root):
+		case a == nil || (a.local == "" && a.field == "" && !a.root && a.slice == nil):
 			t.unsupported("go.unsupported.store", fmt.Sprintf("store %q to this location is not supported", v.String()), v.Pos())
 			return
 		}
@@ -583,7 +614,7 @@ func (t *fnTranslator) unop(v *ssa.UnOp) {
 		switch {
 		case !hasReg:
 			t.unsupported("go.unsupported.load", fmt.Sprintf("load %q of type %s is not supported", v.String(), v.Type()), v.Pos())
-		case a != nil && (a.local != "" || a.field != "" || a.root):
+		case a != nil && (a.local != "" || a.field != "" || a.root || a.slice != nil):
 			t.load(dst, a, v.Type(), v)
 		default:
 			t.unsupported("go.unsupported.load", fmt.Sprintf("load %q is not supported", v.String()), v.Pos())
@@ -633,6 +664,20 @@ func (t *fnTranslator) binop(v *ssa.BinOp) {
 	}
 	if operandTy["kind"] != "int" && op != "eq" && op != "ne" {
 		t.unsupported("go.unsupported.binop", fmt.Sprintf("%q on type %s is not supported", v.String(), v.X.Type()), v.Pos())
+		return
+	}
+	if operandTy["kind"] == "slice" {
+		s := v.X
+		if c, ok := s.(*ssa.Const); ok && c.Value == nil {
+			s = v.Y // Go allows comparing slices with nil only
+		}
+		if e, ok := t.operand(s, v); ok {
+			e = ir.Unary("is_nil", ir.BoolType(), e)
+			if op == "ne" {
+				e = ir.Unary("not", ir.BoolType(), e)
+			}
+			t.emit("let", v.Pos(), "dst", dst, "value", e)
+		}
 		return
 	}
 	if isAggregate(operandTy) {

@@ -127,8 +127,8 @@ func newExtractor(opts Options, prog *Program) *extractor {
 		spkg:      prog.SSA,
 		fset:      prog.Target.Fset,
 		sentinels: map[*ssa.Global]sentinel{},
-		errorIDs:  map[string]bool{},
-		inlined:   map[*ssa.Function]bool{},
+		assumed:   map[string]bool{}, errorIDs: map[string]bool{},
+		inlined: map[*ssa.Function]bool{},
 	}
 }
 
@@ -161,6 +161,7 @@ type extractor struct {
 	sentinels map[*ssa.Global]sentinel
 	// errorIDs are the ids already declared in mod.Errors.
 	errorIDs map[string]bool
+	assumed  map[string]bool
 	// inlined collects every function whose body was copied into an action.
 	inlined map[*ssa.Function]bool
 }
@@ -354,7 +355,12 @@ func (x *extractor) mapType(t types.Type) (ir.Obj, string) {
 		if elem["kind"] == "error" {
 			return nil, fmt.Sprintf("type %s is not supported (errors inside arrays are not)", t)
 		}
+		if hasSlice(elem) {
+			return nil, fmt.Sprintf("type %s is not supported (slices inside arrays are not)", t)
+		}
 		return ir.ArrayType(u.Len(), elem), ""
+	case *types.Slice:
+		return x.sliceType(t, u.Elem())
 	case *types.Struct:
 		if n, ok := t.(*types.Named); ok && !x.inMainModule(n.Obj().Pkg()) {
 			return nil, fmt.Sprintf("type %s is declared outside the main module", t)
@@ -366,7 +372,7 @@ func (x *extractor) mapType(t types.Type) (ir.Obj, string) {
 }
 
 func unmodelled(t types.Type) string {
-	return fmt.Sprintf("type %s is not supported (only integers, bool, string, error, and structs and arrays of them)", t)
+	return fmt.Sprintf("type %s is not supported (only integers, bool, string, error, and structs, arrays and slices of them)", t)
 }
 
 func (x *extractor) collectFields() {

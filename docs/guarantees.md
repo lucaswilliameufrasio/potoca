@@ -27,7 +27,7 @@ declared, or about code that is not in the model.
 |---|---|---|
 | `PROVEN` | Holds for all inputs, no bound. *Not produced by V0.1* (needs a deductive backend). | 0 |
 | `MODEL_CHECKED` | Exhaustive over the finite model the contract defines. | 0 |
-| `BOUNDED_VERIFIED` | Exhaustive up to a bound on the number of calls (`model.max_calls`, or a bound Potoca added after a violation, which the message states). | 0 |
+| `BOUNDED_VERIFIED` | Exhaustive up to a bound on the number of calls (`model.max_calls`, or a bound Potoca added after a violation, which the message states) or on the length of slices (`model.max_len`, when some behaviour needed a longer one). | 0 |
 | `PROPERTY_TESTED` | Held on sampled executions (for example the `Conformance` differential test). Evidence, not proof. | 0 |
 | `VIOLATED` | A counterexample exists. Potoca says whether it is on the model only or **confirmed on the implementation** by replay. | 1 |
 | `INCONCLUSIVE` | No verdict: the model hit something it cannot represent faithfully (a TLC integer overflow, a value outside the type), or a check was vacuous. | 2 |

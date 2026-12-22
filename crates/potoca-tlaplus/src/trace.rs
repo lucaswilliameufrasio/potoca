@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use potoca_core::{CallFrame, Counterexample, SourceLocation, TraceState, TraceStep};
-use potoca_ir::{ERROR_CHAIN, Module, Span};
+use potoca_ir::{ERROR_CHAIN, FieldKind, Module, Span, Type};
 use serde_json::Value as J;
 
 use crate::codegen::{STRING_TAG, decode_text};
@@ -77,12 +77,79 @@ pub fn render(v: &J, module: &Module) -> String {
     }
 }
 
-fn fields(st: &J, module: &Module) -> BTreeMap<String, String> {
+/// Elements of a TLA+ sequence, however TLC dumped it.
+fn sequence(v: &J) -> Vec<&J> {
+    match v {
+        J::Array(items) => items.iter().collect(),
+        J::Object(map) => {
+            let mut items: Vec<(usize, &J)> = map
+                .iter()
+                .filter_map(|(k, v)| Some((k.parse().ok()?, v)))
+                .collect();
+            items.sort_by_key(|(k, _)| *k);
+            items.into_iter().map(|(_, v)| v).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Render a value of a known type, following slices into the heap.
+fn render_typed(v: &J, ty: &Type, heap: &J, module: &Module) -> String {
+    match (ty, v) {
+        (Type::Slice { .. }, J::String(_)) => "nil".into(),
+        (Type::Slice { elem }, _) => {
+            let int = |k: &str| v.get(k).and_then(J::as_i64);
+            let list = |items: &[&J]| {
+                let parts: Vec<String> = items
+                    .iter()
+                    .map(|x| render_typed(x, elem, heap, module))
+                    .collect();
+                format!("[{}]", parts.join(", "))
+            };
+            // A view, or its contents (in returned values).
+            let (Some(a), Some(o), Some(n)) = (int("a"), int("o"), int("n")) else {
+                return list(&sequence(v));
+            };
+            if a == 0 {
+                return "nil".into();
+            }
+            let arrays = sequence(heap);
+            let array = usize::try_from(a - 1)
+                .ok()
+                .and_then(|i| arrays.get(i))
+                .map(|x| sequence(x))
+                .unwrap_or_default();
+            let (o, n) = (o as usize, n as usize);
+            list(array.get(o..o + n).unwrap_or_default())
+        }
+        (Type::Struct { fields, .. }, J::Object(map)) => {
+            let mut sorted: Vec<_> = fields.iter().collect();
+            sorted.sort_by(|a, b| a.name.cmp(&b.name));
+            let parts: Vec<String> = sorted
+                .iter()
+                .map(|f| {
+                    let x = map.get(&f.name).unwrap_or(&J::Null);
+                    format!("{}: {}", f.name, render_typed(x, &f.ty, heap, module))
+                })
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        _ => render(v, module),
+    }
+}
+
+fn fields(st: &J, heap: &J, module: &Module) -> BTreeMap<String, String> {
     st.as_object()
         .map(|o| {
             o.iter()
                 .filter(|(k, _)| k.as_str() != "z_")
-                .map(|(k, v)| (k.clone(), render(v, module)))
+                .map(|(k, v)| {
+                    let text = match module.field(k).map(|f| &f.kind) {
+                        Some(FieldKind::Data { ty }) => render_typed(v, ty, heap, module),
+                        _ => render(v, module),
+                    };
+                    (k.clone(), text)
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -128,7 +195,11 @@ pub fn convert(
         .first()
         .ok_or_else(|| TraceError("empty trace".into()))?;
     let state_of = |o: &J| TraceState {
-        fields: fields(o.get("st").unwrap_or(&J::Null), module),
+        fields: fields(
+            o.get("st").unwrap_or(&J::Null),
+            o.get("hp").unwrap_or(&J::Null),
+            module,
+        ),
         callers: if multi_caller {
             callers(o.get("fr").unwrap_or(&J::Null))
         } else {
@@ -166,9 +237,21 @@ pub fn convert(
             }
         }
         let returned = if event == "return" {
-            last.get("ret")
-                .and_then(J::as_array)
-                .map(|vs| vs.iter().map(|v| render(v, module)).collect())
+            last.get("ret").and_then(J::as_array).map(|vs| {
+                let types = last
+                    .get("act")
+                    .and_then(J::as_str)
+                    .and_then(|a| module.procedure(a))
+                    .map(|p| p.results.as_slice())
+                    .unwrap_or_default();
+                vs.iter()
+                    .enumerate()
+                    .map(|(i, v)| match types.get(i) {
+                        Some(ty) => render_typed(v, ty, &J::Null, module),
+                        None => render(v, module),
+                    })
+                    .collect()
+            })
         } else {
             None
         };

@@ -389,8 +389,14 @@ fn check_properties(
         let names: Vec<&str> = remaining.iter().map(|x| x.tla_name.as_str()).collect();
         let prune: Vec<&str> = pruned.iter().map(String::as_str).collect();
         let cfg = model.cfg_pruned(&names, &prune);
-        let conditional = (!pruned_labels.is_empty() || raced).then(|| {
+        let cut = summary.exploration.max_len;
+        let conditional = (!pruned_labels.is_empty() || raced || cut.is_some()).then(|| {
             let mut parts = Vec::new();
+            if let Some(n) = cut {
+                parts.push(format!(
+                    "some behaviours need a slice longer than model.max_len = {n} and were explored only up to that point"
+                ));
+            }
             if !pruned_labels.is_empty() {
                 let mut m = format!(
                     "checked on every behaviour up to the point where it first violates {}",
@@ -465,6 +471,13 @@ fn check_properties(
                 for prop in remaining.drain(..) {
                     results.push(prop_result(p, &prop, success, conditional.clone(), None));
                 }
+            }
+            Outcome::Violated { invariant, .. } if invariant == BOUND => {
+                // Not a defect: behaviours that need longer slices were cut,
+                // so nothing below is exhaustive.
+                remaining.retain(|x| x.tla_name != invariant);
+                summary.exploration.max_len = r.max_len;
+                success = Status::BoundedVerified;
             }
             Outcome::Violated { invariant, trace } => {
                 let Some(idx) = remaining.iter().position(|x| x.tla_name == invariant) else {
@@ -550,7 +563,12 @@ fn check_properties(
             }
         }
     }
+    // It says how far the others reach; it is not a verdict of its own.
+    results.retain(|x| x.name != BOUND);
 }
+
+/// The property that tells whether `model.max_len` cut anything.
+const BOUND: &str = "WithinBound";
 
 fn builtin_message(name: &str, cx: &Counterexample) -> String {
     let last = cx.steps.last();
@@ -597,6 +615,7 @@ fn prop_result(
                 .map(|i| i.source.clone()),
         ),
         PropertyKind::Builtin(b) => (b.to_string(), "builtin", None),
+        PropertyKind::Bound => (BOUND.to_string(), "builtin", None),
         PropertyKind::Witness(a) => (format!("ActionEffective({a})"), "vacuity", None),
     };
     let location = match &prop.kind {
@@ -728,7 +747,7 @@ fn collect_literals(e: &expr::Expr, out: &mut Vec<i128>) {
             collect_literals(a, out);
             collect_literals(b, out);
         }
-        Unary(_, x) | Member(x, _) => collect_literals(x, out),
+        Unary(_, x) | Member(x, _) | Len(x) | IsNil(x) => collect_literals(x, out),
         Quant { lo, hi, body, .. } => {
             collect_literals(lo, out);
             collect_literals(hi, out);
@@ -746,7 +765,7 @@ fn collect_strings(e: &expr::Expr, out: &mut Vec<String>) {
             collect_strings(a, out);
             collect_strings(b, out);
         }
-        Unary(_, x) | Member(x, _) => collect_strings(x, out),
+        Unary(_, x) | Member(x, _) | Len(x) | IsNil(x) => collect_strings(x, out),
         Quant { body, .. } => collect_strings(body, out),
         _ => {}
     }
@@ -779,6 +798,7 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
         exploration: Exploration {
             callers: r.callers,
             max_calls: r.max_calls,
+            max_len: None,
             ..Default::default()
         },
         notes: Vec::new(),
@@ -819,6 +839,7 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
             // the generator refuses is outside what Potoca supports.
             let (name, status) = match e {
                 codegen::GenError::OutOfRange { .. } => ("integer range", Status::Inconclusive),
+                codegen::GenError::NoLengthBound(_) => ("slice length", Status::Inconclusive),
                 _ => ("translation", Status::Unsupported),
             };
             properties.push(PropertyResult {
@@ -912,6 +933,12 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
     }
 
     let mut assumptions = assumptions(p);
+    if let Some(n) = summary.exploration.max_len {
+        assumptions.retain(|a| !a.starts_with("Exploration is exhaustive"));
+        assumptions.push(format!(
+            "Exploration is bounded to slices of {n} elements: behaviours that need longer ones were not checked past that point."
+        ));
+    }
     assumptions.extend(summary.notes);
     summary.exploration.duration_ms = started.elapsed().as_millis();
     let status = ContractResult::aggregate(&properties);

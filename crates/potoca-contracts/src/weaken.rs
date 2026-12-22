@@ -199,6 +199,19 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
         ),
         _ => {}
     }
+    match (old.model.max_len, new.model.max_len) {
+        (Some(a), Some(b)) if b < a => push(
+            Impact::Weakening,
+            format!("slice length bound reduced from {a} to {b}"),
+        ),
+        (Some(a), Some(b)) if b > a => push(
+            Impact::Strengthening,
+            format!("slice length bound increased from {a} to {b}"),
+        ),
+        (None, Some(n)) => push(Impact::Modified, format!("slice length bound {n} added")),
+        (Some(n), None) => push(Impact::Modified, format!("slice length bound {n} removed")),
+        _ => {}
+    }
 
     for inv in &old.invariants {
         match new.invariants.iter().find(|n| n.name == inv.name) {
@@ -354,6 +367,15 @@ invariants:
             "{cs:?}"
         );
         assert!(cs.iter().any(|c| c.what.contains("Quota")), "{cs:?}");
+    }
+
+    #[test]
+    fn a_shorter_length_bound_is_a_weakening() {
+        let old = BASE.replace("callers: 2", "callers: 2, max_len: 4");
+        let new = old.replace("max_len: 4", "max_len: 2");
+        let cs = diff(&parse("a", &old).unwrap(), &parse("b", &new).unwrap());
+        assert_eq!(cs.len(), 1);
+        assert_eq!(cs[0].impact, Impact::Weakening, "{cs:?}");
     }
 
     #[test]

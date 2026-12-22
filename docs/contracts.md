@@ -62,13 +62,14 @@ assumptions:                         # recorded in every result, not checked
 | `target.language` | yes | `go` in V0.1. |
 | `target.package` | yes | One Go package, as a `go list` pattern relative to the project root. |
 | `target.type` | yes | Struct type. Its methods are the actions. |
-| `initial` | no | Initial field values: integers, booleans, strings, lists (for arrays) or maps (for structs, `Quota: { Tier: gold, Max: 2 }`). Unlisted fields start at Go's zero value, as they would after `var x T`. |
+| `initial` | no | Initial field values: integers, booleans, strings, lists (for arrays and slices) or maps (for structs, `Quota: { Tier: gold, Max: 2 }`). Unlisted fields start at Go's zero value, as they would after `var x T`. |
 | `actions` | yes | Methods clients can call. A bare name, or `{name, params}`. |
 | `actions[].params.<p>.range` | | `[lo, hi]`, both inclusive. |
 | `actions[].params.<p>.values` | | An explicit list of values. |
 | `actions[].params.<p>.clock` | | Name of a clock. Across calls, the values of every parameter on the same clock never decrease. Clock parameters must be integers and share one domain. |
 | `model.callers` | no | Number of concurrent callers, 1 (default) to 8. With more than one, every interleaving of field accesses is explored. |
 | `model.max_calls` | no | Bound on the total number of calls. Results become `BOUNDED_VERIFIED`. |
+| `model.max_len` | when a slice can grow | Longest slice explored, 1 to 32. A behaviour that needs a longer one is cut there. If that happens, results become `BOUNDED_VERIFIED`; if it never does, the bound changes nothing. |
 | `invariants[]` | no | `name` (an identifier), `assert` (an expression), optional `description`. |
 | `checks` | no | Turn built-in properties off. Turning one off counts as weakening the contract. |
 | `assumptions` | no | Facts about the environment the verification relies on. They are listed in results. |
@@ -84,7 +85,8 @@ Invariants use a small, typed, side-effect-free language:
 | Syntax | Meaning |
 |---|---|
 | `Sold`, `Capacity` | A field of the target type, or a package constant |
-| `Seats[2]`, `Seats[s]` | Array element |
+| `Seats[2]`, `Seats[s]` | Element of an array or slice |
+| `len(Jobs)`, `Jobs == nil` | Length of a slice or array; whether a slice is nil |
 | `Quota.Max`, `Rows[0].Name` | Field of a struct |
 | `42`, `-1`, `true`, `false`, `"open"` | Literals. In strings, only `\"` and `\\` are escapes. |
 | `+ - * / %` | Integer arithmetic, unbounded. Division truncates toward zero, and the divisor must be a non-zero literal. |

@@ -321,9 +321,13 @@ pub fn contract(r: &ContractResult, st: &Style, verbose: bool, detailed: bool) -
                 .map(|v| v.to_string())
                 .unwrap_or("?".into()),
             e.depth.map(|v| v.to_string()).unwrap_or("?".into()),
-            match e.max_calls {
-                Some(n) => format!("bounded to {n} calls"),
-                None => "exhaustive".into(),
+            match (e.max_calls, e.max_len) {
+                (Some(n), None) => format!("bounded to {n} calls"),
+                (None, Some(m)) => format!("bounded to slices of {m} elements"),
+                (Some(n), Some(m)) => {
+                    format!("bounded to {n} calls and to slices of {m} elements")
+                }
+                (None, None) => "exhaustive".into(),
             },
             e.callers,
             e.duration_ms as f64 / 1000.0
