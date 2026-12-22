@@ -137,3 +137,191 @@ func TestExamplesTicketsDiscovery(t *testing.T) {
 		t.Errorf("golden mismatch for %s:\n--- want ---\n%s\n--- got ---\n%s", goldenPath, want, got)
 	}
 }
+
+func TestTypeCheckErrorFails(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/broken\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "broken.go"), []byte("package broken\nvar x int = \"not an int\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Run(Options{Dir: dir, Patterns: []string{"./..."}})
+	if err == nil {
+		t.Fatal("expected error when package fails to type-check")
+	}
+}
+
+func TestEdgeCasesAndSupportBranches(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/edges\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src := `package edges
+
+import (
+	"sync"
+	"time"
+)
+
+type LockAlias = sync.Mutex
+
+// GenericSingle has 1 type parameter -> unsupported.
+type GenericSingle[T any] struct {
+	mu sync.Mutex
+	v  T
+}
+
+func (g *GenericSingle[T]) Set(v T) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.v = v
+}
+
+// GenericPair has 2 type parameters -> unsupported.
+type GenericPair[K comparable, V any] struct {
+	mu sync.Mutex
+	k  K
+	v  V
+}
+
+func (g *GenericPair[K, V]) Put(k K, v V) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.k, g.v = k, v
+}
+
+// ValueOnlyMutex has only value-receiver methods -> unsupported.
+type ValueOnlyMutex struct {
+	mu sync.Mutex
+	N  int
+}
+
+func (v ValueOnlyMutex) Read() int { return v.N }
+
+// MutexNoMethods has no methods at all -> unsupported.
+type MutexNoMethods struct {
+	mu LockAlias
+	N  int
+}
+
+// StringConcatNegative concatenates a string while decrementing an int; must not be counter_stock.
+type StringConcatNegative struct {
+	Buf  string
+	Left int
+}
+
+func (s *StringConcatNegative) Append(chunk string) {
+	s.Buf += chunk
+	s.Left -= len(chunk)
+}
+
+// Rebalancer moves units in both directions in one method -> counter_stock.
+type Rebalancer struct {
+	Primary   int
+	Secondary int
+}
+
+func (r *Rebalancer) Shift(dir bool, n int) {
+	if dir {
+		r.Primary -= n
+		r.Secondary += n
+	} else {
+		r.Secondary -= n
+		r.Primary += n
+	}
+}
+
+// ArgTimeCheck uses now.After(t.ExpiresAt) -> time_expiry.
+type ArgTimeCheck struct {
+	ExpiresAt time.Time
+}
+
+func (a *ArgTimeCheck) Valid(now time.Time) bool {
+	return !now.After(a.ExpiresAt)
+}
+
+// AliasedRecv defines methods via a type alias -> supported.
+type AliasedRecv struct {
+	mu sync.Mutex
+	X  int
+}
+type aliasedTarget = AliasedRecv
+
+func (a *aliasedTarget) Touch() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.X++
+}
+
+// EmbeddedMutex uses promoted Lock/Unlock calls -> mutex with methods recorded.
+type EmbeddedMutex struct {
+	sync.Mutex
+	X int
+}
+
+func (e *EmbeddedMutex) Bump() {
+	e.Lock()
+	defer e.Unlock()
+	e.X++
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "edges.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Run(Options{Dir: dir, Patterns: []string{"./..."}})
+	if err != nil {
+		t.Fatalf("discover failed: %v", err)
+	}
+	byType := map[string]Candidate{}
+	for _, c := range rep.Candidates {
+		byType[c.Type] = c
+	}
+
+	// Negative: string concatenation + int decrement must not produce counter_stock.
+	if c, ok := byType["StringConcatNegative"]; ok {
+		t.Errorf("false positive StringConcatNegative reported as %s: %s", c.Category, c.Reason)
+	}
+
+	// Generic structs (1 and 2 type params) must be unsupported with generic note.
+	for _, name := range []string{"GenericSingle", "GenericPair"} {
+		c, ok := byType[name]
+		if !ok {
+			t.Errorf("expected %s to be discovered", name)
+			continue
+		}
+		if c.Support != "unsupported" {
+			t.Errorf("%s: expected unsupported, got %q", name, c.Support)
+		}
+	}
+
+	// Value-receiver-only and no-methods mutex structs must be unsupported.
+	if c, ok := byType["ValueOnlyMutex"]; !ok || c.Support != "unsupported" {
+		t.Errorf("ValueOnlyMutex: expected unsupported, got %+v", c)
+	}
+	if c, ok := byType["MutexNoMethods"]; !ok || c.Support != "unsupported" {
+		t.Errorf("MutexNoMethods: expected unsupported, got %+v", c)
+	}
+
+	// Bidirectional transfer detected as counter_stock and supported.
+	if c, ok := byType["Rebalancer"]; !ok || c.Category != "counter_stock" || c.Support != "supported" {
+		t.Errorf("Rebalancer: expected supported counter_stock, got %+v", c)
+	}
+
+	// now.After(a.ExpiresAt) detected as time_expiry.
+	if c, ok := byType["ArgTimeCheck"]; !ok || c.Category != "time_expiry" {
+		t.Errorf("ArgTimeCheck: expected time_expiry, got %+v", c)
+	}
+
+	// Type alias receiver & aliased mutex field detected and supported.
+	if c, ok := byType["AliasedRecv"]; !ok || c.Category != "mutex" || c.Support != "supported" {
+		t.Errorf("AliasedRecv: expected supported mutex, got %+v", c)
+	}
+
+	// Embedded sync.Mutex promoted Lock/Unlock records Bump in match methods.
+	if c, ok := byType["EmbeddedMutex"]; !ok {
+		t.Errorf("EmbeddedMutex: expected discovery")
+	} else if len(c.Matches) == 0 || len(c.Matches[0].Methods) != 1 || c.Matches[0].Methods[0] != "Bump" {
+		t.Errorf("EmbeddedMutex: expected promoted method Bump in mutex match, got %+v", c.Matches)
+	}
+}

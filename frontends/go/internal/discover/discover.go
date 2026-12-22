@@ -252,20 +252,26 @@ type transferInfo struct {
 	to     []string
 }
 
+type methodEntry struct {
+	decl  *ast.FuncDecl
+	isPtr bool
+}
+
 func analysePackage(absDir string, pkg *packages.Package) []Candidate {
-	// Map struct type name -> all method AST declarations in this package.
-	methodsByType := map[string][]*ast.FuncDecl{}
+	// Map struct *types.TypeName -> all method AST declarations in this package,
+	// resolved via go/types so type aliases and parenthesized receivers work.
+	methodsByType := map[*types.TypeName][]methodEntry{}
 	for _, f := range pkg.Syntax {
 		for _, decl := range f.Decls {
 			fd, ok := decl.(*ast.FuncDecl)
 			if !ok || fd.Recv == nil || fd.Body == nil || len(fd.Recv.List) != 1 {
 				continue
 			}
-			recvName := receiverTypeName(fd.Recv.List[0].Type)
-			if recvName == "" {
+			tn, isPtr := resolveMethodReceiver(pkg, fd)
+			if tn == nil {
 				continue
 			}
-			methodsByType[recvName] = append(methodsByType[recvName], fd)
+			methodsByType[tn] = append(methodsByType[tn], methodEntry{decl: fd, isPtr: isPtr})
 		}
 	}
 
@@ -288,7 +294,7 @@ func analysePackage(absDir string, pkg *packages.Package) []Candidate {
 		if !ok {
 			continue
 		}
-		sum := summarizeStruct(pkg, tn, named, st, methodsByType[name])
+		sum := summarizeStruct(pkg, tn, named, st, methodsByType[tn])
 		matches := evaluateHeuristics(pkg, sum)
 		if len(matches) == 0 {
 			continue
@@ -317,23 +323,26 @@ func analysePackage(absDir string, pkg *packages.Package) []Candidate {
 	return out
 }
 
-func receiverTypeName(expr ast.Expr) string {
-	if star, ok := expr.(*ast.StarExpr); ok {
-		expr = star.X
+func resolveMethodReceiver(pkg *packages.Package, fd *ast.FuncDecl) (*types.TypeName, bool) {
+	fn, ok := pkg.TypesInfo.Defs[fd.Name].(*types.Func)
+	if !ok || fn == nil {
+		return nil, false
 	}
-	switch t := expr.(type) {
-	case *ast.Ident:
-		return t.Name
-	case *ast.IndexExpr:
-		if id, ok := t.X.(*ast.Ident); ok {
-			return id.Name
-		}
-	case *ast.IndexListExpr:
-		if id, ok := t.X.(*ast.Ident); ok {
-			return id.Name
-		}
+	sig, ok := fn.Type().(*types.Signature)
+	if !ok || sig.Recv() == nil {
+		return nil, false
 	}
-	return ""
+	t := types.Unalias(sig.Recv().Type())
+	isPtr := false
+	if ptr, ok := t.(*types.Pointer); ok {
+		isPtr = true
+		t = types.Unalias(ptr.Elem())
+	}
+	named, ok := t.(*types.Named)
+	if !ok {
+		return nil, false
+	}
+	return named.Obj(), isPtr
 }
 
 func summarizeStruct(
@@ -341,7 +350,7 @@ func summarizeStruct(
 	tn *types.TypeName,
 	named *types.Named,
 	st *types.Struct,
-	decls []*ast.FuncDecl,
+	entries []methodEntry,
 ) *structSummary {
 	sum := &structSummary{
 		typeName:    tn,
@@ -356,13 +365,14 @@ func summarizeStruct(
 		sum.fieldOrder = append(sum.fieldOrder, f.Name())
 	}
 
-	sort.Slice(decls, func(i, j int) bool {
-		return decls[i].Name.Name < decls[j].Name.Name
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].decl.Name.Name < entries[j].decl.Name.Name
 	})
-	for _, fd := range decls {
+	for _, entry := range entries {
+		fd := entry.decl
 		mname := fd.Name.Name
 		sum.methodDecls[mname] = fd
-		if _, isPtr := fd.Recv.List[0].Type.(*ast.StarExpr); isPtr {
+		if entry.isPtr {
 			sum.ptrMethods = append(sum.ptrMethods, mname)
 		} else {
 			sum.valMethods = append(sum.valMethods, mname)
@@ -435,6 +445,25 @@ func inspectMethod(
 
 	methodDec := map[string]bool{}
 	methodInc := map[string]bool{}
+	isTransferCandidate := func(t types.Type) bool {
+		return isIntOrIntArray(t) && len(enumConstantsFor(t)) < 2
+	}
+	recordArith := func(fu *fieldUsage, isInc bool) {
+		if !isNumeric(fu.field.Type()) && !isIntOrIntArray(fu.field.Type()) {
+			return
+		}
+		if isInc {
+			fu.arithInc[method] = true
+			if isTransferCandidate(fu.field.Type()) {
+				methodInc[fu.name] = true
+			}
+		} else {
+			fu.arithDec[method] = true
+			if isTransferCandidate(fu.field.Type()) {
+				methodDec[fu.name] = true
+			}
+		}
+	}
 
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		switch stmt := n.(type) {
@@ -446,23 +475,11 @@ func inspectMethod(
 		case *ast.IncDecStmt:
 			if fu := fieldOf(stmt.X); fu != nil {
 				fu.writes[method] = true
-				if stmt.Tok == token.INC {
-					fu.arithInc[method] = true
-					methodInc[fu.name] = true
-				} else {
-					fu.arithDec[method] = true
-					methodDec[fu.name] = true
-				}
+				recordArith(fu, stmt.Tok == token.INC)
 			} else if fu := indexedFieldOf(stmt.X); fu != nil {
 				fu.writes[method] = true
 				fu.arrayIndexWrite[method] = true
-				if stmt.Tok == token.INC {
-					fu.arithInc[method] = true
-					methodInc[fu.name] = true
-				} else {
-					fu.arithDec[method] = true
-					methodDec[fu.name] = true
-				}
+				recordArith(fu, stmt.Tok == token.INC)
 			}
 
 		case *ast.AssignStmt:
@@ -475,11 +492,9 @@ func inspectMethod(
 					fu.writes[method] = true
 					switch stmt.Tok {
 					case token.ADD_ASSIGN:
-						fu.arithInc[method] = true
-						methodInc[fu.name] = true
+						recordArith(fu, true)
 					case token.SUB_ASSIGN:
-						fu.arithDec[method] = true
-						methodDec[fu.name] = true
+						recordArith(fu, false)
 					case token.ASSIGN:
 						if rhs != nil {
 							if cv, ok := isConstExpr(rhs); ok {
@@ -489,11 +504,9 @@ func inspectMethod(
 							if bin, ok := unwrapParens(rhs).(*ast.BinaryExpr); ok {
 								if fieldOf(bin.X) == fu || fieldOf(bin.Y) == fu {
 									if bin.Op == token.ADD {
-										fu.arithInc[method] = true
-										methodInc[fu.name] = true
+										recordArith(fu, true)
 									} else if bin.Op == token.SUB {
-										fu.arithDec[method] = true
-										methodDec[fu.name] = true
+										recordArith(fu, false)
 									}
 								}
 							}
@@ -506,11 +519,9 @@ func inspectMethod(
 					} else {
 						fu.arrayIndexWrite[method] = true
 						if stmt.Tok == token.ADD_ASSIGN {
-							fu.arithInc[method] = true
-							methodInc[fu.name] = true
+							recordArith(fu, true)
 						} else if stmt.Tok == token.SUB_ASSIGN {
-							fu.arithDec[method] = true
-							methodDec[fu.name] = true
+							recordArith(fu, false)
 						}
 					}
 				}
@@ -569,10 +580,11 @@ func inspectMethod(
 
 		case *ast.CallExpr:
 			// Check method calls on fields: recv.mu.Lock(), recv.mu.RLock(),
-			// recv.expiresAt.Before(now), recv.counter.Add(1), etc.
+			// recv.expiresAt.Before(now), recv.counter.Add(1), promoted recv.Lock(),
+			// and time comparisons where a struct field is passed as argument (now.After(recv.ExpiresAt)).
 			if sel, ok := unwrapParens(stmt.Fun).(*ast.SelectorExpr); ok {
+				callee := sel.Sel.Name
 				if fu := fieldOf(sel.X); fu != nil {
-					callee := sel.Sel.Name
 					if isMutexLike(fu.field.Type()) {
 						switch callee {
 						case "Lock", "Unlock", "RLock", "RUnlock", "TryLock", "TryRLock":
@@ -590,14 +602,42 @@ func inspectMethod(
 							fu.compared[method] = true
 						}
 					}
+				} else if id, ok := unwrapParens(sel.X).(*ast.Ident); ok && info.Uses[id] == recvObj {
+					// Promoted method call on an embedded field (e.g. embedded sync.Mutex: c.Lock()).
+					if selection, ok := info.Selections[sel]; ok && len(selection.Index()) > 1 {
+						emb := sum.structT.Field(selection.Index()[0])
+						if fu := sum.fields[emb.Name()]; fu != nil {
+							if isMutexLike(fu.field.Type()) {
+								switch callee {
+								case "Lock", "Unlock", "RLock", "RUnlock", "TryLock", "TryRLock":
+									fu.lockOps[method] = true
+								}
+							} else if isAtomicType(fu.field.Type()) {
+								fu.lockOps[method] = true
+								fu.writes[method] = true
+							}
+						}
+					}
 				}
-				// Check time.Since(recv.F) / time.Until(recv.F)
+				// Check time.Since(recv.F), time.Until(recv.F), or now.After(recv.F) / now.Before(recv.F).
 				if obj, ok := info.Uses[sel.Sel]; ok && obj.Pkg() != nil && obj.Pkg().Path() == "time" {
-					if sel.Sel.Name == "Since" || sel.Sel.Name == "Until" {
+					isTimeFn := callee == "Since" || callee == "Until"
+					isTimeMethod := false
+					if fn, ok := obj.(*types.Func); ok {
+						if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil && isTimeType(sig.Recv().Type()) {
+							switch callee {
+							case "Before", "After", "Equal", "Sub", "Compare":
+								isTimeMethod = true
+							}
+						}
+					}
+					if isTimeFn || isTimeMethod {
 						for _, arg := range stmt.Args {
 							for _, fu := range collectFields(arg) {
-								fu.timeCompared[method] = true
-								fu.compared[method] = true
+								if isTimeLikeField(fu.field) {
+									fu.timeCompared[method] = true
+									fu.compared[method] = true
+								}
 							}
 						}
 					}
@@ -608,19 +648,11 @@ func inspectMethod(
 	})
 
 	if len(methodDec) > 0 && len(methodInc) > 0 {
-		// Record stock/value transfer when distinct fields decrease and increase in the same method.
-		var from, to []string
-		for f := range methodDec {
-			from = append(from, f)
-		}
-		for f := range methodInc {
-			if !methodDec[f] {
-				to = append(to, f)
-			}
-		}
-		if len(from) > 0 && len(to) > 0 {
-			sort.Strings(from)
-			sort.Strings(to)
+		// Record stock/value transfer when distinct fields decrease and increase in the same method
+		// (including bidirectional transfers across branches of the same method).
+		from := sortedKeys(methodDec)
+		to := sortedKeys(methodInc)
+		if !(len(from) == 1 && len(to) == 1 && from[0] == to[0]) {
 			sum.transfers = append(sum.transfers, transferInfo{method: method, from: from, to: to})
 		}
 	}
@@ -1101,7 +1133,7 @@ func assessSupport(absDir, relPkg string, sum *structSummary, cand *Candidate) {
 // --- Type and identifier helpers ---
 
 func enumConstantsFor(t types.Type) []string {
-	n, ok := t.(*types.Named)
+	n, ok := types.Unalias(t).(*types.Named)
 	if !ok || n.Obj() == nil || n.Obj().Pkg() == nil {
 		return nil
 	}
@@ -1149,7 +1181,7 @@ func isIntOrIntArray(t types.Type) bool {
 }
 
 func isMutexLike(t types.Type) bool {
-	n, ok := t.(*types.Named)
+	n, ok := types.Unalias(t).(*types.Named)
 	if !ok || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != "sync" {
 		return false
 	}
@@ -1157,12 +1189,12 @@ func isMutexLike(t types.Type) bool {
 }
 
 func isAtomicType(t types.Type) bool {
-	n, ok := t.(*types.Named)
+	n, ok := types.Unalias(t).(*types.Named)
 	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "sync/atomic"
 }
 
 func isTimeType(t types.Type) bool {
-	n, ok := t.(*types.Named)
+	n, ok := types.Unalias(t).(*types.Named)
 	if !ok || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != "time" {
 		return false
 	}
@@ -1184,7 +1216,7 @@ func isTimeLikeField(f *types.Var) bool {
 }
 
 func shortType(t types.Type) string {
-	if n, ok := t.(*types.Named); ok && n.Obj() != nil {
+	if n, ok := types.Unalias(t).(*types.Named); ok && n.Obj() != nil {
 		if n.Obj().Pkg() != nil {
 			return n.Obj().Pkg().Name() + "." + n.Obj().Name()
 		}
