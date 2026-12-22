@@ -27,6 +27,52 @@ HTTPS, checks its SHA-256 against the value compiled into Potoca, and stores
 it under `$POTOCA_HOME` (default `$XDG_DATA_HOME/potoca` or
 `~/.local/share/potoca`). This is the only command that uses the network.
 
+### `potoca discover [packages…] [options]`
+
+Scans type-checked Go packages (default `./...`) with deterministic heuristics
+and reports stateful types worth verifying. Nothing in the analysed project
+executes (`CGO_ENABLED=0`, `GOTOOLCHAIN=local`).
+
+Each candidate reports its `file:line`, matched categories (`state_machine`,
+`mutex`, `counter_stock`, `time_expiry`, `idempotency`, `retry`, `money`), the
+reason for each match, and whether today's Go subset supports it (`supported`,
+`partial`, or `unsupported`, checked against the real Go extractor).
+
+| Option | Effect |
+|---|---|
+| `--format human\|text\|json` | Output format (default human). JSON conforms to [`schemas/discover.schema.json`](../schemas/discover.schema.json). |
+| `--category <name>` | Filter to candidates matching one or more categories (repeatable). |
+| `--supported-only` | Show only `supported` and `partial` candidates. |
+
+### `potoca suggest <type> [options]`
+
+Generates an **unreviewed draft contract** with candidate invariants derived
+deterministically from the extracted IR, then checks every candidate with TLC
+for truth and vacuity where today's subset allows it. Nothing in the analysed
+project executes, even if `execution.allow = true`.
+
+Drafts are marked with `draft: true` and a warning banner, stored apart from
+approved contracts under `.potoca/suggestions/<slug>.draft.yaml`, never
+overwrite an existing file, and are never counted by `potoca verify` until
+reviewed, stripped of `draft: true`, and promoted to
+`.potoca/contracts/<name>.proof.yaml`.
+
+Candidates that fail TLC are **not** dropped silently: they are reported as
+`DOES NOT HOLD` findings (with a counterexample summary) in the CLI output,
+JSON report and draft comments, and are never placed under `invariants:`.
+Candidates that are trivially true or unsatisfiable are reported as `VACUOUS`.
+
+| Option | Effect |
+|---|---|
+| `<type>` | `<package>.<Type>` (e.g. `./correct/inventory.Inventory`) or `<Type>` (auto-resolved when unique across `./...`). |
+| `--package <pattern>` | Go package pattern (overrides the package part of `<type>`). |
+| `-o, --output <file>` | Draft output path. Refuses existing files, `*.proof.yaml` names, and configured `paths.contracts` directories. |
+| `--format human\|text\|json` | Output format (default human). JSON conforms to [`schemas/suggest.schema.json`](../schemas/suggest.schema.json). |
+| `--callers <N>` | Number of concurrent callers in the draft (default 1). |
+| `--max-calls <N>` | Optional call bound for the draft. |
+| `--timeout <s>` | Override the TLC timeout per check. |
+| `--no-write` | Print the report without writing a draft file to disk. |
+
 ### `potoca check [contracts…] [--format human|json|sarif]`
 
 Parses contracts, extracts the model and type-checks every expression
@@ -94,10 +140,10 @@ score then), and 4 if the unmodified code already breaks the contract.
 
 | Code | Meaning |
 |---|---|
-| 0 | Every property holds (`PROVEN`, `MODEL_CHECKED`, `BOUNDED_VERIFIED`, `PROPERTY_TESTED`) |
+| 0 | Every property holds (`PROVEN`, `MODEL_CHECKED`, `BOUNDED_VERIFIED`, `PROPERTY_TESTED`), or `discover`/`suggest` completed |
 | 1 | At least one property is `VIOLATED` (or, for `reproduce`, a counterexample reproduced; for `mutate`, the score is too low) |
-| 2 | No verdict for some property: `INCONCLUSIVE`, `UNSUPPORTED` or `TIMEOUT` |
-| 3 | Usage or configuration error: bad flags, invalid contract, unknown symbol |
+| 2 | No verdict for some property: `INCONCLUSIVE`, `UNSUPPORTED` or `TIMEOUT` (including `suggest` on a type outside today's subset) |
+| 3 | Usage or configuration error: bad flags, invalid contract, unknown or ambiguous symbol, existing draft file, refusing to verify a draft |
 | 4 | Tool or internal error: Go, Java or TLC missing or failing |
 | 5 | A contract was weakened (`contracts diff`) |
 

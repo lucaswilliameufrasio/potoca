@@ -32,10 +32,11 @@ honest documentation of its limits.
 - [x] `sync.RWMutex`, `sync/atomic` and `sync.WaitGroup`
 - [x] Postconditions on return values (`ensures`) and per-action preconditions
 - `potoca discover`: heuristics that find state types, mutexes, status
-  enums and counters
-- `potoca suggest`: candidate invariants from the code, checked for
-  vacuity before being proposed (deterministic; optional AI only proposes,
-  TLC decides)
+  enums, counters, time/expiry fields, idempotency guards, retries and
+  money-like operations
+- `potoca suggest`: draft contracts with deterministic candidate invariants
+  checked by TLC for truth and vacuity (stored apart from approved contracts;
+  extension point for future proposers where TLC always decides)
 - Rust frontend (from MIR or `rustc_public`), emitting the same IR
 - Prebuilt binaries for Linux and macOS, ARM64 and AMD64, with checksums
 
