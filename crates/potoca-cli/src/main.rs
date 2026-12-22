@@ -126,7 +126,7 @@ enum Command {
     Suggest {
         /// Target type: `<package>.<Type>` (e.g. `./correct/inventory.Inventory`) or `<Type>`.
         target: String,
-        /// Go package pattern (overrides package part of TARGET).
+        /// Go package pattern (overrides package part of TARGET when present).
         #[arg(long, value_name = "PATTERN")]
         package: Option<String>,
         /// Where to write the draft file (default: `.potoca/suggestions/<slug>.draft.yaml`).
@@ -228,6 +228,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[derive(Debug)]
 struct Failure(u8, String);
 
 fn usage(msg: impl Into<String>) -> Failure {
@@ -290,6 +291,7 @@ fn run(cmd: Command, cwd: &Path, trust: bool) -> Result<u8, Failure> {
                 callers,
                 max_calls,
                 no_write,
+                explicit_timeout: timeout.is_some(),
             },
             format,
             timeout,
@@ -554,22 +556,32 @@ fn project_or_cwd(cwd: &Path) -> Result<Project, Failure> {
     }
 }
 
-fn is_unreviewed_draft(path: &Path) -> bool {
+fn is_unreviewed_draft(p: &Project, path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     if name.ends_with(".draft.yaml") || name.ends_with(".draft.yml") {
         return true;
     }
-    if path.components().any(|c| c.as_os_str() == "suggestions") {
+    let suggestions_dir =
+        suggest::resolve_canonical_or_lexical(&p.root.join(suggest::SUGGESTIONS_DIR));
+    let resolved_path = suggest::resolve_canonical_or_lexical(path);
+    if resolved_path.starts_with(&suggestions_dir) {
         return true;
     }
     if let Ok(text) = std::fs::read_to_string(path) {
         for line in text.lines() {
+            // Only inspect top-level keys (unindented lines).
+            if line.starts_with(' ') || line.starts_with('\t') {
+                continue;
+            }
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            if trimmed == "draft: true" {
-                return true;
+            if let Some(rest) = trimmed.strip_prefix("draft:") {
+                let value = rest.split('#').next().unwrap_or("").trim();
+                if value == "true" {
+                    return true;
+                }
             }
         }
     }
@@ -579,49 +591,47 @@ fn is_unreviewed_draft(path: &Path) -> bool {
 /// Resolve contract arguments: files, names, or `./...` for all.
 fn select(p: &Project, args: &[String]) -> Result<Vec<PathBuf>, Failure> {
     let all = p.contract_files().map_err(|e| tool(e.to_string()))?;
-    if args.is_empty() || args.iter().any(|a| a == "./..." || a == "...") {
+    let selected = if args.is_empty() || args.iter().any(|a| a == "./..." || a == "...") {
         if all.is_empty() {
             return Err(usage(
                 "no contracts found (looked for *.proof.yaml in paths.contracts)",
             ));
         }
-        return Ok(all);
-    }
-    let mut out = Vec::new();
-    for a in args {
-        let as_path = p.root.join(a);
-        if as_path.is_file() {
-            if is_unreviewed_draft(&as_path) {
-                return Err(usage(format!(
-                    "refusing to verify unreviewed draft `{}`: review it, remove `draft: true`, and save it as `.potoca/contracts/<name>.proof.yaml`",
-                    p.relative(&as_path)
-                )));
+        all
+    } else {
+        let mut out = Vec::new();
+        for a in args {
+            let as_path = p.root.join(a);
+            if as_path.is_file() {
+                out.push(as_path);
+                continue;
             }
-            out.push(as_path);
-            continue;
-        }
-        let cwd_path = std::env::current_dir()
-            .map(|d| d.join(a))
-            .unwrap_or_default();
-        if cwd_path.is_file() {
-            if is_unreviewed_draft(&cwd_path) {
-                return Err(usage(format!(
-                    "refusing to verify unreviewed draft `{}`: review it, remove `draft: true`, and save it as `.potoca/contracts/<name>.proof.yaml`",
-                    cwd_path.display()
-                )));
+            let cwd_path = std::env::current_dir()
+                .map(|d| d.join(a))
+                .unwrap_or_default();
+            if cwd_path.is_file() {
+                out.push(cwd_path);
+                continue;
             }
-            out.push(cwd_path);
-            continue;
+            match all
+                .iter()
+                .find(|f| potoca_contracts::default_name(&f.display().to_string()) == *a)
+            {
+                Some(f) => out.push(f.clone()),
+                None => return Err(usage(format!("no contract named or at {a}"))),
+            }
         }
-        match all
-            .iter()
-            .find(|f| potoca_contracts::default_name(&f.display().to_string()) == *a)
-        {
-            Some(f) => out.push(f.clone()),
-            None => return Err(usage(format!("no contract named or at {a}"))),
+        out
+    };
+    for path in &selected {
+        if is_unreviewed_draft(p, path) {
+            return Err(usage(format!(
+                "refusing to verify unreviewed draft `{}`: review it, remove `draft: true`, and save it as `.potoca/contracts/<name>.proof.yaml`",
+                p.relative(path)
+            )));
         }
     }
-    Ok(out)
+    Ok(selected)
 }
 
 fn results_dir(p: &Project) -> PathBuf {
@@ -1135,4 +1145,48 @@ fn contracts_removed(p: &Project, commit: &str) -> Result<Vec<String>, Failure> 
         }
     }
     Ok(out.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_allows_repo_under_suggestions_ancestor_and_blocks_copied_drafts() {
+        let outer = tempfile::tempdir().unwrap();
+        let repo = outer.path().join("suggestions").join("my-service");
+        std::fs::create_dir_all(repo.join(".potoca/contracts")).unwrap();
+        let approved = repo.join(".potoca/contracts/stock.proof.yaml");
+        std::fs::write(
+            &approved,
+            "version: 1\ntarget: {language: go, package: ./x, type: T}\nactions: [A]\n",
+        )
+        .unwrap();
+        let p = Project {
+            root: repo.clone(),
+            config: config::Config::default(),
+        };
+        // Approved contract inside an ancestor folder named `suggestions` must be allowed.
+        assert_eq!(select(&p, &[]).unwrap(), vec![approved.clone()]);
+        assert_eq!(
+            select(&p, &["stock".into()]).unwrap(),
+            vec![approved.clone()]
+        );
+        assert_eq!(
+            select(&p, &[".potoca/contracts/stock.proof.yaml".into()]).unwrap(),
+            vec![approved]
+        );
+
+        // Copying a draft (even with trailing comment on `draft: true`) into `.potoca/contracts/`
+        // must be rejected via `./...`, name lookup, and explicit path.
+        let leaked = repo.join(".potoca/contracts/leaked.proof.yaml");
+        std::fs::write(
+            &leaked,
+            "draft: true # unreviewed\nversion: 1\ntarget: {language: go, package: ./x, type: T}\nactions: [A]\n",
+        )
+        .unwrap();
+        assert!(select(&p, &[]).is_err());
+        assert!(select(&p, &["leaked".into()]).is_err());
+        assert!(select(&p, &[".potoca/contracts/leaked.proof.yaml".into()]).is_err());
+    }
 }

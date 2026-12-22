@@ -144,6 +144,7 @@ pub struct SuggestOptions {
     pub callers: u32,
     pub max_calls: Option<u32>,
     pub no_write: bool,
+    pub explicit_timeout: bool,
 }
 
 #[derive(Debug)]
@@ -186,7 +187,7 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
         None
     } else {
         let p = resolve_output_path(&env.project, &package, &type_name, opts.output.as_deref())?;
-        validate_draft_output_path(&env.project, &p)?;
+        validate_draft_output_path(&env.project, &p, opts.output.is_none())?;
         Some(p)
     };
 
@@ -194,21 +195,26 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
         .extract(&env.project.root, &package, &type_name, &[], None)
         .map_err(|e| SuggestError::Tool(e.to_string()))?;
 
-    let mut supported_methods: Vec<String> = module
-        .procedures
-        .iter()
-        .filter(|p| p.supported)
-        .map(|p| p.name.clone())
-        .collect();
+    let mut supported_methods: Vec<String> = Vec::new();
+    let mut unsupported_methods: Vec<String> = Vec::new();
+    let mut non_synthesizable_methods: Vec<String> = Vec::new();
+    for proc in &module.procedures {
+        if !proc.supported {
+            unsupported_methods.push(proc.name.clone());
+        } else if proc
+            .params
+            .iter()
+            .any(|p| !param_type_supports_domain(&p.ty))
+        {
+            unsupported_methods.push(proc.name.clone());
+            non_synthesizable_methods.push(proc.name.clone());
+        } else {
+            supported_methods.push(proc.name.clone());
+        }
+    }
     supported_methods.sort();
-
-    let mut unsupported_methods: Vec<String> = module
-        .procedures
-        .iter()
-        .filter(|p| !p.supported)
-        .map(|p| p.name.clone())
-        .collect();
     unsupported_methods.sort();
+    non_synthesizable_methods.sort();
 
     let mut diagnostics: Vec<Diagnostic> = module
         .diagnostics
@@ -308,9 +314,15 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
             mu_names.join(", ")
         ));
     }
+    if !non_synthesizable_methods.is_empty() {
+        notes.push(format!(
+            "Excluded method(s) with parameters that cannot be given contract domains (for example `error`): {}.",
+            non_synthesizable_methods.join(", ")
+        ));
+    }
     if !unsupported_methods.is_empty() {
         notes.push(format!(
-            "Excluded unsupported method(s): {} (outside today's Go subset).",
+            "Excluded unsupported method(s): {} (outside today's Go subset or contract domains).",
             unsupported_methods.join(", ")
         ));
     }
@@ -337,8 +349,15 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
         assumptions: vec![],
     };
 
-    let (outcomes, builtin_findings, effective_actions, ineffective_actions) =
-        check_candidates(tlc_cfg, &module, &base_contract, &proposed)?;
+    let (outcomes, builtin_findings, effective_actions, ineffective_actions, check_notes) =
+        check_candidates(
+            tlc_cfg,
+            &module,
+            &base_contract,
+            &proposed,
+            opts.explicit_timeout,
+        )?;
+    notes.extend(check_notes);
 
     if !ineffective_actions.is_empty() {
         notes.push(format!(
@@ -362,20 +381,7 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
         None
     };
 
-    let any_decided = outcomes.iter().any(|c| {
-        matches!(
-            c.verdict,
-            CandidateVerdict::Confirmed
-                | CandidateVerdict::ConfirmedBounded
-                | CandidateVerdict::DoesNotHold
-        )
-    });
-    let all_inconclusive = !outcomes.is_empty()
-        && !any_decided
-        && outcomes
-            .iter()
-            .all(|c| c.verdict == CandidateVerdict::Inconclusive);
-    let exit_code = if all_inconclusive { 2 } else { 0 };
+    let exit_code = compute_exit_code(&outcomes);
 
     Ok(SuggestOutput {
         report: SuggestReport {
@@ -400,7 +406,34 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
     })
 }
 
-/// Resolve `<package>.<Type>`, `--package <pkg> <Type>`, or bare `<Type>` via discovery.
+fn compute_exit_code(outcomes: &[CandidateOutcome]) -> u8 {
+    let any_decided = outcomes.iter().any(|c| {
+        matches!(
+            c.verdict,
+            CandidateVerdict::Confirmed
+                | CandidateVerdict::ConfirmedBounded
+                | CandidateVerdict::DoesNotHold
+        )
+    });
+    let any_inconclusive = outcomes
+        .iter()
+        .any(|c| c.verdict == CandidateVerdict::Inconclusive);
+    if !any_decided && any_inconclusive {
+        2
+    } else {
+        0
+    }
+}
+
+fn param_type_supports_domain(ty: &Type) -> bool {
+    match ty {
+        Type::Int { .. } | Type::Bool => true,
+        Type::Error | Type::Array { .. } => false,
+    }
+}
+
+/// Resolve `<package>.<Type>`, `--package <pkg> <Type>` (or `--package <pkg> <other>.<Type>`),
+/// or bare `<Type>` via discovery.
 fn resolve_target(
     frontend: &potoca_go::Frontend,
     root: &Path,
@@ -408,12 +441,16 @@ fn resolve_target(
     pkg_flag: Option<&str>,
 ) -> Result<(String, String), SuggestError> {
     if let Some(pkg) = pkg_flag {
-        if !potoca_contracts::is_identifier(type_spec) {
+        let type_name = match type_spec.rsplit_once('.') {
+            Some((_, tail)) if !tail.is_empty() => tail,
+            _ => type_spec,
+        };
+        if !potoca_contracts::is_identifier(type_name) {
             return Err(SuggestError::Usage(format!(
                 "`{type_spec}` is not a valid Go type name"
             )));
         }
-        return Ok((normalize_package(root, pkg), type_spec.to_string()));
+        return Ok((normalize_package(root, pkg), type_name.to_string()));
     }
     if let Some((pkg_part, type_part)) = type_spec.rsplit_once('.')
         && !pkg_part.is_empty()
@@ -507,9 +544,39 @@ fn resolve_output_path(
         .join(format!("{slug}.draft.yaml")))
 }
 
+/// Canonicalize the deepest existing ancestor of `path` and append the
+/// remaining non-existing components lexically. This defeats symlink tricks
+/// even when the leaf file does not exist yet.
+pub fn resolve_canonical_or_lexical(path: &Path) -> PathBuf {
+    let lex = normalize_lexical(path);
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = lex.as_path();
+    loop {
+        if let Ok(canon) = std::fs::canonicalize(cur) {
+            let mut out = canon;
+            for part in tail.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        let Some(name) = cur.file_name() else {
+            return lex;
+        };
+        tail.push(name.to_os_string());
+        match cur.parent() {
+            Some(p) if !p.as_os_str().is_empty() => cur = p,
+            _ => return lex,
+        }
+    }
+}
+
 /// Ensure drafts are stored apart from approved contracts and never overwrite
-/// an existing file.
-pub fn validate_draft_output_path(project: &Project, path: &Path) -> Result<(), SuggestError> {
+/// an existing file (including broken symlinks or symlinked parent dirs).
+pub fn validate_draft_output_path(
+    project: &Project,
+    path: &Path,
+    must_stay_in_project: bool,
+) -> Result<(), SuggestError> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     if name.ends_with(".proof.yaml") || name.ends_with(".proof.yml") {
         return Err(SuggestError::Usage(format!(
@@ -517,17 +584,27 @@ pub fn validate_draft_output_path(project: &Project, path: &Path) -> Result<(), 
             path.display()
         )));
     }
-    let norm_path = normalize_lexical(path);
+    let resolved_path = resolve_canonical_or_lexical(path);
+    if must_stay_in_project {
+        let resolved_root = resolve_canonical_or_lexical(&project.root);
+        if !resolved_path.starts_with(&resolved_root) {
+            return Err(SuggestError::Usage(format!(
+                "refusing to write draft outside project root `{}` (resolved path `{}` escapes via symlink)",
+                resolved_root.display(),
+                resolved_path.display()
+            )));
+        }
+    }
     for dir in &project.config.paths.contracts {
-        let contracts_dir = normalize_lexical(&project.root.join(dir));
-        if norm_path.starts_with(&contracts_dir) {
+        let contracts_dir = resolve_canonical_or_lexical(&project.root.join(dir));
+        if resolved_path.starts_with(&contracts_dir) {
             return Err(SuggestError::Usage(format!(
                 "refusing to write an unreviewed draft inside contracts directory `{}`: store drafts under `{SUGGESTIONS_DIR}/` until reviewed",
                 contracts_dir.display()
             )));
         }
     }
-    if path.exists() {
+    if path.symlink_metadata().is_ok() {
         return Err(SuggestError::Usage(format!(
             "refusing to overwrite existing file `{}`; remove it or pass `--output <new-path>`",
             path.display()
@@ -978,6 +1055,125 @@ fn synthesize_initial(module: &Module) -> BTreeMap<String, Literal> {
     init
 }
 
+fn i128_to_literal(v: i128) -> Option<Literal> {
+    if let Ok(i) = i64::try_from(v) {
+        Some(Literal::Int(i))
+    } else if let Ok(u) = u64::try_from(v) {
+        Some(Literal::UInt(u))
+    } else {
+        None
+    }
+}
+
+/// Build a valid integer domain strictly inside `ty.int_range()` and within
+/// `potoca_contracts::MAX_DOMAIN`, never truncating `i128` casts.
+fn int_range_domain(ty: &Type, want_lo: i128, want_hi: i128) -> DomainSpec {
+    let (t_lo, t_hi) = ty
+        .int_range()
+        .unwrap_or((i64::MIN as i128, i64::MAX as i128));
+    let lo = want_lo.clamp(t_lo, t_hi);
+    let hi = want_hi.clamp(lo, t_hi);
+    let span = hi.saturating_sub(lo);
+    if span < potoca_contracts::MAX_DOMAIN as i128
+        && let (Ok(lo64), Ok(hi64)) = (i64::try_from(lo), i64::try_from(hi))
+    {
+        return DomainSpec {
+            range: Some([lo64, hi64]),
+            values: None,
+            clock: None,
+        };
+    }
+    // Wide range: pick representative boundary values inside [lo, hi].
+    let mut pts = vec![lo, hi];
+    for p in [0i128, 1, lo.saturating_add(1), hi.saturating_sub(1)] {
+        if p >= lo && p <= hi {
+            pts.push(p);
+        }
+    }
+    pts.sort();
+    pts.dedup();
+    let vals: Vec<Literal> = pts
+        .into_iter()
+        .filter_map(i128_to_literal)
+        .take(potoca_contracts::MAX_DOMAIN)
+        .collect();
+    DomainSpec {
+        range: None,
+        values: Some(vals),
+        clock: None,
+    }
+}
+
+fn enum_domain(ty: &Type, consts: &[i128]) -> DomainSpec {
+    let (t_lo, t_hi) = ty
+        .int_range()
+        .unwrap_or((i64::MIN as i128, i64::MAX as i128));
+    let min_v = consts[0].clamp(t_lo, t_hi);
+    let max_v = consts[consts.len() - 1].clamp(t_lo, t_hi);
+    let lo = min_v.saturating_sub(1).clamp(t_lo, t_hi);
+    let hi = max_v.saturating_add(1).clamp(t_lo, t_hi);
+    let span = hi.saturating_sub(lo);
+    if span < potoca_contracts::MAX_DOMAIN as i128
+        && let (Ok(lo64), Ok(hi64)) = (i64::try_from(lo), i64::try_from(hi))
+    {
+        return DomainSpec {
+            range: Some([lo64, hi64]),
+            values: None,
+            clock: None,
+        };
+    }
+    // Sparse or wide enum (e.g. HTTP 200..500 or uint64 constants): emit bounded values list.
+    let mut pts = Vec::new();
+    pts.push(lo);
+    for &v in consts {
+        if v >= t_lo && v <= t_hi {
+            pts.push(v);
+        }
+    }
+    pts.push(hi);
+    pts.sort();
+    pts.dedup();
+    let vals: Vec<Literal> = pts
+        .into_iter()
+        .filter_map(i128_to_literal)
+        .take(potoca_contracts::MAX_DOMAIN)
+        .collect();
+    DomainSpec {
+        range: None,
+        values: Some(vals),
+        clock: None,
+    }
+}
+
+fn clock_domain_for_type(ty: &Type, deadlines: &[i128]) -> DomainSpec {
+    let (t_lo, t_hi) = ty.int_range().unwrap_or((0, i64::MAX as i128));
+    let mut pts: Vec<i128> = if let Some(&d) = deadlines.first() {
+        let d_clamped = d.clamp(t_lo, t_hi);
+        let half = (d_clamped / 2).max(0);
+        let step = half.max(1);
+        vec![
+            0i128.clamp(t_lo, t_hi),
+            half.clamp(t_lo, t_hi),
+            d_clamped.saturating_sub(1).clamp(t_lo, t_hi),
+            d_clamped,
+            d_clamped.saturating_add(step).clamp(t_lo, t_hi),
+        ]
+    } else {
+        vec![0, 1, 2, 3]
+            .into_iter()
+            .map(|v| v.clamp(t_lo, t_hi))
+            .collect()
+    };
+    pts.sort();
+    pts.dedup();
+    let vals: Vec<Literal> = pts.into_iter().filter_map(i128_to_literal).collect();
+    DomainSpec {
+        range: None,
+        values: Some(vals),
+        clock: Some("wall".into()),
+    }
+}
+
 fn synthesize_actions(
     module: &Module,
     supported_methods: &[String],
@@ -1003,17 +1199,63 @@ fn synthesize_actions(
         vals.dedup();
     }
 
-    // Compute a shared clock domain if any procedure uses a time/clock parameter.
+    // Compute a shared clock deadline list if any procedure uses a time/clock parameter.
     let mut all_deadlines: Vec<i128> = sum.param_deadlines.values().flatten().copied().collect();
     all_deadlines.sort();
     all_deadlines.dedup();
-    let clock_values: Vec<Literal> = if let Some(&d) = all_deadlines.first() {
-        let mut pts = vec![0, d / 2, (d - 1).max(0), d, d + (d / 2).max(1)];
-        pts.sort();
-        pts.dedup();
-        pts.into_iter().map(|v| Literal::Int(v as i64)).collect()
+
+    // If multiple clock parameters have different integer types, clamp the shared
+    // clock domain to the intersection of their int ranges so every parameter on
+    // clock `wall` shares the exact same domain.
+    let mut clock_lo = i128::MIN;
+    let mut clock_hi = i128::MAX;
+    let mut has_clock = false;
+    for name in supported_methods {
+        if let Some(proc) = module.procedure(name) {
+            for p in &proc.params {
+                let key = (name.clone(), p.name.clone());
+                if matches!(p.ty, Type::Int { .. })
+                    && (sum.param_deadlines.contains_key(&key) || is_clock_param_name(&p.name))
+                    && let Some((lo, hi)) = p.ty.int_range()
+                {
+                    has_clock = true;
+                    clock_lo = clock_lo.max(lo);
+                    clock_hi = clock_hi.min(hi);
+                }
+            }
+        }
+    }
+    let shared_clock_domain = if has_clock && clock_lo <= clock_hi {
+        let fake_ty = if clock_lo < 0 {
+            Type::Int {
+                bits: 64,
+                signed: true,
+                name: None,
+            }
+        } else {
+            Type::Int {
+                bits: 64,
+                signed: false,
+                name: None,
+            }
+        };
+        let mut dom = clock_domain_for_type(&fake_ty, &all_deadlines);
+        if let Some(ref mut vals) = dom.values {
+            let mut clamped: Vec<i128> = vals
+                .iter()
+                .map(|l| match l {
+                    Literal::Int(i) => i128::from(*i).clamp(clock_lo, clock_hi),
+                    Literal::UInt(u) => i128::from(*u).clamp(clock_lo, clock_hi),
+                    _ => 0,
+                })
+                .collect();
+            clamped.sort();
+            clamped.dedup();
+            *vals = clamped.into_iter().filter_map(i128_to_literal).collect();
+        }
+        Some(dom)
     } else {
-        vec![0, 1, 2, 3].into_iter().map(Literal::Int).collect()
+        None
     };
 
     let mut actions = Vec::new();
@@ -1043,66 +1285,28 @@ fn synthesize_actions(
                         && let Some(vals) = consts_by_type.get(tn)
                         && !vals.is_empty()
                     {
-                        let min_v = vals[0];
-                        let max_v = vals[vals.len() - 1];
-                        let lo = if *signed {
-                            (min_v - 1) as i64
-                        } else {
-                            (min_v - 1).max(0) as i64
-                        };
-                        let hi = (max_v + 1) as i64;
-                        DomainSpec {
-                            range: Some([lo, hi]),
-                            values: None,
-                            clock: None,
-                        }
+                        enum_domain(&p.ty, vals)
                     } else if sum.param_deadlines.contains_key(&key) || is_clock_param_name(&p.name)
                     {
-                        DomainSpec {
-                            range: None,
-                            values: Some(clock_values.clone()),
-                            clock: Some("wall".into()),
-                        }
+                        shared_clock_domain
+                            .clone()
+                            .unwrap_or_else(|| clock_domain_for_type(&p.ty, &all_deadlines))
                     } else if let Some(&len) = sum.param_array_lens.get(&key) {
-                        let lo = if *signed { -1 } else { 0 };
-                        DomainSpec {
-                            range: Some([lo, i64::from(len)]),
-                            values: None,
-                            clock: None,
-                        }
+                        let lo = if *signed { -1i128 } else { 0i128 };
+                        int_range_domain(&p.ty, lo, i128::from(len))
                     } else if sum.param_seq_fields.contains(&key) {
-                        DomainSpec {
-                            range: Some([1, 3]),
-                            values: None,
-                            clock: None,
-                        }
+                        int_range_domain(&p.ty, 1, 3)
                     } else if sum.param_nonzero_id.contains(&key) {
                         DomainSpec {
                             range: None,
                             values: Some(vec![Literal::Int(1), Literal::Int(2)]),
                             clock: None,
                         }
-                    } else if sum.param_delta_used.contains(&key) {
-                        DomainSpec {
-                            range: Some([0, 2]),
-                            values: None,
-                            clock: None,
-                        }
                     } else {
-                        let lo = 0;
-                        let hi = 2;
-                        DomainSpec {
-                            range: Some([lo, hi]),
-                            values: None,
-                            clock: None,
-                        }
+                        int_range_domain(&p.ty, 0, 2)
                     }
                 }
-                _ => DomainSpec {
-                    range: Some([0, 2]),
-                    values: None,
-                    clock: None,
-                },
+                _ => continue,
             };
             params.insert(p.name.clone(), spec);
         }
@@ -1118,10 +1322,10 @@ fn propose_from_ir(module: &Module, initial: &BTreeMap<String, Literal>) -> Vec<
     let sum = analyze_ir(module);
     let mut out: Vec<Candidate> = Vec::new();
 
-    let init_int = |name: &str| -> i64 {
+    let init_int = |name: &str| -> i128 {
         match initial.get(name) {
-            Some(Literal::Int(v)) => *v,
-            Some(Literal::UInt(v)) => *v as i64,
+            Some(Literal::Int(v)) => i128::from(*v),
+            Some(Literal::UInt(v)) => i128::from(*v),
             _ => 0,
         }
     };
@@ -1236,7 +1440,9 @@ fn propose_from_ir(module: &Module, initial: &BTreeMap<String, Literal>) -> Vec<
 
     for (idx, comp) in transfer_components.iter().enumerate() {
         let sum_expr = comp.join(" + ");
-        let init_sum: i64 = comp.iter().map(|f| init_int(f)).sum();
+        let init_sum: i128 = comp
+            .iter()
+            .fold(0i128, |acc, f| acc.saturating_add(init_int(f)));
         let suffix = if idx == 0 {
             String::new()
         } else {
@@ -1314,7 +1520,7 @@ fn propose_from_ir(module: &Module, initial: &BTreeMap<String, Literal>) -> Vec<
         if pos_set.len() == 1 && neg_set.len() == 1 {
             let pos = pos_set.iter().next().unwrap();
             let neg = neg_set.iter().next().unwrap();
-            if pos != neg && init_int(bal) == init_int(pos) - init_int(neg) {
+            if pos != neg && init_int(pos).checked_sub(init_int(neg)) == Some(init_int(bal)) {
                 out.push(Candidate {
                     name: format!("{bal}MatchesDifference"),
                     assert: format!("{bal} == {pos} - {neg}"),
@@ -1454,10 +1660,20 @@ fn propose_from_ir(module: &Module, initial: &BTreeMap<String, Literal>) -> Vec<
     }
     for (checked, written) in &sum.array_dependencies {
         if let Some(f) = module.field(written)
+            && let Some(cf) = module.field(checked)
             && let FieldKind::Data {
                 ty: Type::Array { len, elem },
             } = &f.kind
+            && let FieldKind::Data {
+                ty:
+                    Type::Array {
+                        len: checked_len,
+                        elem: checked_elem,
+                    },
+            } = &cf.kind
+            && *checked_len == *len
             && matches!(elem.as_ref(), Type::Int { .. })
+            && matches!(checked_elem.as_ref(), Type::Int { .. })
             && *len > 0
             && sum.array_unit_writes.contains(written)
             && sum.array_unit_writes.contains(checked)
@@ -1485,7 +1701,14 @@ fn propose_from_ir(module: &Module, initial: &BTreeMap<String, Literal>) -> Vec<
     });
     let mut seen_expr = BTreeSet::new();
     let mut seen_name = BTreeSet::new();
-    out.retain(|c| seen_expr.insert(c.assert.clone()) && seen_name.insert(c.name.clone()));
+    out.retain(|c| {
+        if seen_expr.contains(&c.assert) || seen_name.contains(&c.name) {
+            return false;
+        }
+        seen_expr.insert(c.assert.clone());
+        seen_name.insert(c.name.clone());
+        true
+    });
     out.truncate(MAX_CANDIDATES);
     out
 }
@@ -1494,21 +1717,38 @@ fn propose_from_ir(module: &Module, initial: &BTreeMap<String, Literal>) -> Vec<
 // TLC Truth and Vacuity Verification
 // ============================================================================
 
+#[derive(Debug, Default, Clone, Copy)]
+struct BuiltinFlags {
+    raced: bool,
+    unhealthy: bool,
+}
+
+fn capped_timeout(tlc_cfg: &TlcConfig, explicit: bool, default_cap_secs: u64) -> Duration {
+    if explicit {
+        tlc_cfg.timeout
+    } else {
+        Duration::from_secs(tlc_cfg.timeout.as_secs().min(default_cap_secs).max(1))
+    }
+}
+
 fn check_candidates(
     tlc_cfg: &TlcConfig,
     module: &Module,
     base: &ContractFile,
     proposed: &[Candidate],
+    explicit_timeout: bool,
 ) -> Result<
     (
         Vec<CandidateOutcome>,
         Vec<BuiltinFinding>,
         Vec<String>,
         Vec<String>,
+        Vec<String>,
     ),
     SuggestError,
 > {
     let tmp = tempfile::tempdir().map_err(|e| SuggestError::Tool(e.to_string()))?;
+    let mut extra_notes: Vec<String> = Vec::new();
 
     // 1. Resolve all proposed invariants and run triviality / vacuity check.
     let mut full_contract = base.clone();
@@ -1571,19 +1811,25 @@ fn check_candidates(
 
     // 2. Check action vacuity (ActionEffective) so we know whether the
     //    synthesized initial state & domains actually exercise the methods.
-    let (effective_actions, ineffective_actions) =
-        check_action_vacuity(tlc_cfg, module, &resolved_full, tmp.path());
+    let (effective_actions, ineffective_actions, vac_notes) = check_action_vacuity(
+        tlc_cfg,
+        module,
+        &resolved_full,
+        tmp.path(),
+        explicit_timeout,
+    )?;
+    extra_notes.extend(vac_notes);
 
     // 3. Fast path: run TLC once with ALL candidates + built-ins together.
     //    If TLC returns NoError with NO pruning, every candidate holds on the
-    //    unpruned model!
-    let mut builtin_findings = Vec::new();
-    let per_cand_timeout = Duration::from_secs(tlc_cfg.timeout.as_secs().clamp(5, 20));
+    //    unpruned, healthy, race-free model!
+    let mut builtin_findings: Vec<BuiltinFinding> = Vec::new();
     let mut fast_cfg = tlc_cfg.clone();
-    fast_cfg.timeout = per_cand_timeout;
+    fast_cfg.timeout = capped_timeout(tlc_cfg, explicit_timeout, 20);
 
-    let combined_ok =
-        if let Ok(model) = codegen::generate(module, &resolved_full, codegen::Options::default()) {
+    let mut combined_builtin_violation: Option<BuiltinFinding> = None;
+    let combined_ok = match codegen::generate(module, &resolved_full, codegen::Options::default()) {
+        Ok(model) => {
             let names: Vec<&str> = model
                 .properties
                 .iter()
@@ -1592,8 +1838,10 @@ fn check_candidates(
                 .collect();
             let cfg = model.cfg(&names);
             let dir = tmp.path().join("combined");
-            match tlc::run(&fast_cfg, &dir, &model.module_name, &model.tla, &cfg) {
-                Ok(run) if matches!(run.outcome, Outcome::NoError) => {
+            let run = tlc::run(&fast_cfg, &dir, &model.module_name, &model.tla, &cfg)
+                .map_err(|e| SuggestError::Tool(e.to_string()))?;
+            match run.outcome {
+                Outcome::NoError => {
                     let (verdict, status, detail) = if let Some(mc) = resolved_full.max_calls {
                         (
                             CandidateVerdict::ConfirmedBounded,
@@ -1630,11 +1878,25 @@ fn check_candidates(
                     }
                     true
                 }
+                Outcome::Violated { invariant, trace } => {
+                    if !invariant.starts_with("Inv_") {
+                        let summary = summarize_trace(&trace, module, resolved_full.callers > 1);
+                        combined_builtin_violation = Some(BuiltinFinding {
+                            name: invariant,
+                            status: Status::Violated,
+                            message:
+                                "built-in safety property does not hold on the extracted model"
+                                    .into(),
+                            counterexample_summary: Some(summary),
+                        });
+                    }
+                    false
+                }
                 _ => false,
             }
-        } else {
-            false
-        };
+        }
+        Err(_) => false,
+    };
 
     // 4. Slow / exact path (when any property failed, overflowed or timed out):
     //    check built-ins and EACH candidate independently with NO pruning from
@@ -1642,17 +1904,32 @@ fn check_candidates(
     //    pruning!
     if !combined_ok {
         let mut probe_cfg = tlc_cfg.clone();
-        probe_cfg.timeout = Duration::from_secs(tlc_cfg.timeout.as_secs().clamp(1, 5));
+        probe_cfg.timeout = capped_timeout(tlc_cfg, explicit_timeout, 5);
 
-        // Check built-in properties alone (no contract invariants).
+        // Check built-in properties alone (no contract invariants), preserving
+        // any built-in violation already observed in the combined run.
         if let Ok(resolved_base) = potoca_contracts::resolve("draft.yaml", base, module) {
-            builtin_findings = check_builtins_only(
+            let (bfs, b_notes) = check_builtins_only(
                 &probe_cfg,
                 module,
                 &resolved_base,
                 &tmp.path().join("builtins"),
-            );
+                combined_builtin_violation,
+            )?;
+            builtin_findings = bfs;
+            extra_notes.extend(b_notes);
+        } else if let Some(bf) = combined_builtin_violation {
+            builtin_findings.push(bf);
         }
+
+        let flags = BuiltinFlags {
+            raced: builtin_findings
+                .iter()
+                .any(|b| b.name == "NoDataRace" && b.status == Status::Violated),
+            unhealthy: builtin_findings.iter().any(|b| {
+                matches!(b.name.as_str(), "NoPanic" | "NoOverflow") && b.status == Status::Violated
+            }),
+        };
 
         // If an unpruned check hits OutOfRange or Timeout on an unbounded model,
         // remaining holding candidates would hit the same infinite state space;
@@ -1675,7 +1952,8 @@ fn check_candidates(
                 cand,
                 &tmp.path().join(format!("cand_{idx}")),
                 model_unbounded,
-            );
+                flags,
+            )?;
             if hit_unbounded {
                 model_unbounded = true;
             }
@@ -1694,7 +1972,48 @@ fn check_candidates(
         builtin_findings,
         effective_actions,
         ineffective_actions,
+        extra_notes,
     ))
+}
+
+fn qualify_pass(
+    base_detail: String,
+    bounded: bool,
+    flags: BuiltinFlags,
+) -> (CandidateVerdict, Status, String) {
+    let mut parts = vec![base_detail];
+    if flags.unhealthy {
+        parts.push("conditional: checked only in healthy pre-panic/pre-overflow states".into());
+    }
+    if flags.raced {
+        parts.push(
+            "conditional: the code has a data race, so this covers sequentially consistent interleavings only; Go may produce other results"
+                .into(),
+        );
+        return (
+            CandidateVerdict::ConfirmedBounded,
+            Status::BoundedVerified,
+            parts.join("; "),
+        );
+    }
+    if bounded {
+        (
+            CandidateVerdict::ConfirmedBounded,
+            Status::BoundedVerified,
+            parts.join("; "),
+        )
+    } else {
+        (
+            CandidateVerdict::Confirmed,
+            Status::ModelChecked,
+            parts.join("; "),
+        )
+    }
+}
+
+enum ProbeError {
+    Codegen(String),
+    Tlc(String),
 }
 
 fn check_one_candidate(
@@ -1704,9 +2023,10 @@ fn check_one_candidate(
     cand: &Candidate,
     dir: &Path,
     known_unbounded: bool,
-) -> (CandidateOutcome, bool) {
+    flags: BuiltinFlags,
+) -> Result<(CandidateOutcome, bool), SuggestError> {
     let tla_inv = format!("Inv_{}", cand.name);
-    let run_once = |max_calls: Option<u32>, subdir: &str| -> Result<tlc::Run, String> {
+    let run_once = |max_calls: Option<u32>, subdir: &str| -> Result<tlc::Run, ProbeError> {
         let model = codegen::generate(
             module,
             resolved,
@@ -1715,7 +2035,7 @@ fn check_one_candidate(
                 max_calls,
             },
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| ProbeError::Codegen(e.to_string()))?;
         let cfg = model.cfg(&[tla_inv.as_str()]);
         tlc::run(
             tlc_cfg,
@@ -1724,45 +2044,43 @@ fn check_one_candidate(
             &model.tla,
             &cfg,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| ProbeError::Tlc(e.to_string()))
     };
 
     if known_unbounded && resolved.max_calls.is_none() {
-        return (
-            bounded_fallback(
-                run_once,
-                module,
-                resolved,
-                cand,
-                "unbounded state space did not terminate",
-            ),
-            true,
-        );
+        let outcome = bounded_fallback(
+            run_once,
+            module,
+            resolved,
+            cand,
+            "unbounded state space did not terminate",
+            flags,
+        )?;
+        return Ok((outcome, true));
     }
 
     match run_once(resolved.max_calls, "unbounded") {
         Ok(run) => match run.outcome {
             Outcome::NoError => {
-                let (verdict, status, detail) = if let Some(mc) = resolved.max_calls {
+                let (base_detail, bounded) = if let Some(mc) = resolved.max_calls {
                     (
-                        CandidateVerdict::ConfirmedBounded,
-                        Status::BoundedVerified,
                         format!(
                             "confirmed by TLC up to {mc} calls ({} distinct states)",
                             run.stats.distinct.unwrap_or(0)
                         ),
+                        true,
                     )
                 } else {
                     (
-                        CandidateVerdict::Confirmed,
-                        Status::ModelChecked,
                         format!(
                             "confirmed exhaustively by TLC ({} distinct states)",
                             run.stats.distinct.unwrap_or(0)
                         ),
+                        false,
                     )
                 };
-                (
+                let (verdict, status, detail) = qualify_pass(base_detail, bounded, flags);
+                Ok((
                     CandidateOutcome {
                         name: cand.name.clone(),
                         assert: cand.assert.clone(),
@@ -1774,11 +2092,11 @@ fn check_one_candidate(
                         counterexample_summary: None,
                     },
                     false,
-                )
+                ))
             }
             Outcome::Violated { trace, .. } => {
                 let summary = summarize_trace(&trace, module, resolved.callers > 1);
-                (
+                Ok((
                     CandidateOutcome {
                         name: cand.name.clone(),
                         assert: cand.assert.clone(),
@@ -1790,30 +2108,27 @@ fn check_one_candidate(
                         counterexample_summary: Some(summary),
                     },
                     false,
-                )
+                ))
             }
-            Outcome::OutOfRange { message } | Outcome::Error { message }
-                if resolved.max_calls.is_none() =>
-            {
+            Outcome::OutOfRange { message } if resolved.max_calls.is_none() => {
                 // Unbounded buggy models often grow counters forever; retry once
                 // with a small explicit call bound so real violations surface
                 // quickly and passing checks are honestly marked BOUNDED_VERIFIED.
-                (
-                    bounded_fallback(run_once, module, resolved, cand, &message),
-                    true,
-                )
+                let outcome = bounded_fallback(run_once, module, resolved, cand, &message, flags)?;
+                Ok((outcome, true))
             }
-            Outcome::Timeout if resolved.max_calls.is_none() => (
-                bounded_fallback(
+            Outcome::Timeout if resolved.max_calls.is_none() => {
+                let outcome = bounded_fallback(
                     run_once,
                     module,
                     resolved,
                     cand,
                     "unbounded check timed out",
-                ),
-                true,
-            ),
-            Outcome::OutOfRange { message } => (
+                    flags,
+                )?;
+                Ok((outcome, true))
+            }
+            Outcome::OutOfRange { message } => Ok((
                 CandidateOutcome {
                     name: cand.name.clone(),
                     assert: cand.assert.clone(),
@@ -1825,8 +2140,8 @@ fn check_one_candidate(
                     counterexample_summary: None,
                 },
                 false,
-            ),
-            Outcome::Timeout => (
+            )),
+            Outcome::Timeout => Ok((
                 CandidateOutcome {
                     name: cand.name.clone(),
                     assert: cand.assert.clone(),
@@ -1841,8 +2156,9 @@ fn check_one_candidate(
                     counterexample_summary: None,
                 },
                 false,
-            ),
-            Outcome::Error { message } => (
+            )),
+            // Do NOT trigger bounded fallback or mark model_unbounded on TLC errors.
+            Outcome::Error { message } => Ok((
                 CandidateOutcome {
                     name: cand.name.clone(),
                     assert: cand.assert.clone(),
@@ -1854,9 +2170,10 @@ fn check_one_candidate(
                     counterexample_summary: None,
                 },
                 false,
-            ),
+            )),
         },
-        Err(msg) => (
+        Err(ProbeError::Tlc(msg)) => Err(SuggestError::Tool(msg)),
+        Err(ProbeError::Codegen(msg)) => Ok((
             CandidateOutcome {
                 name: cand.name.clone(),
                 assert: cand.assert.clone(),
@@ -1868,7 +2185,7 @@ fn check_one_candidate(
                 counterexample_summary: None,
             },
             false,
-        ),
+        )),
     }
 }
 
@@ -1878,15 +2195,16 @@ fn bounded_fallback<F>(
     resolved: &potoca_contracts::Resolved,
     cand: &Candidate,
     unbounded_reason: &str,
-) -> CandidateOutcome
+    flags: BuiltinFlags,
+) -> Result<CandidateOutcome, SuggestError>
 where
-    F: Fn(Option<u32>, &str) -> Result<tlc::Run, String>,
+    F: Fn(Option<u32>, &str) -> Result<tlc::Run, ProbeError>,
 {
     match run_once(Some(BOUNDED_FALLBACK_CALLS), "bounded") {
         Ok(run) => match run.outcome {
             Outcome::Violated { trace, .. } => {
                 let summary = summarize_trace(&trace, module, resolved.callers > 1);
-                CandidateOutcome {
+                Ok(CandidateOutcome {
                     name: cand.name.clone(),
                     assert: cand.assert.clone(),
                     kind: cand.kind.into(),
@@ -1895,21 +2213,37 @@ where
                     status: Some(Status::Violated),
                     detail: Some("does not hold: TLC found a counterexample".into()),
                     counterexample_summary: Some(summary),
-                }
+                })
             }
-            Outcome::NoError => CandidateOutcome {
+            Outcome::NoError => {
+                let base_detail = format!(
+                    "confirmed up to {BOUNDED_FALLBACK_CALLS} calls (unbounded check stopped: {unbounded_reason})"
+                );
+                let (verdict, status, detail) = qualify_pass(base_detail, true, flags);
+                Ok(CandidateOutcome {
+                    name: cand.name.clone(),
+                    assert: cand.assert.clone(),
+                    kind: cand.kind.into(),
+                    rationale: cand.rationale.clone(),
+                    verdict,
+                    status: Some(status),
+                    detail: Some(detail),
+                    counterexample_summary: None,
+                })
+            }
+            Outcome::Timeout => Ok(CandidateOutcome {
                 name: cand.name.clone(),
                 assert: cand.assert.clone(),
                 kind: cand.kind.into(),
                 rationale: cand.rationale.clone(),
-                verdict: CandidateVerdict::ConfirmedBounded,
-                status: Some(Status::BoundedVerified),
+                verdict: CandidateVerdict::Inconclusive,
+                status: Some(Status::Timeout),
                 detail: Some(format!(
-                    "confirmed up to {BOUNDED_FALLBACK_CALLS} calls (unbounded check stopped: {unbounded_reason})"
+                    "timed out even when bounded to {BOUNDED_FALLBACK_CALLS} calls (unbounded check stopped: {unbounded_reason})"
                 )),
                 counterexample_summary: None,
-            },
-            _ => CandidateOutcome {
+            }),
+            Outcome::OutOfRange { message } => Ok(CandidateOutcome {
                 name: cand.name.clone(),
                 assert: cand.assert.clone(),
                 kind: cand.kind.into(),
@@ -1917,12 +2251,23 @@ where
                 verdict: CandidateVerdict::Inconclusive,
                 status: Some(Status::Inconclusive),
                 detail: Some(format!(
-                    "inconclusive ({unbounded_reason}; bounded retry also did not conclude)"
+                    "out of range even when bounded to {BOUNDED_FALLBACK_CALLS} calls: {message}"
                 )),
                 counterexample_summary: None,
-            },
+            }),
+            Outcome::Error { message } => Ok(CandidateOutcome {
+                name: cand.name.clone(),
+                assert: cand.assert.clone(),
+                kind: cand.kind.into(),
+                rationale: cand.rationale.clone(),
+                verdict: CandidateVerdict::Inconclusive,
+                status: Some(Status::Error),
+                detail: Some(message),
+                counterexample_summary: None,
+            }),
         },
-        Err(e) => CandidateOutcome {
+        Err(ProbeError::Tlc(e)) => Err(SuggestError::Tool(e)),
+        Err(ProbeError::Codegen(e)) => Ok(CandidateOutcome {
             name: cand.name.clone(),
             assert: cand.assert.clone(),
             kind: cand.kind.into(),
@@ -1931,7 +2276,7 @@ where
             status: Some(Status::Inconclusive),
             detail: Some(e),
             counterexample_summary: None,
-        },
+        }),
     }
 }
 
@@ -1940,19 +2285,44 @@ fn check_builtins_only(
     module: &Module,
     resolved: &potoca_contracts::Resolved,
     dir: &Path,
-) -> Vec<BuiltinFinding> {
+    already_found: Option<BuiltinFinding>,
+) -> Result<(Vec<BuiltinFinding>, Vec<String>), SuggestError> {
     let mut findings = Vec::new();
-    let max_calls = resolved.max_calls.or(Some(BOUNDED_FALLBACK_CALLS));
-    let Ok(model) = codegen::generate(
+    let mut notes = Vec::new();
+    let mut seen_names = BTreeSet::new();
+    if let Some(bf) = already_found {
+        seen_names.insert(bf.name.clone());
+        findings.push(bf);
+    }
+
+    let model = match codegen::generate(
         module,
         resolved,
         codegen::Options {
             track_changes: false,
-            max_calls,
+            max_calls: resolved.max_calls,
         },
-    ) else {
-        return findings;
+    ) {
+        Ok(m) => m,
+        Err(e) => {
+            notes.push(format!("Built-in safety checks did not run: {e}"));
+            return Ok((findings, notes));
+        }
     };
+    let bounded_model = if resolved.max_calls.is_none() {
+        codegen::generate(
+            module,
+            resolved,
+            codegen::Options {
+                track_changes: false,
+                max_calls: Some(BOUNDED_FALLBACK_CALLS),
+            },
+        )
+        .ok()
+    } else {
+        None
+    };
+
     let builtins: Vec<codegen::Property> = model
         .properties
         .iter()
@@ -1960,25 +2330,97 @@ fn check_builtins_only(
         .cloned()
         .collect();
     for b in builtins {
+        if seen_names.contains(&b.tla_name) {
+            continue;
+        }
         let cfg = model.cfg(&[b.tla_name.as_str()]);
-        if let Ok(run) = tlc::run(
+        let run = tlc::run(
             tlc_cfg,
             &dir.join(&b.tla_name),
             &model.module_name,
             &model.tla,
             &cfg,
-        ) && let Outcome::Violated { trace, .. } = run.outcome
-        {
-            let summary = summarize_trace(&trace, module, resolved.callers > 1);
-            findings.push(BuiltinFinding {
-                name: b.tla_name,
-                status: Status::Violated,
-                message: "built-in safety property does not hold on the extracted model".into(),
-                counterexample_summary: Some(summary),
-            });
+        )
+        .map_err(|e| SuggestError::Tool(e.to_string()))?;
+        match run.outcome {
+            Outcome::NoError => {}
+            Outcome::Violated { trace, .. } => {
+                let summary = summarize_trace(&trace, module, resolved.callers > 1);
+                findings.push(BuiltinFinding {
+                    name: b.tla_name,
+                    status: Status::Violated,
+                    message: "built-in safety property does not hold on the extracted model".into(),
+                    counterexample_summary: Some(summary),
+                });
+            }
+            Outcome::Timeout | Outcome::OutOfRange { .. } => {
+                if let Some(bm) = &bounded_model {
+                    let bcfg = bm.cfg(&[b.tla_name.as_str()]);
+                    let brun = tlc::run(
+                        tlc_cfg,
+                        &dir.join(format!("{}_bounded", b.tla_name)),
+                        &bm.module_name,
+                        &bm.tla,
+                        &bcfg,
+                    )
+                    .map_err(|e| SuggestError::Tool(e.to_string()))?;
+                    match brun.outcome {
+                        Outcome::Violated { trace, .. } => {
+                            let summary = summarize_trace(&trace, module, resolved.callers > 1);
+                            findings.push(BuiltinFinding {
+                                name: b.tla_name,
+                                status: Status::Violated,
+                                message:
+                                    "built-in safety property does not hold on the extracted model"
+                                        .into(),
+                                counterexample_summary: Some(summary),
+                            });
+                        }
+                        Outcome::NoError => {
+                            notes.push(format!(
+                                "Built-in {} held up to {BOUNDED_FALLBACK_CALLS} calls (unbounded check did not terminate).",
+                                b.tla_name
+                            ));
+                        }
+                        Outcome::Timeout => {
+                            notes.push(format!(
+                                "Built-in {} check timed out and could not be concluded.",
+                                b.tla_name
+                            ));
+                        }
+                        Outcome::OutOfRange { message } => {
+                            notes.push(format!(
+                                "Built-in {} check was inconclusive: {message}",
+                                b.tla_name
+                            ));
+                        }
+                        Outcome::Error { message } => {
+                            findings.push(BuiltinFinding {
+                                name: b.tla_name,
+                                status: Status::Error,
+                                message,
+                                counterexample_summary: None,
+                            });
+                        }
+                    }
+                } else {
+                    notes.push(format!(
+                        "Built-in {} check did not conclude (timeout or out of range).",
+                        b.tla_name
+                    ));
+                }
+            }
+            Outcome::Error { message } => {
+                findings.push(BuiltinFinding {
+                    name: b.tla_name,
+                    status: Status::Error,
+                    message,
+                    counterexample_summary: None,
+                });
+            }
         }
     }
-    findings
+    Ok((findings, notes))
 }
 
 fn check_action_vacuity(
@@ -1986,20 +2428,26 @@ fn check_action_vacuity(
     module: &Module,
     resolved: &potoca_contracts::Resolved,
     workdir: &Path,
-) -> (Vec<String>, Vec<String>) {
+    explicit_timeout: bool,
+) -> Result<(Vec<String>, Vec<String>, Vec<String>), SuggestError> {
     let mut all_actions: Vec<String> = resolved.actions.iter().map(|a| a.name.clone()).collect();
     all_actions.sort();
+    let mut notes = Vec::new();
 
     let max_calls = resolved.max_calls.or(Some(BOUNDED_FALLBACK_CALLS));
-    let Ok(model) = codegen::generate(
+    let model = match codegen::generate(
         module,
         resolved,
         codegen::Options {
             track_changes: true,
             max_calls,
         },
-    ) else {
-        return (vec![], all_actions);
+    ) {
+        Ok(m) => m,
+        Err(e) => {
+            notes.push(format!("Action vacuity check did not run: {e}"));
+            return Ok((vec![], vec![], notes));
+        }
     };
 
     let mut remaining: Vec<&codegen::Property> = model
@@ -2008,23 +2456,24 @@ fn check_action_vacuity(
         .filter(|p| matches!(p.kind, PropertyKind::Witness(_)))
         .collect();
     let mut effective = BTreeSet::new();
+    let mut ineffective = BTreeSet::new();
     let mut fast_cfg = tlc_cfg.clone();
-    fast_cfg.timeout = Duration::from_secs(tlc_cfg.timeout.as_secs().clamp(5, 15));
+    fast_cfg.timeout = capped_timeout(tlc_cfg, explicit_timeout, 15);
 
+    let max_runs = remaining.len().saturating_add(1).max(64);
     let mut run_no = 0;
-    while !remaining.is_empty() && run_no < 64 {
+    while !remaining.is_empty() && run_no < max_runs {
         run_no += 1;
         let names: Vec<&str> = remaining.iter().map(|w| w.tla_name.as_str()).collect();
         let dir = workdir.join(format!("vacuity_{run_no}"));
-        let Ok(run) = tlc::run(
+        let run = tlc::run(
             &fast_cfg,
             &dir,
             &model.module_name,
             &model.tla,
             &model.cfg(&names),
-        ) else {
-            break;
-        };
+        )
+        .map_err(|e| SuggestError::Tool(e.to_string()))?;
         match run.outcome {
             Outcome::Violated { invariant, .. } => {
                 if let Some(pos) = remaining.iter().position(|w| w.tla_name == invariant) {
@@ -2033,10 +2482,40 @@ fn check_action_vacuity(
                     }
                     remaining.remove(pos);
                 } else {
+                    notes.push(format!(
+                        "Action vacuity check stopped on unexpected witness `{invariant}`."
+                    ));
                     break;
                 }
             }
-            _ => break,
+            Outcome::NoError => {
+                // Only when TLC exhaustively finds no witness are the remaining
+                // actions genuinely ineffective.
+                for w in remaining.drain(..) {
+                    if let PropertyKind::Witness(a) = &w.kind {
+                        ineffective.insert(a.clone());
+                    }
+                }
+            }
+            Outcome::Timeout => {
+                notes.push(
+                    "Action vacuity check timed out before checking every action; unchecked actions were not classified as ineffective."
+                        .into(),
+                );
+                break;
+            }
+            Outcome::OutOfRange { message } => {
+                notes.push(format!(
+                    "Action vacuity check stopped (out of range: {message}); unchecked actions were not classified as ineffective."
+                ));
+                break;
+            }
+            Outcome::Error { message } => {
+                notes.push(format!(
+                    "Action vacuity check stopped with a TLC error ({message}); unchecked actions were not classified as ineffective."
+                ));
+                break;
+            }
         }
     }
 
@@ -2047,10 +2526,10 @@ fn check_action_vacuity(
         .collect();
     let ineff: Vec<String> = all_actions
         .iter()
-        .filter(|a| !effective.contains(*a))
+        .filter(|a| ineffective.contains(*a))
         .cloned()
         .collect();
-    (eff, ineff)
+    Ok((eff, ineff, notes))
 }
 
 fn summarize_trace(trace: &serde_json::Value, module: &Module, concurrent: bool) -> String {
@@ -2146,7 +2625,7 @@ fn render_draft_yaml(
     }
     let _ = writeln!(out, "target:");
     let _ = writeln!(out, "  language: {}", base.target.language);
-    let _ = writeln!(out, "  package: {}", base.target.package);
+    let _ = writeln!(out, "  package: {}", yaml_quote(&base.target.package));
     let _ = writeln!(out, "  type: {}", base.target.type_name);
 
     if !base.initial.is_empty() {
@@ -2237,13 +2716,13 @@ fn render_draft_yaml(
             "# --- Findings & notes (not added to `invariants:`) ---"
         );
         for bf in builtin_findings {
-            let _ = writeln!(
-                out,
-                "# BUILT-IN {} ({}): {}",
-                bf.name, bf.status, bf.message
+            write_yaml_comment(
+                &mut out,
+                &format!("# BUILT-IN {} ({}): ", bf.name, bf.status),
+                &bf.message,
             );
             if let Some(cx) = &bf.counterexample_summary {
-                let _ = writeln!(out, "#   counterexample: {cx}");
+                write_yaml_comment(&mut out, "#   counterexample: ", cx);
             }
         }
         for c in &non_confirmed {
@@ -2254,12 +2733,16 @@ fn render_draft_yaml(
                 CandidateVerdict::Unchecked => "UNCHECKED",
                 _ => "NOTE",
             };
-            let _ = writeln!(out, "# {label}: {}  ({})", c.name, c.assert);
+            write_yaml_comment(
+                &mut out,
+                &format!("# {label}: {}  ", c.name),
+                &format!("({})", c.assert),
+            );
             if let Some(d) = &c.detail {
-                let _ = writeln!(out, "#   detail: {d}");
+                write_yaml_comment(&mut out, "#   detail: ", d);
             }
             if let Some(cx) = &c.counterexample_summary {
-                let _ = writeln!(out, "#   counterexample: {cx}");
+                write_yaml_comment(&mut out, "#   counterexample: ", cx);
             }
         }
         if !ineffective_actions.is_empty() {
@@ -2270,11 +2753,23 @@ fn render_draft_yaml(
             );
         }
         for n in notes {
-            let _ = writeln!(out, "# NOTE: {n}");
+            write_yaml_comment(&mut out, "# NOTE: ", n);
         }
     }
 
     out
+}
+
+fn write_yaml_comment(out: &mut String, prefix: &str, text: &str) {
+    let mut lines = text.lines();
+    if let Some(first) = lines.next() {
+        let _ = writeln!(out, "{prefix}{first}");
+        for rest in lines {
+            let _ = writeln!(out, "#   {rest}");
+        }
+    } else {
+        let _ = writeln!(out, "{prefix}");
+    }
 }
 
 fn format_literal(l: &Literal) -> String {
@@ -2290,7 +2785,20 @@ fn format_literal(l: &Literal) -> String {
 }
 
 fn yaml_quote(s: &str) -> String {
-    let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut escaped = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            c if c.is_control() => {
+                let _ = write!(escaped, "\\u{:04x}", c as u32);
+            }
+            c => escaped.push(c),
+        }
+    }
     format!("\"{escaped}\"")
 }
 
@@ -2550,7 +3058,7 @@ mod tests {
     }
 
     #[test]
-    fn draft_path_protection_refuses_contracts_dir_and_existing_files() {
+    fn draft_path_protection_refuses_contracts_dir_symlinks_and_existing_files() {
         let tmp = tempfile::tempdir().unwrap();
         let proj = Project {
             root: tmp.path().to_path_buf(),
@@ -2558,21 +3066,228 @@ mod tests {
         };
         // Refuses .proof.yaml extension anywhere.
         assert!(
-            validate_draft_output_path(&proj, &tmp.path().join(".potoca/suggestions/a.proof.yaml"))
-                .is_err()
+            validate_draft_output_path(
+                &proj,
+                &tmp.path().join(".potoca/suggestions/a.proof.yaml"),
+                true
+            )
+            .is_err()
         );
         // Refuses inside .potoca/contracts/.
         assert!(
-            validate_draft_output_path(&proj, &tmp.path().join(".potoca/contracts/a.draft.yaml"))
-                .is_err()
+            validate_draft_output_path(
+                &proj,
+                &tmp.path().join(".potoca/contracts/a.draft.yaml"),
+                false
+            )
+            .is_err()
         );
         // Accepts new .draft.yaml in .potoca/suggestions/.
         let ok_path = tmp.path().join(".potoca/suggestions/a.draft.yaml");
-        assert!(validate_draft_output_path(&proj, &ok_path).is_ok());
+        assert!(validate_draft_output_path(&proj, &ok_path, true).is_ok());
 
         // Refuses overwriting an existing file.
         write_draft_exclusively(&ok_path, "draft: true\n").unwrap();
-        assert!(validate_draft_output_path(&proj, &ok_path).is_err());
+        assert!(validate_draft_output_path(&proj, &ok_path, true).is_err());
         assert!(write_draft_exclusively(&ok_path, "draft: true\n").is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // Refuses a broken symlink at the output path.
+            let broken = tmp.path().join(".potoca/suggestions/broken.draft.yaml");
+            symlink(tmp.path().join("does-not-exist"), &broken).unwrap();
+            assert!(validate_draft_output_path(&proj, &broken, true).is_err());
+
+            // Refuses symlinked `.potoca/suggestions` pointing to `.potoca/contracts`.
+            let tmp2 = tempfile::tempdir().unwrap();
+            let proj2 = Project {
+                root: tmp2.path().to_path_buf(),
+                config: crate::config::Config::default(),
+            };
+            std::fs::create_dir_all(tmp2.path().join(".potoca/contracts")).unwrap();
+            symlink(
+                tmp2.path().join(".potoca/contracts"),
+                tmp2.path().join(".potoca/suggestions"),
+            )
+            .unwrap();
+            assert!(
+                validate_draft_output_path(
+                    &proj2,
+                    &tmp2.path().join(".potoca/suggestions/sneaky.draft.yaml"),
+                    true
+                )
+                .is_err()
+            );
+
+            // Refuses symlinked `.potoca/suggestions` escaping project root.
+            let outside = tempfile::tempdir().unwrap();
+            let tmp3 = tempfile::tempdir().unwrap();
+            let proj3 = Project {
+                root: tmp3.path().to_path_buf(),
+                config: crate::config::Config::default(),
+            };
+            std::fs::create_dir_all(tmp3.path().join(".potoca")).unwrap();
+            symlink(outside.path(), tmp3.path().join(".potoca/suggestions")).unwrap();
+            assert!(
+                validate_draft_output_path(
+                    &proj3,
+                    &tmp3.path().join(".potoca/suggestions/escape.draft.yaml"),
+                    true
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn domain_synthesis_clamps_to_int_range_and_max_domain() {
+        let u8_ty = Type::Int {
+            bits: 8,
+            signed: false,
+            name: Some("Code".into()),
+        };
+        let d_u8 = enum_domain(&u8_ty, &[254, 255]);
+        assert_eq!(d_u8.range, Some([253, 255]));
+
+        let u64_ty = Type::Int {
+            bits: 64,
+            signed: false,
+            name: Some("Big".into()),
+        };
+        let d_u64 = enum_domain(&u64_ty, &[i128::from(u64::MAX)]);
+        assert!(d_u64.range.is_none());
+        let vals = d_u64.values.unwrap();
+        assert!(vals.contains(&Literal::UInt(u64::MAX)));
+
+        // Sparse HTTP enum 200..500 exceeds MAX_DOMAIN (256) -> falls back to values list.
+        let i64_ty = Type::Int {
+            bits: 64,
+            signed: true,
+            name: Some("HttpStatus".into()),
+        };
+        let d_http = enum_domain(&i64_ty, &[200, 404, 500]);
+        assert!(d_http.range.is_none());
+        let vals = d_http.values.unwrap();
+        assert!(vals.len() <= potoca_contracts::MAX_DOMAIN);
+        assert!(vals.contains(&Literal::Int(200)));
+        assert!(vals.contains(&Literal::Int(500)));
+
+        // Large array index [300]int stays within MAX_DOMAIN.
+        let d_arr = int_range_domain(&i64_ty, -1, 300);
+        assert!(d_arr.range.is_none());
+        assert!(d_arr.values.unwrap().len() <= potoca_contracts::MAX_DOMAIN);
+
+        // int8 clock clamps deadline 10000 to 127.
+        let i8_ty = Type::Int {
+            bits: 8,
+            signed: true,
+            name: None,
+        };
+        let d_clk = clock_domain_for_type(&i8_ty, &[10_000]);
+        for v in d_clk.values.unwrap() {
+            if let Literal::Int(i) = v {
+                assert!((-128..=127).contains(&i), "clock value out of int8: {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn exit_code_and_timeout_and_race_qualification() {
+        let mk = |verdict: CandidateVerdict| CandidateOutcome {
+            name: "X".into(),
+            assert: "A >= 0".into(),
+            kind: "non_negative".into(),
+            rationale: "r".into(),
+            verdict,
+            status: None,
+            detail: None,
+            counterexample_summary: None,
+        };
+        assert_eq!(
+            compute_exit_code(&[
+                mk(CandidateVerdict::Vacuous),
+                mk(CandidateVerdict::Inconclusive)
+            ]),
+            2
+        );
+        assert_eq!(
+            compute_exit_code(&[
+                mk(CandidateVerdict::Confirmed),
+                mk(CandidateVerdict::Inconclusive)
+            ]),
+            0
+        );
+
+        // Explicit timeout is respected without clamping down to 5s.
+        let cfg = TlcConfig {
+            java: PathBuf::from("java"),
+            jar: PathBuf::from("tla2tools.jar"),
+            workers: 1,
+            heap_mb: 1024,
+            timeout: Duration::from_secs(60),
+            sandbox: tlc::Sandbox::Off,
+        };
+        assert_eq!(capped_timeout(&cfg, true, 5), Duration::from_secs(60));
+        assert_eq!(capped_timeout(&cfg, false, 5), Duration::from_secs(5));
+
+        // Data race prevents Status::ModelChecked.
+        let (verdict, status, detail) = qualify_pass(
+            "ok".into(),
+            false,
+            BuiltinFlags {
+                raced: true,
+                unhealthy: false,
+            },
+        );
+        assert_eq!(verdict, CandidateVerdict::ConfirmedBounded);
+        assert_ne!(status, Status::ModelChecked);
+        assert!(detail.contains("data race"));
+    }
+
+    #[test]
+    fn render_draft_yaml_survives_multiline_details_and_special_package_chars() {
+        let base = ContractFile {
+            version: 1,
+            name: Some("test".into()),
+            description: Some("Line1\nLine2".into()),
+            target: TargetSpec {
+                language: "go".into(),
+                package: "./dir: with # special\nchars".into(),
+                type_name: "T".into(),
+            },
+            initial: BTreeMap::new(),
+            actions: vec![ActionSpec::Name("Act".into())],
+            model: ModelSpec::default(),
+            invariants: vec![],
+            checks: Checks::default(),
+            assumptions: vec![],
+        };
+        let outcomes = vec![CandidateOutcome {
+            name: "Bad".into(),
+            assert: "A >= 0".into(),
+            kind: "non_negative".into(),
+            rationale: "r".into(),
+            verdict: CandidateVerdict::Inconclusive,
+            status: Some(Status::Error),
+            detail: Some("TLC line 1\ninjected_key: 123\nTLC line 3".into()),
+            counterexample_summary: None,
+        }];
+        let yaml = render_draft_yaml(&base, &outcomes, &[], &[], &["note 1\nnote 2".into()]);
+        // Strip `draft: true` and verify the resulting contract parses cleanly!
+        let promoted = yaml.replacen("draft: true\n", "", 1);
+        let parsed = potoca_contracts::parse("promoted.proof.yaml", &promoted).unwrap();
+        assert_eq!(parsed.target.package, base.target.package);
+    }
+
+    #[test]
+    fn resolve_target_overrides_package_prefix_when_flag_given() {
+        let fe = potoca_go::Frontend::new(PathBuf::from("unused"), Duration::from_secs(1));
+        let tmp = tempfile::tempdir().unwrap();
+        let (pkg, ty) =
+            resolve_target(&fe, tmp.path(), "./pkgA.Inventory", Some("./pkgB")).unwrap();
+        assert_eq!(pkg, "./pkgB");
+        assert_eq!(ty, "Inventory");
+        assert!(!param_type_supports_domain(&Type::Error));
     }
 }

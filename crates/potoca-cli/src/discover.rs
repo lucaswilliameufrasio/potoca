@@ -84,7 +84,7 @@ pub fn run_go_discover(
         return Err("the Go toolchain (`go`) was not found on PATH".into());
     }
     let mut cmd = go_command(&frontend.binary);
-    cmd.arg("discover").arg("-dir").arg(dir);
+    cmd.arg("discover").arg("-dir").arg(dir).arg("--");
     for p in packages {
         cmd.arg(p);
     }
@@ -170,19 +170,16 @@ pub fn render_human(report: &DiscoverReport, st: &Style) -> String {
         for m in &c.matches {
             let _ = writeln!(out, "  {}: {}", m.category, m.reason);
         }
-        if !c.unsupported_methods.is_empty() {
-            for u in &c.unsupported_methods {
-                let _ = writeln!(
-                    out,
-                    "  unsupported method {}: {}",
-                    u.name,
-                    u.reasons.join("; ")
-                );
-            }
-        } else if c.support == "unsupported" {
-            for note in &c.support_notes {
-                let _ = writeln!(out, "  note: {note}");
-            }
+        for u in &c.unsupported_methods {
+            let _ = writeln!(
+                out,
+                "  unsupported method {}: {}",
+                u.name,
+                u.reasons.join("; ")
+            );
+        }
+        for note in &c.support_notes {
+            let _ = writeln!(out, "  note: {note}");
         }
         if c.support != "unsupported" {
             let _ = writeln!(
@@ -282,13 +279,18 @@ mod tests {
     }
 
     #[test]
-    fn human_output_contains_location_category_reason_and_support() {
+    fn human_output_contains_location_category_reason_support_and_notes() {
+        let mut rep = sample_report();
+        rep.candidates[1]
+            .support_notes
+            .push("field ExpiresAt is not modelled".into());
         let st = Style::plain();
-        let text = render_human(&sample_report(), &st);
+        let text = render_human(&rep, &st);
         assert!(text.contains("correct/inventory/inventory.go:19"));
         assert!(text.contains("[mutex]"));
         assert!(text.contains("supported (1/1 methods)"));
         assert!(text.contains("potoca suggest ./correct/inventory.Inventory"));
+        assert!(text.contains("note: field ExpiresAt is not modelled"));
         assert!(text.contains("2 candidate(s): 1 supported, 0 partial, 1 unsupported"));
     }
 }

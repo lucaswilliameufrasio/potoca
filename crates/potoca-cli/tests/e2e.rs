@@ -1460,6 +1460,17 @@ fn suggest_correct_inventory_confirms_invariants_and_protects_drafts() {
     assert_eq!(code3, 3, "expected exit 3 when verifying a draft: {err3}");
     assert!(err3.contains("unreviewed draft"), "{err3}");
 
+    // Promoting the draft (removing `draft: true` and saving as `.proof.yaml`)
+    // yields a valid contract accepted by `potoca check`.
+    let promoted_path = dir.path().join("promoted.proof.yaml");
+    let promoted_yaml = yaml.replacen("draft: true\n", "", 1);
+    std::fs::write(&promoted_path, promoted_yaml).unwrap();
+    let (check_code, check_out, check_err) = potoca(&["check", promoted_path.to_str().unwrap()]);
+    assert_eq!(
+        check_code, 0,
+        "promoted draft should pass `potoca check`: {check_out}{check_err}"
+    );
+
     // Deterministic output across repeated runs (`--no-write`).
     let (da, outa, erra) = potoca(&[
         "suggest",
@@ -1639,4 +1650,100 @@ func (s *Stock) Buy(n int) {{
             .is_file(),
         "expected default draft file under .potoca/suggestions/"
     );
+}
+
+#[test]
+fn suggest_unsupported_type_exits_2_without_writing_draft() {
+    if !ready() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("potoca.toml"), "version = 1\n").unwrap();
+    std::fs::write(
+        dir.path().join("go.mod"),
+        "module example.com/unsup\n\ngo 1.22\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("lease.go"),
+        r#"package unsup
+
+import "time"
+
+type Lease struct {
+	ExpiresAt time.Time
+	Active    bool
+}
+
+func (l *Lease) Touch(now time.Time) bool {
+	if now.After(l.ExpiresAt) {
+		l.Active = false
+		return false
+	}
+	return l.Active
+}
+"#,
+    )
+    .unwrap();
+
+    let draft = dir.path().join(".potoca/suggestions/lease.draft.yaml");
+    let out = cargo_bin_cmd!("potoca")
+        .arg("-C")
+        .arg(dir.path())
+        .args([
+            "suggest",
+            "--package",
+            ".",
+            "Lease",
+            "-o",
+            draft.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stdout}{stderr}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    let schema = load_schema("suggest.schema.json");
+    let errs: Vec<String> = schema.iter_errors(&v).map(|e| e.to_string()).collect();
+    assert!(errs.is_empty(), "schema errors: {errs:?}");
+    assert_eq!(v["support"], "unsupported");
+    assert!(
+        !draft.exists(),
+        "unsupported type must not write a draft file"
+    );
+}
+
+#[test]
+fn suggest_racy_type_with_two_callers_never_claims_model_checked() {
+    if !ready() {
+        return;
+    }
+    let (code, out, err) = potoca(&[
+        "suggest",
+        "./racy/inventory.Inventory",
+        "--callers",
+        "2",
+        "--max-calls",
+        "3",
+        "--no-write",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let bfs = v["builtin_findings"].as_array().unwrap();
+    assert!(
+        bfs.iter()
+            .any(|b| b["name"] == "NoDataRace" && b["status"] == "VIOLATED"),
+        "expected NoDataRace finding: {out}"
+    );
+    for c in v["candidates"].as_array().unwrap() {
+        assert_ne!(
+            c["status"], "MODEL_CHECKED",
+            "racy candidate must never claim MODEL_CHECKED: {c}"
+        );
+    }
 }
