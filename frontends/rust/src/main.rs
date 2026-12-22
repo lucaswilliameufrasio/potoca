@@ -1,0 +1,148 @@
+//! `potoca-rust-frontend`: type-check one crate with rustc and emit IR protocol v1.
+//!
+//! Built only with the pinned nightly in `rust-toolchain.toml`. Potoca's own
+//! workspace does not compile this crate.
+
+#![feature(rustc_private)]
+extern crate rustc_driver;
+extern crate rustc_interface;
+extern crate rustc_middle;
+extern crate rustc_public;
+extern crate rustc_session;
+
+mod extract;
+
+use std::env;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use extract::{ExtractRequest, extract_module};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().collect();
+    if args.len() >= 2 && args[1] == "version" {
+        println!(
+            "{}",
+            serde_json::json!({ "protocol_version": potoca_ir::PROTOCOL_VERSION })
+        );
+        return ExitCode::SUCCESS;
+    }
+    let req = match parse_args(&args) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let rustc_args = rustc_args_for(&req);
+    let mut module_json = None;
+    let mut extract_err = None;
+    let result = rustc_public::run!(&rustc_args, || {
+        match extract_module(&req) {
+            Ok(m) => module_json = Some(m),
+            Err(e) => extract_err = Some(e),
+        }
+        std::ops::ControlFlow::<(), ()>::Continue(())
+    });
+    if let Some(e) = extract_err {
+        eprintln!("{e}");
+        return ExitCode::from(1);
+    }
+    match (result, module_json) {
+        (Ok(()), Some(m)) => {
+            println!("{}", serde_json::to_string(&m).expect("IR serializes"));
+            ExitCode::SUCCESS
+        }
+        (Err(_), _) => {
+            eprintln!("rustc failed while extracting the crate");
+            ExitCode::from(1)
+        }
+        _ => {
+            eprintln!("extraction produced no module");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn parse_args(args: &[String]) -> Result<ExtractRequest, String> {
+    let mut dir = None;
+    let mut module = None;
+    let mut ty = None;
+    let mut methods = Vec::new();
+    let mut profile = "debug".to_string();
+    let mut crate_name = None;
+    let mut edition = "2024".to_string();
+    let mut i = 1;
+    if args.get(1).map(String::as_str) == Some("extract") {
+        i = 2;
+    }
+    while i < args.len() {
+        let a = args[i].as_str();
+        let mut take = |name: &str| -> Result<String, String> {
+            i += 1;
+            args.get(i)
+                .cloned()
+                .ok_or_else(|| format!("missing value for {name}"))
+        };
+        match a {
+            "--dir" => dir = Some(PathBuf::from(take("--dir")?)),
+            "--module" => module = Some(take("--module")?),
+            "--type" => ty = Some(take("--type")?),
+            "--methods" => {
+                methods = take("--methods")?
+                    .split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            "--profile" => profile = take("--profile")?,
+            "--crate-name" => crate_name = Some(take("--crate-name")?),
+            "--edition" => edition = take("--edition")?,
+            other => return Err(format!("unknown argument {other}")),
+        }
+        i += 1;
+    }
+    let dir = dir.ok_or("missing --dir")?;
+    let module = module.ok_or("missing --module")?;
+    let ty = ty.ok_or("missing --type")?;
+    if profile != "debug" && profile != "release" {
+        return Err("--profile must be debug or release".into());
+    }
+    Ok(ExtractRequest {
+        dir,
+        module,
+        type_name: ty,
+        methods,
+        profile,
+        crate_name: crate_name.unwrap_or_else(|| "crate".into()),
+        edition,
+    })
+}
+
+fn rustc_args_for(req: &ExtractRequest) -> Vec<String> {
+    let sysroot = env::var("POTOCA_RUST_SYSROOT").unwrap_or_default();
+    let overflow = if req.profile == "release" {
+        "overflow-checks=off"
+    } else {
+        "overflow-checks=on"
+    };
+    let mut args = vec![
+        "rustc".into(),
+        "--crate-name".into(),
+        req.crate_name.clone(),
+        "--edition".into(),
+        req.edition.clone(),
+        req.dir.join("src/lib.rs").display().to_string(),
+        "--crate-type".into(),
+        "lib".into(),
+        "-C".into(),
+        overflow.into(),
+        "--out-dir".into(),
+        req.dir.join("target/potoca-extract").display().to_string(),
+    ];
+    if !sysroot.is_empty() {
+        args.insert(1, sysroot);
+        args.insert(1, "--sysroot".into());
+    }
+    args
+}

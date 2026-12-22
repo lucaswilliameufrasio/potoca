@@ -748,6 +748,7 @@ dependencies = [
  "potoca-core",
  "potoca-go",
  "potoca-ir",
+ "potoca-rust",
  "potoca-tlaplus",
  "serde",
  "serde-saphyr",
@@ -801,6 +802,21 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "potoca-rust"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "potoca-core",
+ "potoca-ir",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "toml",
 ]
 
 [[package]]

@@ -71,6 +71,9 @@ pub const ENV_ALLOW_LIST: &[&str] = &[
     "GOWORK",
     "JAVA_HOME",
     "XDG_CACHE_HOME",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
 ];
 
 /// Build a command with a scrubbed environment.
