@@ -122,6 +122,7 @@ func (b *Bad) StoredPointer() bool {
 	return p == q
 }
 
+// Other changes a fresh value, not the receiver.
 func (b *Bad) Other() { touch(new(Bad)) }
 
 func touch(b *Bad) { b.N = 1 }

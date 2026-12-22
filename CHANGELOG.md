@@ -13,6 +13,13 @@ uses [Semantic Versioning](https://semver.org/).
   diagnostics; `defer` of any supported call; pointer arguments to fields,
   elements, mutexes and locals (ADR 0011). Recursion is an explicit
   diagnostic. `potoca mutate` also mutates called functions.
+- Go: strings as opaque values, nested structs, structs and arrays as values
+  (copied field by field, so torn copies are visible), value receivers,
+  promoted methods, `error` fields, `fmt.Errorf` with `%w` and `errors.Is`
+  (ADR 0013). Contracts gain string literals, struct field access and maps
+  for struct values. Comparing two errors when neither is `nil` or a sentinel
+  is now a diagnostic: it was modelled as equal when both came from the same
+  statement, which Go does not do.
 - IR protocol 2 (additive; version 1 is still accepted), documented in
   `docs/ir.md`. Result steps gain an optional `call_stack`.
 - The source fingerprint covers the main-module packages the target imports,

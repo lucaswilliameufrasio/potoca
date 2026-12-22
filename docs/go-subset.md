@@ -1,7 +1,7 @@
 # The supported Go subset
 
-Potoca verifies **methods with a pointer receiver on one struct type**: the
-type named in the contract's `target.type`. Everything outside this list
+Potoca verifies **the methods of one struct type**, called through a
+pointer: the type named in the contract's `target.type`. Everything outside this list
 produces an explicit diagnostic with a source location, and the contract
 becomes `UNSUPPORTED`. Nothing is silently ignored. `potoca check` lists the
 diagnostics without running TLC.
@@ -10,11 +10,13 @@ diagnostics without running TLC.
 
 | Area | Supported |
 |---|---|
-| State | Fields of the target struct: signed and unsigned integers of every width (`int`, `int8`…`int64`, `uint`…`uint64`, named integer types such as `type Status int`), `bool`, `error`, fixed-size arrays of integers or booleans, `sync.Mutex` |
-| Methods | Pointer receivers; parameters and results of the types above; named and multiple results |
+| State | Fields of the target struct: signed and unsigned integers of every width (`int`, `int8`…`int64`, `uint`…`uint64`, named integer types such as `type Status int`), `bool`, `string`, `error`, structs and fixed-size arrays of those (nested, but without errors or mutexes inside them), `sync.Mutex` |
+| Methods | Pointer and value receivers, and methods promoted from embedded structs; parameters and results of the types above; named and multiple results |
 | Constants | Package-level constants of those types (usable in contracts) |
-| Errors | Package-level sentinels `var ErrX = errors.New("…")`; `errors.New` with a constant message inside methods; returning, comparing with `nil` and with sentinels |
-| Control flow | `if`/`else`, `for` loops, `switch` on integers, early `return`, `break`/`continue` (everything that compiles to SSA branches and φ-nodes) |
+| Strings | Opaque values: constants, copies, `==`, `!=` and `switch` ([ADR 0013](adr/0013-strings-structs-and-errors.md)) |
+| Structs and arrays as values | Local variables, literals, copies, parameters, results, `==`. Copying one from or to the receiver is one separate read or write per scalar, up to 64, as in Go |
+| Errors | Package-level sentinels `var ErrX = errors.New("…")`; `errors.New` with a constant message; `fmt.Errorf` with a constant format, at most one `%w`, and integers, booleans, strings and errors as arguments; `errors.Is` with a sentinel or `nil`; comparing with `nil` and with sentinels |
+| Control flow | `if`/`else`, `for` loops, `switch`, early `return`, `break`/`continue` (everything that compiles to SSA branches and φ-nodes) |
 | Arithmetic | `+ - * / %` with Go's wrapping, truncation and division-by-zero panic; unary `-`, `!`; comparisons; `&&`, `\|\|`; integer conversions |
 | Arrays | Indexing with Go's bounds-check panic; non-escaping local variables |
 | Calls | Static calls to methods and functions of the main module (any package, generic functions included) and to closures that are called or deferred where they are written, inlined with their call stack ([ADR 0011](adr/0011-static-calls-are-inlined.md)). Pointer arguments that denote the receiver, one of its fields, an array element, a mutex field or a local variable |
@@ -26,19 +28,23 @@ diagnostics without running TLC.
 
 | Construct | Diagnostic |
 |---|---|
-| Calls into the standard library (except `errors.New` with a constant message and `sync.Mutex`) and into third-party modules; calls through interfaces and function values; builtins | `go.unsupported.call` |
+| Calls into the standard library (except `errors.New`, `errors.Is`, `fmt.Errorf` and `sync.Mutex`) and into third-party modules; calls through interfaces and function values; builtins | `go.unsupported.call` |
 | Recursion, direct or mutual (no depth is explored; the message prints the cycle) | `go.unsupported.recursion` |
 | More than 1000 inlined calls in one action | `go.unsupported.call-limit` |
-| Maps, slices, strings, pointers, structs-in-structs, interfaces other than `error`, floats | `go.unmodelled.field`, `go.unsupported.access`, `go.unsupported.interface` |
+| Concatenating, indexing, ordering or measuring strings; the `strings` package | `go.unsupported.string`, `go.unsupported.call` |
+| String constants that are not valid UTF-8 | `go.unsupported.operand` |
+| Copying or comparing a whole struct that has an unmodelled field (its other fields can be used), or copying more than 64 scalars | `go.unsupported.copy`, `go.unsupported.binop` |
+| Comparing two errors when neither is `nil` or a sentinel | `go.unsupported.error-compare` |
+| Other uses of `fmt.Errorf`, such as arguments with a `String` or `Error` method | `go.unsupported.errorf` |
+| Maps, slices, pointers, interfaces other than `error`, floats | `go.unmodelled.field`, `go.unsupported.access`, `go.unsupported.interface` |
 | Channels, `select`, goroutines started inside a method | `go.unsupported.channel`, `go.unsupported.instruction` |
 | Closures used as values (stored, passed, returned) | `go.unsupported.closure` |
 | `defer` in a loop, except as above | `go.unsupported.defer` |
 | Pointers as values: stored, compared, returned | `go.unsupported.pointer`, `go.unsupported.receiver-escape`, `go.unsupported.access` |
 | Bitwise operators and shifts | `go.unsupported.bitwise` |
 | `recover` | `go.unsupported.recover` |
-| Allocations other than integer, boolean or error variables | `go.unsupported.alloc`, `go.unsupported.local` |
+| Allocations of types that are not modelled | `go.unsupported.alloc`, `go.unsupported.local` |
 | Package-level variables other than error sentinels | `go.unsupported.global` |
-| Value receivers, embedded (promoted) methods | `go.unsupported.receiver`, `go.unsupported.promoted` |
 | `sync.RWMutex`, `sync/atomic`, `sync.WaitGroup` | `go.unmodelled.field` |
 | cgo, assembly | not loaded (`CGO_ENABLED=0`) |
 

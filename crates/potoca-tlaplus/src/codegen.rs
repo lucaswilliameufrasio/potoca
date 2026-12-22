@@ -63,6 +63,7 @@ fn check_value(v: &Value, origin: &dyn Fn() -> String) -> Result<(), GenError> {
             origin: origin(),
         }),
         Value::Array(items) => items.iter().try_for_each(|x| check_value(x, origin)),
+        Value::Struct(fields) => fields.values().try_for_each(|x| check_value(x, origin)),
         _ => Ok(()),
     }
 }
@@ -74,11 +75,25 @@ fn check_ir_expr(e: &Expr, origin: &dyn Fn() -> String) -> Result<(), GenError> 
             check_ir_expr(lhs, origin)?;
             check_ir_expr(rhs, origin)
         }
-        Expr::Unary { operand, .. } | Expr::Convert { operand, .. } => {
-            check_ir_expr(operand, origin)
+        Expr::Unary { operand, .. }
+        | Expr::Convert { operand, .. }
+        | Expr::ErrorWrap { inner: operand, .. }
+        | Expr::ErrorIs { operand, .. } => check_ir_expr(operand, origin),
+        Expr::Project { operand, path } => {
+            check_ir_expr(operand, origin)?;
+            check_indexes(potoca_ir::step_indexes(path), origin)
+        }
+        Expr::StructLit { fields: es, .. } | Expr::ArrayLit { elems: es } => {
+            es.iter().try_for_each(|x| check_ir_expr(x, origin))
         }
         Expr::Reg { .. } | Expr::Param { .. } => Ok(()),
     }
+}
+
+fn check_indexes(indexes: Vec<&Expr>, origin: &dyn Fn() -> String) -> Result<(), GenError> {
+    indexes
+        .into_iter()
+        .try_for_each(|i| check_ir_expr(i, origin))
 }
 
 fn check_contract_expr(e: &CExpr, origin: &dyn Fn() -> String) -> Result<(), GenError> {
@@ -89,13 +104,17 @@ fn check_contract_expr(e: &CExpr, origin: &dyn Fn() -> String) -> Result<(), Gen
             check_contract_expr(a, origin)?;
             check_contract_expr(b, origin)
         }
-        ExprKind::Unary(_, x) => check_contract_expr(x, origin),
+        ExprKind::Unary(_, x) | ExprKind::Member(x, _) => check_contract_expr(x, origin),
         ExprKind::Quant { lo, hi, body, .. } => {
             check_contract_expr(lo, origin)?;
             check_contract_expr(hi, origin)?;
             check_contract_expr(body, origin)
         }
-        ExprKind::Bool(_) | ExprKind::Nil | ExprKind::Field(_) | ExprKind::Var(_) => Ok(()),
+        ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Nil
+        | ExprKind::Field(_)
+        | ExprKind::Var(_) => Ok(()),
     }
 }
 
@@ -132,19 +151,19 @@ fn check_ranges(m: &Module, c: &Resolved) -> Result<(), GenError> {
                     )
                 };
                 match &ins.kind {
-                    InstrKind::Let { value, .. } | InstrKind::StoreLocal { value, .. } => {
-                        check_ir_expr(value, &at)?
-                    }
-                    InstrKind::Store { place, value } => {
-                        if let Place::Index { index, .. } = place {
-                            check_ir_expr(index, &at)?;
-                        }
+                    InstrKind::Let { value, .. } => check_ir_expr(value, &at)?,
+                    InstrKind::StoreLocal { path, value, .. } => {
+                        check_indexes(potoca_ir::step_indexes(path), &at)?;
                         check_ir_expr(value, &at)?;
                     }
-                    InstrKind::Load {
-                        place: Place::Index { index, .. },
-                        ..
-                    } => check_ir_expr(index, &at)?,
+                    InstrKind::LoadLocal { path, .. } => {
+                        check_indexes(potoca_ir::step_indexes(path), &at)?;
+                    }
+                    InstrKind::Store { place, value } => {
+                        check_indexes(place.indexes(), &at)?;
+                        check_ir_expr(value, &at)?;
+                    }
+                    InstrKind::Load { place, .. } => check_indexes(place.indexes(), &at)?,
                     InstrKind::PanicIf { cond, .. } => check_ir_expr(cond, &at)?,
                     _ => {}
                 }
@@ -337,6 +356,55 @@ pub fn tla_string(s: &str) -> String {
     out
 }
 
+/// Escape every character that a TLA+ string cannot hold, and the escape
+/// character itself, so that different strings stay different.
+fn encode_text(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\u{5c}"),
+            ' '..='~' => out.push(c),
+            _ => {
+                let _ = write!(out, "\\u{{{:x}}}", c as u32);
+            }
+        }
+    }
+    out
+}
+
+/// Inverse of [`encode_text`].
+pub fn decode_text(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("\\u{") {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 3..];
+        let decoded = tail.split_once('}').and_then(|(hex, after)| {
+            let c = char::from_u32(u32::from_str_radix(hex, 16).ok()?)?;
+            Some((c, after))
+        });
+        match decoded {
+            Some((c, after)) => {
+                out.push(c);
+                rest = after;
+            }
+            None => {
+                out.push_str(&rest[i..i + 3]);
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Marks source-level strings, so that no string equals an error value.
+pub const STRING_TAG: &str = "s:";
+
+fn error_id(id: &str) -> String {
+    tla_string(&encode_text(id))
+}
+
 fn int_lit(i: i128) -> String {
     if i < 0 {
         format!("(-{})", -i)
@@ -351,7 +419,9 @@ pub fn value(v: &Value) -> String {
         Value::Bool(true) => "TRUE".into(),
         Value::Bool(false) => "FALSE".into(),
         Value::Error(None) => "\"nil\"".into(),
-        Value::Error(Some(id)) => tla_string(id),
+        Value::Error(Some(id)) => error_id(id),
+        Value::String(s) => tla_string(&format!("{STRING_TAG}{}", encode_text(s))),
+        Value::Struct(fields) => record(fields.iter().map(|(k, v)| (k.as_str(), value(v)))),
         Value::Array(items) => {
             if items.is_empty() {
                 return "<<>>".into();
@@ -364,6 +434,55 @@ pub fn value(v: &Value) -> String {
             format!("({})", parts.join(" @@ "))
         }
     }
+}
+
+/// A TLA+ record. Records cannot be empty, so an empty struct gets a filler.
+fn record<'s>(fields: impl Iterator<Item = (&'s str, String)>) -> String {
+    let parts: Vec<String> = fields.map(|(k, v)| format!("{k} |-> {v}")).collect();
+    if parts.is_empty() {
+        "[z_ |-> 0]".into()
+    } else {
+        format!("[{}]", parts.join(", "))
+    }
+}
+
+/// Struct field names become record fields, so they must be TLA+ identifiers.
+fn check_type(t: &Type) -> Result<(), GenError> {
+    match t {
+        Type::Array { elem, .. } => check_type(elem),
+        Type::Struct { fields, .. } => fields.iter().try_for_each(|f| {
+            // `z_` is the filler of empty records.
+            if f.name == "z_" {
+                return Err(GenError::Identifier(f.name.clone()));
+            }
+            ident(&f.name)?;
+            check_type(&f.ty)
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Whether any expression of the used procedures needs the error helpers.
+fn uses_error_chains(m: &Module) -> bool {
+    fn in_expr(e: &Expr) -> bool {
+        match e {
+            Expr::ErrorWrap { .. } | Expr::ErrorIs { .. } => true,
+            Expr::Unary { operand, .. }
+            | Expr::Convert { operand, .. }
+            | Expr::Project { operand, .. } => in_expr(operand),
+            Expr::Binary { lhs, rhs, .. } => in_expr(lhs) || in_expr(rhs),
+            Expr::StructLit { fields: es, .. } | Expr::ArrayLit { elems: es } => {
+                es.iter().any(in_expr)
+            }
+            Expr::Const { .. } | Expr::Reg { .. } | Expr::Param { .. } => false,
+        }
+    }
+    // The frontend gives every wrap and `errors.Is` its own register.
+    m.procedures.iter().flat_map(|p| &p.blocks).any(|b| {
+        b.instrs
+            .iter()
+            .any(|i| matches!(&i.kind, InstrKind::Let { value, .. } if in_expr(value)))
+    })
 }
 
 fn set_of(values: &[Value]) -> String {
@@ -436,6 +555,9 @@ pub fn generate(m: &Module, c: &Resolved, opts: Options) -> Result<GeneratedMode
     check_ranges(m, c)?;
     for f in &m.state.fields {
         ident(&f.name)?;
+        if let FieldKind::Data { ty } = &f.kind {
+            check_type(ty)?;
+        }
     }
     for a in &c.actions {
         let p = m
@@ -447,7 +569,12 @@ pub fn generate(m: &Module, c: &Resolved, opts: Options) -> Result<GeneratedMode
         ident(&p.name)?;
         for prm in &p.params {
             ident(&prm.name)?;
+            check_type(&prm.ty)?;
         }
+        let inner = p.registers.iter().map(|r| &r.ty);
+        inner
+            .chain(p.locals.iter().map(|l| &l.ty))
+            .try_for_each(check_type)?;
         let mut seen = Vec::new();
         for (_, d) in &a.params {
             if let Some(clock) = &d.clock {
@@ -537,6 +664,18 @@ impl<'a> Gen<'a> {
             "Unrepresentable(x) == IF x < 0 THEN Assert(FALSE, \"potoca:unrepresentable\") ELSE x",
         );
         self.w("ClampNonNeg(x) == IF x < 0 THEN 0 ELSE x");
+        if uses_error_chains(self.m) {
+            let sep = tla_string(potoca_ir::ERROR_CHAIN);
+            let n = potoca_ir::ERROR_CHAIN.len();
+            self.w("\\* Errors that wrap others are chains, outermost first.");
+            self.w(format!(
+                "WrapErr(id, e) == IF e = \"nil\" THEN id ELSE id \\o {sep} \\o e"
+            ));
+            self.w(format!(
+                "ErrIs(e, t) == e = t \\/ (t # \"nil\" /\\ Len(e) >= Len(t) + {n} /\\ SubSeq(e, Len(e) - Len(t) - {}, Len(e)) = {sep} \\o t)",
+                n - 1
+            ));
+        }
         self.w("NoFault == [c |-> 0, msg |-> \"\", file |-> \"\", line |-> 0]");
         let idle = if self.opts.track_changes {
             "[proc |-> \"idle\", pc |-> \"\", r |-> [z_ |-> 0], s0 |-> \"none\"]"
@@ -784,9 +923,7 @@ impl<'a> Gen<'a> {
                         InstrKind::Store { place, .. } => (place, true),
                         _ => continue,
                     };
-                    let field = match place {
-                        Place::Field { field } | Place::Index { field, .. } => field.clone(),
-                    };
+                    let field = access_key(place);
                     let e = self.accesses.entry(field).or_default();
                     let at = (p.name.clone(), s.label.clone());
                     if write { e.1.push(at) } else { e.0.push(at) }
@@ -868,14 +1005,16 @@ impl<'a> Gen<'a> {
                         bind(&mut lets, &mut cur, e);
                     }
                 }
-                InstrKind::LoadLocal { dst, local } => {
-                    let e = format!("[{cur} EXCEPT !.{dst} = {cur}.{local}]");
+                InstrKind::LoadLocal { dst, local, path } => {
+                    let at = self.steps(path, &cur, &mut ovf_conds, &ins.span);
+                    let e = format!("[{cur} EXCEPT !.{dst} = {cur}.{local}{at}]");
                     bind(&mut lets, &mut cur, e);
                 }
-                InstrKind::StoreLocal { local, value } => {
+                InstrKind::StoreLocal { local, path, value } => {
                     let e = self.ir_expr(value, &cur, &mut ovf_conds, &ins.span);
+                    let at = self.steps(path, &cur, &mut ovf_conds, &ins.span);
                     {
-                        let e = format!("[{cur} EXCEPT !.{local} = {e}]");
+                        let e = format!("[{cur} EXCEPT !.{local}{at} = {e}]");
                         bind(&mut lets, &mut cur, e);
                     }
                 }
@@ -912,6 +1051,10 @@ impl<'a> Gen<'a> {
                     Place::Index { field, index } => {
                         let i = self.ir_expr(index, "rs", &mut ovf_conds, span);
                         format!("[st EXCEPT !.{field}[{i}] = {v}]")
+                    }
+                    Place::Path { field, path } => {
+                        let at = self.steps(path, "rs", &mut ovf_conds, span);
+                        format!("[st EXCEPT !.{field}{at} = {v}]")
                     }
                 }
             }
@@ -1073,7 +1216,28 @@ impl<'a> Gen<'a> {
             Place::Index { field, index } => {
                 format!("st.{field}[{}]", self.ir_expr(index, regs, ovf, span))
             }
+            Place::Path { field, path } => {
+                format!("st.{field}{}", self.steps(path, regs, ovf, span))
+            }
         }
+    }
+
+    /// `.a[i].b`, as used after a value and in `EXCEPT`.
+    fn steps(
+        &self,
+        path: &[potoca_ir::Step],
+        regs: &str,
+        ovf: &mut Vec<(String, Span)>,
+        span: &Span,
+    ) -> String {
+        path.iter()
+            .map(|s| match s {
+                potoca_ir::Step::Field { name } => format!(".{name}"),
+                potoca_ir::Step::Index { index } => {
+                    format!("[{}]", self.ir_expr(index, regs, ovf, span))
+                }
+            })
+            .collect()
     }
 
     fn wrap(&self, raw: String, ty: &Type, ovf: &mut Vec<(String, Span)>, span: &Span) -> String {
@@ -1114,6 +1278,46 @@ impl<'a> Gen<'a> {
                     UnOp::Not => format!("(~{x})"),
                 }
             }
+            Expr::Project { operand, path } => {
+                let x = self.ir_expr(operand, regs, ovf, span);
+                // A literal must be parenthesised before it is applied.
+                let x = match **operand {
+                    Expr::Reg { .. } | Expr::Param { .. } => x,
+                    _ => format!("({x})"),
+                };
+                format!("{x}{}", self.steps(path, regs, ovf, span))
+            }
+            Expr::StructLit { ty, fields } => {
+                let Type::Struct { fields: decl, .. } = ty else {
+                    unreachable!("the frontend builds structs only")
+                };
+                record(
+                    decl.iter()
+                        .zip(fields)
+                        .map(|(d, e)| (d.name.as_str(), self.ir_expr(e, regs, ovf, span))),
+                )
+            }
+            Expr::ArrayLit { elems } => {
+                if elems.is_empty() {
+                    return "<<>>".into();
+                }
+                let parts: Vec<String> = elems
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| format!("{i} :> {}", self.ir_expr(e, regs, ovf, span)))
+                    .collect();
+                format!("({})", parts.join(" @@ "))
+            }
+            Expr::ErrorWrap { id, inner } => format!(
+                "WrapErr({}, {})",
+                error_id(id),
+                self.ir_expr(inner, regs, ovf, span)
+            ),
+            Expr::ErrorIs { operand, target } => format!(
+                "ErrIs({}, {})",
+                self.ir_expr(operand, regs, ovf, span),
+                value(&Value::Error(target.clone()))
+            ),
             Expr::Convert { to, operand } => {
                 let x = self.ir_expr(operand, regs, ovf, span);
                 // Conversions wrap silently in Go and are not overflow bugs.
@@ -1284,13 +1488,30 @@ impl<'a> Gen<'a> {
     }
 }
 
+/// The location a race is about: the path of struct fields. All elements of
+/// an array are one location (conservative).
+fn access_key(place: &Place) -> String {
+    let mut key = place.field().to_string();
+    if let Place::Path { path, .. } = place {
+        for s in path {
+            if let potoca_ir::Step::Field { name } = s {
+                key.push('.');
+                key.push_str(name);
+            }
+        }
+    }
+    key
+}
+
 /// Translate a contract expression into TLA+ over the state record `st`.
 pub fn contract_expr(e: &CExpr) -> String {
     match &e.kind {
         ExprKind::Int(i) => int_lit(*i),
         ExprKind::Bool(true) => "TRUE".into(),
         ExprKind::Bool(false) => "FALSE".into(),
+        ExprKind::Str(s) => value(&Value::String(s.clone())),
         ExprKind::Nil => "\"nil\"".into(),
+        ExprKind::Member(b, name) => format!("{}.{name}", contract_expr(b)),
         ExprKind::Field(f) => format!("st.{f}"),
         ExprKind::Constant(_, v) => value(v),
         ExprKind::Var(v) => format!("q_{v}"),

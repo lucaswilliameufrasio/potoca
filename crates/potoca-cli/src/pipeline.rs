@@ -648,6 +648,11 @@ pub fn trivial_invariants(r: &Resolved, m: &Module) -> Vec<Diagnostic> {
                 potoca_ir::Type::Bool => {
                     vec![potoca_ir::Value::Bool(false), potoca_ir::Value::Bool(true)]
                 }
+                potoca_ir::Type::String { .. } => {
+                    let mut texts = vec![String::new(), "\u{0}".into()];
+                    collect_strings(&inv.expr, &mut texts);
+                    texts.into_iter().map(potoca_ir::Value::String).collect()
+                }
                 _ => {
                     ok = false;
                     break;
@@ -723,12 +728,26 @@ fn collect_literals(e: &expr::Expr, out: &mut Vec<i128>) {
             collect_literals(a, out);
             collect_literals(b, out);
         }
-        Unary(_, x) => collect_literals(x, out),
+        Unary(_, x) | Member(x, _) => collect_literals(x, out),
         Quant { lo, hi, body, .. } => {
             collect_literals(lo, out);
             collect_literals(hi, out);
             collect_literals(body, out);
         }
+        _ => {}
+    }
+}
+
+fn collect_strings(e: &expr::Expr, out: &mut Vec<String>) {
+    use expr::ExprKind::*;
+    match &e.kind {
+        Str(s) | Constant(_, potoca_ir::Value::String(s)) => out.push(s.clone()),
+        Index(a, b) | Binary(_, a, b) => {
+            collect_strings(a, out);
+            collect_strings(b, out);
+        }
+        Unary(_, x) | Member(x, _) => collect_strings(x, out),
+        Quant { body, .. } => collect_strings(body, out),
         _ => {}
     }
 }

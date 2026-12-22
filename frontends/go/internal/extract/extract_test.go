@@ -69,7 +69,7 @@ func TestUnsupportedConstructsAreExplicit(t *testing.T) {
 		"StartsGoroutine": "go.unsupported",
 		"CallsMethod":     "go.unsupported",
 		"Recovers":        "go.unsupported.recover",
-		"ValueReceiver":   "go.unsupported.receiver",
+		"ValueReceiver":   "go.unsupported.copy", // Odd has unmodelled fields
 	}
 	for method, code := range cases {
 		m := extractSample(t, "Odd", method)
@@ -219,7 +219,6 @@ func TestUnsupportedCallsAreExplicit(t *testing.T) {
 		"Stdlib":          {"go.unsupported.call", "strconv.Itoa"},
 		"LoopDefer":       {"go.unsupported.defer", "inside a loop"},
 		"StoredPointer":   {"go.unsupported", ""},
-		"Other":           {"go.unsupported.access", "not modelled (in touch, called at"},
 		"EscapingClosure": {"go.unsupported.closure", ""},
 		"Deep":            {"go.unsupported.bitwise", "in (*Bad).level2, called at testdata/calls/calls.go:"},
 	}
@@ -239,6 +238,19 @@ func TestUnsupportedCallsAreExplicit(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("%s: no %s diagnostic mentioning %q in %+v", method, want[0], want[1], m.Diagnostics)
+		}
+	}
+}
+
+func TestCalleeCanChangeAFreshValue(t *testing.T) {
+	m := extractCalls(t, "Bad", "Other")
+	p := proc(m, "Other")
+	if !p.Supported {
+		t.Fatalf("Other should be supported: %+v", m.Diagnostics)
+	}
+	for _, op := range ops(p) {
+		if strings.HasPrefix(op, "store ") {
+			t.Error("Other must not write to the receiver")
 		}
 	}
 }

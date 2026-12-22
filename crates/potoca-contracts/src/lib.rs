@@ -63,7 +63,10 @@ pub enum Literal {
     Bool(bool),
     Int(i64),
     UInt(u64),
+    Str(String),
     List(Vec<Literal>),
+    /// A struct value; fields not listed hold their zero value.
+    Map(BTreeMap<String, Literal>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -297,6 +300,26 @@ fn literal_value(lit: &Literal, ty: &Type, what: &str) -> Result<Value, String> 
                 .map(|(i, it)| literal_value(it, elem, &format!("{what}[{i}]")))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(Value::Array(vals))
+        }
+        (Literal::Str(s), Type::String { .. }) => Ok(Value::String(s.clone())),
+        (Literal::Map(items), Type::Struct { fields, .. }) => {
+            if let Some(k) = items.keys().find(|k| !fields.iter().any(|f| &f.name == *k)) {
+                return Err(format!(
+                    "{what}: {} has no modelled field `{k}`",
+                    ty.describe()
+                ));
+            }
+            fields
+                .iter()
+                .map(|f| {
+                    let v = match items.get(&f.name) {
+                        Some(lit) => literal_value(lit, &f.ty, &format!("{what}.{}", f.name))?,
+                        None => Value::zero(&f.ty),
+                    };
+                    Ok((f.name.clone(), v))
+                })
+                .collect::<Result<_, String>>()
+                .map(Value::Struct)
         }
         (_, Type::Error) => Err(format!(
             "{what}: error values cannot be set from a contract"

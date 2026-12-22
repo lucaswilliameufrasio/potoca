@@ -46,6 +46,14 @@ fn lit(l: &Literal) -> String {
         Literal::List(items) => {
             format!("[{}]", items.iter().map(lit).collect::<Vec<_>>().join(","))
         }
+        Literal::Str(s) => potoca_ir::text::quote(s),
+        Literal::Map(items) => {
+            let parts: Vec<String> = items
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", lit(v)))
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
     }
 }
 
@@ -328,6 +336,24 @@ invariants:
             cs.iter()
                 .any(|c| c.impact == Impact::Modified && c.what.contains("NoOverselling changed"))
         );
+    }
+
+    #[test]
+    fn string_values_and_struct_initials_are_compared() {
+        let old = BASE
+            .replace("range: [1, 3]", "values: [\"a\", \"b\"]")
+            .replace("Available: 3", "Quota: { Tier: gold }");
+        let new = old
+            .replace("[\"a\", \"b\"]", "[\"a\"]")
+            .replace("gold", "basic");
+        let cs = diff(&parse("a", &old).unwrap(), &parse("b", &new).unwrap());
+        assert!(
+            cs.iter()
+                .any(|c| c.impact == Impact::Weakening
+                    && c.what.contains("no longer explored: \"b\"")),
+            "{cs:?}"
+        );
+        assert!(cs.iter().any(|c| c.what.contains("Quota")), "{cs:?}");
     }
 
     #[test]

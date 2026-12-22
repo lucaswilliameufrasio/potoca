@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use potoca_core::{Counterexample, Replay};
 use potoca_go::harness::{self, Call};
-use potoca_ir::{Type, Value};
+use potoca_ir::{FieldKind, Type, Value};
 
 use crate::pipeline::{Env, Prepared};
 
@@ -31,8 +31,8 @@ pub fn sequential_calls(cx: &Counterexample, p: &Prepared) -> Result<Vec<Call>, 
                         .get(&prm.name)
                         .ok_or_else(|| format!("missing argument {}", prm.name))?;
                     let v = match &prm.ty {
-                        Type::Int { .. } | Type::Bool => harness::parse_value(raw, &prm.ty),
-                        _ => None,
+                        Type::Error => None,
+                        ty => harness::parse_value(raw, ty),
                     }
                     .ok_or_else(|| format!("cannot replay argument {}={raw}", prm.name))?;
                     args.push(v);
@@ -126,8 +126,21 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
             && let Some(ms) = model_state
         {
             for (field, mv) in ms.iter() {
+                // Errors are written differently on the two sides; only
+                // whether there is one is compared.
+                let differs = |rv: &String| {
+                    let is_error = p
+                        .module
+                        .field(field)
+                        .is_some_and(|f| matches!(f.kind, FieldKind::Data { ty: Type::Error }));
+                    if is_error {
+                        (rv == "nil") != (mv == "nil")
+                    } else {
+                        rv != mv
+                    }
+                };
                 if let Some(rv) = obs.state.get(field)
-                    && rv != mv
+                    && differs(rv)
                 {
                     return Replay::Diverged {
                         detail: format!(

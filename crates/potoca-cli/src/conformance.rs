@@ -242,7 +242,13 @@ pub fn run(env: &Env, p: &Prepared) -> PropertyResult {
                 }
                 _ => {}
             }
-            if exp.panic.is_none() && exp.ret != obs.ret {
+            let agree = exp.ret.len() == obs.ret.len()
+                && exp
+                    .ret
+                    .iter()
+                    .zip(&obs.ret)
+                    .all(|(a, b)| harness::matches(a, b));
+            if exp.panic.is_none() && !agree {
                 return mk(
                     Status::Error,
                     format!(
@@ -261,7 +267,11 @@ pub fn run(env: &Env, p: &Prepared) -> PropertyResult {
                 continue;
             }
             for f in &data_fields {
-                if exp.state.get(*f) != obs.state.get(*f) {
+                let same = match (exp.state.get(*f), obs.state.get(*f)) {
+                    (Some(a), Some(b)) => harness::matches(a, b),
+                    _ => false,
+                };
+                if !same {
                     return mk(
                         Status::Error,
                         format!(

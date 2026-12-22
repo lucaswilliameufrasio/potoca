@@ -123,16 +123,36 @@ func IntType(bits int, signed bool, name string) Obj {
 	return o
 }
 
+type StructField struct {
+	Name string `json:"name"`
+	Ty   Obj    `json:"ty"`
+}
+
+func StructType(name string, fields []StructField) Obj {
+	return Obj{"kind": "struct", "name": name, "fields": fields}
+}
+
+func StringType(name string) Obj {
+	o := Obj{"kind": "string"}
+	if name != "" {
+		o["name"] = name
+	}
+	return o
+}
+
 func BoolType() Obj  { return Obj{"kind": "bool"} }
 func ErrorType() Obj { return Obj{"kind": "error"} }
 func ArrayType(n int64, elem Obj) Obj {
 	return Obj{"kind": "array", "len": n, "elem": elem}
 }
 
-func IntValue(v string) Obj    { return Obj{"kind": "int", "value": v} }
-func BoolValue(b bool) Obj     { return Obj{"kind": "bool", "value": b} }
-func NilError() Obj            { return Obj{"kind": "error", "value": nil} }
-func ErrorValue(id string) Obj { return Obj{"kind": "error", "value": id} }
+func IntValue(v string) Obj                 { return Obj{"kind": "int", "value": v} }
+func BoolValue(b bool) Obj                  { return Obj{"kind": "bool", "value": b} }
+func StringValue(s string) Obj              { return Obj{"kind": "string", "value": s} }
+func ArrayValue(items []Obj) Obj            { return Obj{"kind": "array", "value": items} }
+func StructValue(fields map[string]Obj) Obj { return Obj{"kind": "struct", "value": fields} }
+func NilError() Obj                         { return Obj{"kind": "error", "value": nil} }
+func ErrorValue(id string) Obj              { return Obj{"kind": "error", "value": id} }
 
 func Const(v, ty Obj) Obj      { return Obj{"expr": "const", "value": v, "ty": ty} }
 func Reg(id string) Obj        { return Obj{"expr": "reg", "id": id} }
@@ -142,6 +162,34 @@ func Binary(op string, ty, l, r Obj) Obj {
 }
 func Unary(op string, ty, x Obj) Obj { return Obj{"expr": "unary", "op": op, "ty": ty, "operand": x} }
 func Convert(to, x Obj) Obj          { return Obj{"expr": "convert", "to": to, "operand": x} }
+
+func Project(x Obj, path []Obj) Obj { return Obj{"expr": "project", "operand": x, "path": path} }
+func StructLit(ty Obj, fields []Obj) Obj {
+	return Obj{"expr": "struct_lit", "ty": ty, "fields": fields}
+}
+func ArrayLit(elems []Obj) Obj { return Obj{"expr": "array_lit", "elems": elems} }
+func ErrorWrap(id string, inner Obj) Obj {
+	return Obj{"expr": "error_wrap", "id": id, "inner": inner}
+}
+
+// ErrorIs tests a chain for target, the id of a sentinel or nil.
+func ErrorIs(x Obj, target any) Obj {
+	return Obj{"expr": "error_is", "operand": x, "target": target}
+}
+
+func FieldStep(name string) Obj { return Obj{"step": "field", "name": name} }
+func IndexStep(i Obj) Obj       { return Obj{"step": "index", "index": i} }
+
+// PathPlace is the shortest form of field followed by path.
+func PathPlace(field string, path []Obj) Obj {
+	if len(path) == 0 {
+		return FieldPlace(field)
+	}
+	if len(path) == 1 && path[0]["step"] == "index" {
+		return IndexPlace(field, path[0]["index"].(Obj))
+	}
+	return Obj{"place": "path", "field": field, "path": path}
+}
 
 func FieldPlace(f string) Obj { return Obj{"place": "field", "field": f} }
 func IndexPlace(f string, idx Obj) Obj {

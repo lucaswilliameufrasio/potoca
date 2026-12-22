@@ -20,6 +20,13 @@ that types cannot express and the version history.
   whose `call` is `n` is inside call `n`; `calls[n-1].site.call` is the
   enclosing call, which must have a smaller id. `0`, or no `call`, is the
   procedure itself.
+- **Copy shared structs and arrays by parts.** A `load` or `store` of shared
+  state moves one scalar. Whole values may only be moved between registers
+  and locals.
+- **Errors have a place, not an identity.** An error value is the id of the
+  statement that made it. Do not emit a comparison of two errors unless one
+  side is `nil` or a sentinel. `error_wrap` prepends its id to the wrapped
+  chain, separated by ` <- `, and `error_is` looks for a sentinel in it.
 - **Panics end the program.** Set `defers_effects` on a procedure when the
   source language would still run code with effects after a panic.
 
@@ -30,4 +37,4 @@ The core accepts every version listed here.
 | Version | Change |
 |---|---|
 | 1 | First version (V0.1) |
-| 2 | Optional additions: `call` in spans, `calls` and `defers_effects` in procedures. A version 1 module means the same under version 2. |
+| 2 | Optional additions: `call` in spans, `calls` and `defers_effects` in procedures; `string` and `struct` types and values; `path` places and the `path` of `load_local` and `store_local`; the expressions `project`, `struct_lit`, `array_lit`, `error_wrap` and `error_is`; `%w` in the message of an error declaration. A version 1 module means the same under version 2. |

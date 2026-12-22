@@ -3,12 +3,29 @@
 use std::collections::BTreeMap;
 
 use potoca_core::{CallFrame, Counterexample, SourceLocation, TraceState, TraceStep};
-use potoca_ir::{Module, Span};
+use potoca_ir::{ERROR_CHAIN, Module, Span};
 use serde_json::Value as J;
+
+use crate::codegen::{STRING_TAG, decode_text};
 
 #[derive(Debug, thiserror::Error)]
 #[error("malformed TLC trace: {0}")]
 pub struct TraceError(pub String);
+
+/// An error value: each error of the chain, outermost first.
+fn error_text(id: &str, module: &Module) -> String {
+    id.split(ERROR_CHAIN)
+        .map(|s| match module.errors.iter().find(|e| e.id == s) {
+            Some(e) => match (&e.message, s.split_once('@')) {
+                (Some(m), Some((func, _))) => format!("{func}({m:?})"),
+                (Some(m), None) => format!("{s} ({m:?})"),
+                (None, _) => s.to_string(),
+            },
+            None => s.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" wrapping ")
+}
 
 /// Render a TLC JSON value as Go-like text. Error values are shown with their
 /// message when the module declares it.
@@ -17,13 +34,9 @@ pub fn render(v: &J, module: &Module) -> String {
         J::Bool(b) => b.to_string(),
         J::Number(n) => n.to_string(),
         J::String(s) if s == "nil" => "nil".into(),
-        J::String(s) => match module.errors.iter().find(|e| &e.id == s) {
-            Some(e) => match &e.message {
-                Some(m) if !s.starts_with("errors.New@") => format!("{s} ({m:?})"),
-                Some(m) => format!("errors.New({m:?})"),
-                None => s.clone(),
-            },
-            None => format!("{s:?}"),
+        J::String(s) => match s.strip_prefix(STRING_TAG) {
+            Some(text) => potoca_ir::text::quote(&decode_text(text)),
+            None => error_text(&decode_text(s), module),
         },
         J::Array(items) => format!(
             "[{}]",
@@ -50,8 +63,11 @@ pub fn render(v: &J, module: &Module) -> String {
                         .join(", ")
                 )
             } else {
-                let parts: Vec<String> = map
+                // A struct. `z_` fills the record of an empty one.
+                let sorted: BTreeMap<_, _> = map.iter().collect();
+                let parts: Vec<String> = sorted
                     .iter()
+                    .filter(|(k, _)| k.as_str() != "z_")
                     .map(|(k, v)| format!("{k}: {}", render(v, module)))
                     .collect();
                 format!("{{{}}}", parts.join(", "))

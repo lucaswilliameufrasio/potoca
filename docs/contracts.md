@@ -61,8 +61,8 @@ assumptions:                         # recorded in every result, not checked
 | `description` | no | Free text. |
 | `target.language` | yes | `go` in V0.1. |
 | `target.package` | yes | One Go package, as a `go list` pattern relative to the project root. |
-| `target.type` | yes | Struct type. Its pointer-receiver methods are the actions. |
-| `initial` | no | Initial field values: integers, booleans or lists (for arrays). Unlisted fields start at Go's zero value, as they would after `var x T`. |
+| `target.type` | yes | Struct type. Its methods are the actions. |
+| `initial` | no | Initial field values: integers, booleans, strings, lists (for arrays) or maps (for structs, `Quota: { Tier: gold, Max: 2 }`). Unlisted fields start at Go's zero value, as they would after `var x T`. |
 | `actions` | yes | Methods clients can call. A bare name, or `{name, params}`. |
 | `actions[].params.<p>.range` | | `[lo, hi]`, both inclusive. |
 | `actions[].params.<p>.values` | | An explicit list of values. |
@@ -85,14 +85,15 @@ Invariants use a small, typed, side-effect-free language:
 |---|---|
 | `Sold`, `Capacity` | A field of the target type, or a package constant |
 | `Seats[2]`, `Seats[s]` | Array element |
-| `42`, `-1`, `true`, `false` | Literals |
+| `Quota.Max`, `Rows[0].Name` | Field of a struct |
+| `42`, `-1`, `true`, `false`, `"open"` | Literals. In strings, only `\"` and `\\` are escapes. |
 | `+ - * / %` | Integer arithmetic, unbounded. Division truncates toward zero, and the divisor must be a non-zero literal. |
-| `== != < <= > >=` | Comparisons. They do not chain: write `a <= b && b <= c`. |
+| `== != < <= > >=` | Comparisons; strings only have `==` and `!=`. They do not chain: write `a <= b && b <= c`. |
 | `! && \|\| =>` | Logic, with `=>` for implication (lowest precedence, right-associative) |
 | `forall s in 0..NumSeats - 1: Tickets[s] <= 1` | Bounded quantifier over an inclusive integer range (`exists` too) |
 
 Expressions are checked against the extracted types before anything runs.
-Unknown names, type mismatches, comparisons of whole arrays and quantifier
+Unknown names, type mismatches, comparisons of whole arrays or structs and quantifier
 shadowing are errors, reported with the position in the contract file.
 
 In YAML, quote expressions that contain `: ` (quantifiers) or start with a

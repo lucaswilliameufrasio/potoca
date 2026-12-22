@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use potoca_core::process;
-use potoca_ir::{FieldKind, Module, Type, Value};
+use potoca_ir::{ERROR_CHAIN, FieldKind, Module, Type, Value};
 use serde::Deserialize;
 
 use crate::{GoError, go_command, write_overlay};
@@ -47,56 +47,45 @@ struct Line {
     obs: Observation,
 }
 
-/// Canonical text of a value, identical to what the generated Go code prints.
+/// Canonical text of a value, identical to what the generated Go code prints,
+/// except for errors whose message is not known: see [`matches`].
 pub fn canon(v: &Value, m: &Module) -> String {
     match v {
-        Value::Int(i) => i.to_string(),
-        Value::Bool(b) => b.to_string(),
         Value::Error(None) => "nil".into(),
-        Value::Error(Some(id)) => match m
-            .errors
-            .iter()
-            .find(|e| &e.id == id)
-            .and_then(|e| e.message.clone())
-        {
+        Value::Error(Some(id)) => match error_message(id, m) {
             Some(msg) => format!("error:{msg}"),
-            None => format!("error:<{id}>"),
+            None => ANY_ERROR.into(),
         },
-        Value::Array(items) => format!(
-            "[{}]",
-            items
-                .iter()
-                .map(|x| canon(x, m))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        other => other.to_string(),
     }
 }
 
-/// Parse canonical text back into a value of the given type.
-pub fn parse_value(text: &str, ty: &Type) -> Option<Value> {
-    match ty {
-        Type::Int { .. } => text.parse().ok().map(Value::Int),
-        Type::Bool => text.parse().ok().map(Value::Bool),
-        Type::Error => None,
-        Type::Array { len, elem } => {
-            let inner = text.strip_prefix('[')?.strip_suffix(']')?;
-            let items: Vec<&str> = if inner.is_empty() {
-                vec![]
-            } else {
-                inner.split(", ").collect()
-            };
-            if items.len() != *len as usize {
-                return None;
-            }
-            items
-                .iter()
-                .map(|s| parse_value(s, elem))
-                .collect::<Option<Vec<_>>>()
-                .map(Value::Array)
-        }
-    }
+/// The model knows that an error is returned but not its message.
+const ANY_ERROR: &str = "error:*";
+
+/// Whether the text observed on the implementation agrees with the model's.
+pub fn matches(model: &str, observed: &str) -> bool {
+    model == observed || (model == ANY_ERROR && observed.starts_with("error:"))
 }
+
+/// The message of an error value, when every part of it is known.
+fn error_message(chain: &str, m: &Module) -> Option<String> {
+    let mut out: Option<String> = None;
+    for id in chain.split(ERROR_CHAIN) {
+        let msg = m.errors.iter().find(|e| e.id == id)?.message.clone()?;
+        out = Some(match out {
+            Some(outer) => outer.replacen("%w", &msg, 1),
+            None => msg,
+        });
+    }
+    // `%w` is left over when the wrapped error was nil.
+    if chain.starts_with("fmt.Errorf@") {
+        out = out.map(|m| m.replacen("%w", "%!w(<nil>)", 1));
+    }
+    out
+}
+
+pub use potoca_ir::text::parse as parse_value;
 
 /// Parse an observed state into IR values (data fields only).
 pub fn parse_state(obs: &BTreeMap<String, String>, m: &Module) -> Option<BTreeMap<String, Value>> {
@@ -109,12 +98,76 @@ pub fn parse_state(obs: &BTreeMap<String, String>, m: &Module) -> Option<BTreeMa
     Some(out)
 }
 
-fn go_literal(v: &Value) -> String {
+/// A Go string literal.
+fn go_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            ' '..='~' => out.push(c),
+            _ => {
+                let _ = write!(out, "\\U{:08x}", c as u32);
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A Go expression for an argument. Struct types must be nameable from inside
+/// the package under test.
+fn go_literal(v: &Value, ty: &Type) -> Result<String, GoError> {
+    match (v, ty) {
+        (Value::Int(i), _) => Ok(i.to_string()),
+        (Value::Bool(b), _) => Ok(b.to_string()),
+        (Value::String(s), _) => Ok(go_string(s)),
+        (Value::Struct(vals), Type::Struct { name, fields })
+            if !name.is_empty() && !name.contains('.') =>
+        {
+            let parts = fields
+                .iter()
+                .map(|f| {
+                    Ok(format!(
+                        "{}: {}",
+                        f.name,
+                        go_literal(&vals[&f.name], &f.ty)?
+                    ))
+                })
+                .collect::<Result<Vec<_>, GoError>>()?;
+            Ok(format!("{name}{{{}}}", parts.join(", ")))
+        }
+        _ => Err(GoError::Exec(format!(
+            "Potoca cannot write an argument of type {} in a test of this package",
+            ty.describe()
+        ))),
+    }
+}
+
+/// Assign an initial value leaf by leaf, so no type has to be named.
+fn assign(s: &mut String, place: &str, v: &Value) {
     match v {
-        Value::Int(i) => i.to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Error(_) => "nil".into(),
-        Value::Array(_) => unreachable!("arrays are assigned element-wise"),
+        Value::Array(items) => {
+            for (j, it) in items.iter().enumerate() {
+                assign(s, &format!("{place}[{j}]"), it);
+            }
+        }
+        Value::Struct(fields) => {
+            for (k, it) in fields {
+                assign(s, &format!("{place}.{k}"), it);
+            }
+        }
+        // Contracts cannot set errors: they start as nil.
+        Value::Error(_) => {}
+        Value::Int(i) => {
+            let _ = writeln!(s, "\t{place} = {i}");
+        }
+        Value::Bool(b) => {
+            let _ = writeln!(s, "\t{place} = {b}");
+        }
+        Value::String(t) => {
+            let _ = writeln!(s, "\t{place} = {}", go_string(t));
+        }
     }
 }
 
@@ -122,17 +175,41 @@ fn format_expr(ty: &Type, expr: &str) -> String {
     match ty {
         Type::Int { signed: true, .. } => format!("strconv.FormatInt(int64({expr}), 10)"),
         Type::Int { signed: false, .. } => format!("strconv.FormatUint(uint64({expr}), 10)"),
-        Type::Bool => format!("strconv.FormatBool({expr})"),
+        Type::Bool => format!("strconv.FormatBool(bool({expr}))"),
         Type::Error => format!("potocaHarnessErr({expr})"),
+        Type::String { .. } => format!("potocaHarnessStr(string({expr}))"),
         Type::Array { elem, .. } => format!(
             "func() string {{ parts := []string{{}}; for _, e := range {expr} {{ parts = append(parts, {}) }}; return \"[\" + strings.Join(parts, \", \") + \"]\" }}()",
             format_expr(elem, "e")
         ),
+        Type::Struct { fields, .. } => {
+            // In name order, like `Value`'s Display.
+            let mut sorted: Vec<_> = fields.iter().collect();
+            sorted.sort_by(|a, b| a.name.cmp(&b.name));
+            let parts: Vec<String> = sorted
+                .iter()
+                .map(|f| {
+                    format!(
+                        "\"{}: \" + {}",
+                        f.name,
+                        format_expr(&f.ty, &format!("v.{}", f.name))
+                    )
+                })
+                .collect();
+            format!(
+                "func() string {{ v := {expr}; _ = v; return \"{{\" + strings.Join([]string{{{}}}, \", \") + \"}}\" }}()",
+                parts.join(", ")
+            )
+        }
     }
 }
 
 /// Generate the Go test file for the given sequences.
-pub fn generate(m: &Module, initial: &BTreeMap<String, Value>, seqs: &[Vec<Call>]) -> String {
+pub fn generate(
+    m: &Module,
+    initial: &BTreeMap<String, Value>,
+    seqs: &[Vec<Call>],
+) -> Result<String, GoError> {
     let mut s = String::new();
     let t = &m.state.name;
     let _ = writeln!(
@@ -148,6 +225,10 @@ pub fn generate(m: &Module, initial: &BTreeMap<String, Value>, seqs: &[Vec<Call>
     let _ = writeln!(
         s,
         "func potocaHarnessErr(err error) string {{\n\tif err == nil {{\n\t\treturn \"nil\"\n\t}}\n\treturn \"error:\" + err.Error()\n}}\n"
+    );
+    let _ = writeln!(
+        s,
+        "func potocaHarnessStr(s string) string {{\n\tvar b strings.Builder\n\tb.WriteByte('\"')\n\tfor _, c := range s {{\n\t\tswitch {{\n\t\tcase c == '\"' || c == '\\\\':\n\t\t\tb.WriteByte('\\\\')\n\t\t\tb.WriteRune(c)\n\t\tcase c >= ' ' && c <= '~':\n\t\t\tb.WriteRune(c)\n\t\tdefault:\n\t\t\tfmt.Fprintf(&b, \"\\\\u{{%x}}\", c)\n\t\t}}\n\t}}\n\tb.WriteByte('\"')\n\treturn b.String()\n}}\n"
     );
     let _ = writeln!(
         s,
@@ -174,17 +255,7 @@ pub fn generate(m: &Module, initial: &BTreeMap<String, Value>, seqs: &[Vec<Call>
             "func potocaHarnessSeq{i}(emit func(map[string]any)) {{\n\tx := &{t}{{}}"
         );
         for (k, v) in initial {
-            match v {
-                Value::Array(items) => {
-                    for (j, it) in items.iter().enumerate() {
-                        let _ = writeln!(s, "\tx.{k}[{j}] = {}", go_literal(it));
-                    }
-                }
-                Value::Error(_) => {}
-                other => {
-                    let _ = writeln!(s, "\tx.{k} = {}", go_literal(other));
-                }
-            }
+            assign(&mut s, &format!("x.{k}"), v);
         }
         let _ = writeln!(
             s,
@@ -194,54 +265,34 @@ pub fn generate(m: &Module, initial: &BTreeMap<String, Value>, seqs: &[Vec<Call>
             let Some(proc) = m.procedure(&call.method) else {
                 continue;
             };
-            let args: Vec<String> = call.args.iter().map(go_literal).collect();
-            let rets: Vec<String> = (0..proc.results.len()).map(|k| format!("r{k}")).collect();
-            let _ = writeln!(s, "\t{{");
-            for (k, ty) in proc.results.iter().enumerate() {
-                let goty = match ty {
-                    Type::Error => "error".to_string(),
-                    Type::Bool => "bool".to_string(),
-                    Type::Int { bits, signed, .. } => {
-                        format!("{}{bits}", if *signed { "int" } else { "uint" })
-                    }
-                    Type::Array { .. } => "any".to_string(),
-                };
-                let _ = writeln!(s, "\t\tvar r{k} {goty}");
-            }
+            let args = proc
+                .params
+                .iter()
+                .zip(&call.args)
+                .map(|(p, a)| go_literal(a, &p.ty))
+                .collect::<Result<Vec<_>, _>>()?;
             let invoke = format!("x.{}({})", call.method, args.join(", "));
-            let body = if rets.is_empty() {
-                invoke
-            } else {
-                // Assign through conversion-free temporaries so named result
-                // types (e.g. `Status`) are accepted.
-                let tmps: Vec<String> = (0..rets.len()).map(|k| format!("t{k}")).collect();
-                let assigns: Vec<String> = proc
-                    .results
-                    .iter()
-                    .enumerate()
-                    .map(|(k, ty)| match ty {
-                        Type::Int { bits, signed, .. } => {
-                            format!(
-                                "r{k} = {}{bits}(t{k})",
-                                if *signed { "int" } else { "uint" }
-                            )
-                        }
-                        _ => format!("r{k} = t{k}"),
-                    })
-                    .collect();
-                format!("{} := {invoke}; {}", tmps.join(", "), assigns.join("; "))
-            };
-            let ret_list: Vec<String> = proc
+            let tmps: Vec<String> = (0..proc.results.len()).map(|k| format!("t{k}")).collect();
+            let shown: Vec<String> = proc
                 .results
                 .iter()
-                .enumerate()
-                .map(|(k, ty)| format_expr(ty, &format!("r{k}")))
+                .zip(&tmps)
+                .map(|(ty, t)| format_expr(ty, t))
                 .collect();
+            let body = if tmps.is_empty() {
+                invoke
+            } else {
+                format!(
+                    "{} := {invoke}; ret = []string{{{}}}",
+                    tmps.join(", "),
+                    shown.join(", ")
+                )
+            };
+            let _ = writeln!(s, "\t{{\n\t\tret := []string{{}}");
             let _ = writeln!(s, "\t\tpnc := potocaHarnessRecover(func() {{ {body} }})");
             let _ = writeln!(
                 s,
-                "\t\temit(map[string]any{{\"seq\": {i}, \"kind\": \"call\", \"ret\": []string{{{}}}, \"panic\": pnc, \"state\": potocaHarnessState(x)}})",
-                ret_list.join(", ")
+                "\t\temit(map[string]any{{\"seq\": {i}, \"kind\": \"call\", \"ret\": ret, \"panic\": pnc, \"state\": potocaHarnessState(x)}})"
             );
             let _ = writeln!(s, "\t\tif pnc != nil {{\n\t\t\treturn\n\t\t}}\n\t}}");
         }
@@ -255,7 +306,7 @@ pub fn generate(m: &Module, initial: &BTreeMap<String, Value>, seqs: &[Vec<Call>
         let _ = writeln!(s, "\tpotocaHarnessSeq{i}(emit)");
     }
     let _ = writeln!(s, "}}");
-    s
+    Ok(s)
 }
 
 /// Run sequences on the implementation in `module_dir`.
@@ -277,7 +328,7 @@ pub fn run(
         )));
     }
     let src = tmp.path().join("potoca_harness_test.go");
-    std::fs::write(&src, generate(m, initial, seqs))?;
+    std::fs::write(&src, generate(m, initial, seqs)?)?;
     let overlay = write_overlay(tmp.path(), &[(target, src)])?;
     let out_file = tmp.path().join("harness.jsonl");
     let mut cmd = go_command(go);
@@ -344,5 +395,13 @@ mod tests {
             Some(Value::Array(vec![Value::Bool(true), Value::Bool(false)]))
         );
         assert_eq!(parse_value("[true]", &arr), None);
+    }
+
+    #[test]
+    fn unknown_messages_match_any_error_but_not_nil() {
+        assert!(matches(ANY_ERROR, "error:x"));
+        assert!(!matches(ANY_ERROR, "nil"));
+        assert!(!matches("nil", "error:x"));
+        assert!(!matches("error:y", "error:x"));
     }
 }

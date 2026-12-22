@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
@@ -328,6 +329,8 @@ func (x *extractor) mapType(t types.Type) (ir.Obj, string) {
 				return x.mapType(types.Typ[types.Int])
 			case info&types.IsBoolean != 0:
 				return ir.BoolType(), ""
+			case info&types.IsString != 0:
+				return ir.StringType(""), ""
 			default:
 				return nil, fmt.Sprintf("untyped constant of kind %s is not supported", t)
 			}
@@ -338,21 +341,32 @@ func (x *extractor) mapType(t types.Type) (ir.Obj, string) {
 			return ir.IntType(bits, info&types.IsUnsigned == 0, name), ""
 		case info&types.IsBoolean != 0:
 			return ir.BoolType(), ""
+		case info&types.IsString != 0:
+			return ir.StringType(name), ""
 		default:
-			return nil, fmt.Sprintf("type %s is not supported (only integers, bool, error and arrays of them)", t)
+			return nil, unmodelled(t)
 		}
 	case *types.Array:
 		elem, reason := x.mapType(u.Elem())
 		if reason != "" {
 			return nil, reason
 		}
-		if elem["kind"] == "array" || elem["kind"] == "error" {
-			return nil, fmt.Sprintf("type %s is not supported (array elements must be integers or bool)", t)
+		if elem["kind"] == "error" {
+			return nil, fmt.Sprintf("type %s is not supported (errors inside arrays are not)", t)
 		}
 		return ir.ArrayType(u.Len(), elem), ""
+	case *types.Struct:
+		if n, ok := t.(*types.Named); ok && !x.inMainModule(n.Obj().Pkg()) {
+			return nil, fmt.Sprintf("type %s is declared outside the main module", t)
+		}
+		return x.structType(name, u), ""
 	default:
-		return nil, fmt.Sprintf("type %s is not supported (only integers, bool, error and arrays of them)", t)
+		return nil, unmodelled(t)
 	}
+}
+
+func unmodelled(t types.Type) string {
+	return fmt.Sprintf("type %s is not supported (only integers, bool, string, error, and structs and arrays of them)", t)
 }
 
 func (x *extractor) collectFields() {
@@ -361,10 +375,8 @@ func (x *extractor) collectFields() {
 	for i := 0; i < x.structT.NumFields(); i++ {
 		f := x.structT.Field(i)
 		sp := x.span(f.Pos())
-		if f.Embedded() {
-			x.fields[f.Name()] = fieldInfo{name: f.Name(), reason: "embedded fields are not supported"}
-			x.diag("go.unmodelled.field", "note", fmt.Sprintf("embedded field %s is not modelled", f.Name()), sp, "")
-			continue
+		if f.Name() == "_" {
+			continue // no code can read it
 		}
 		if isMutex(f.Type()) {
 			x.fields[f.Name()] = fieldInfo{name: f.Name(), mutex: true}
@@ -372,14 +384,15 @@ func (x *extractor) collectFields() {
 			continue
 		}
 		ty, reason := x.mapType(f.Type())
-		if reason != "" || ty["kind"] == "error" {
-			if reason == "" {
-				reason = "error-typed fields are not supported"
-			}
+		if reason != "" {
 			x.fields[f.Name()] = fieldInfo{name: f.Name(), reason: reason}
 			x.diag("go.unmodelled.field", "note",
 				fmt.Sprintf("field %s is not modelled: %s; any action that touches it is unsupported", f.Name(), reason), sp, "")
 			continue
+		}
+		if r := x.incomplete(f.Type()); r != "" {
+			x.diag("go.unmodelled.field", "note",
+				fmt.Sprintf("%s: %s; any action that touches that part, or copies the whole value, is unsupported", f.Name(), r), sp, "")
 		}
 		x.fields[f.Name()] = fieldInfo{name: f.Name(), ty: ty, goType: f.Type()}
 		x.mod.State.Fields = append(x.mod.State.Fields, ir.Field{Name: f.Name(), FieldKind: "data", Ty: ty, Span: sp})
@@ -403,6 +416,12 @@ func (x *extractor) collectConstants() {
 			v = ir.IntValue(c.Val().ExactString())
 		case constant.Bool:
 			v = ir.BoolValue(constant.BoolVal(c.Val()))
+		case constant.String:
+			if s := constant.StringVal(c.Val()); utf8.ValidString(s) {
+				v = ir.StringValue(s)
+			} else {
+				continue
+			}
 		default:
 			continue
 		}

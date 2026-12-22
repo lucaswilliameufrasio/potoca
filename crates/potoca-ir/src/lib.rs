@@ -16,9 +16,12 @@
 //! * Integer types carry their width and signedness; arithmetic follows the
 //!   source language's rules for that type (Go: two's-complement wrapping).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 pub mod interp;
+pub mod text;
 
 /// Version of the JSON protocol between frontends and the core. The history
 /// is in `docs/ir.md`.
@@ -65,11 +68,47 @@ pub enum Type {
     Bool,
     /// An opaque error value: `nil` or a named error.
     Error,
-    /// Fixed-length array of scalar elements.
+    /// Fixed-length array.
     Array {
         len: u32,
         elem: Box<Type>,
     },
+    /// An opaque string: only equality is defined on it.
+    String {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// A record. `name` is empty for anonymous structs and `pkg.T` for types
+    /// declared outside the target package.
+    Struct {
+        name: String,
+        fields: Vec<StructField>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StructField {
+    pub name: String,
+    pub ty: Type,
+}
+
+/// Separates the errors of a wrapping chain inside an error value, outermost
+/// first: `fmt.Errorf@a.go:3:9 <- ErrFull`.
+pub const ERROR_CHAIN: &str = " <- ";
+
+/// Whether `target` is in the chain of the error value `e` (Go `errors.Is`
+/// with a sentinel or `nil` as target). Only the last error of a chain can
+/// be a sentinel, because every wrapper is identified by its own location.
+pub fn error_is(e: Option<&str>, target: Option<&str>) -> bool {
+    match (e, target) {
+        (None, None) => true,
+        (Some(e), Some(t)) => {
+            e == t
+                || e.strip_suffix(t)
+                    .is_some_and(|rest| rest.ends_with(ERROR_CHAIN))
+        }
+        _ => false,
+    }
 }
 
 impl Type {
@@ -100,6 +139,10 @@ impl Type {
             Type::Bool => "bool".into(),
             Type::Error => "error".into(),
             Type::Array { len, elem } => format!("[{len}]{}", elem.describe()),
+            Type::String { name: Some(n) } => format!("{n} (string)"),
+            Type::String { name: None } => "string".into(),
+            Type::Struct { name, .. } if name.is_empty() => "struct".into(),
+            Type::Struct { name, .. } => name.clone(),
         }
     }
 }
@@ -114,6 +157,8 @@ pub enum Value {
     /// `None` is `nil`; `Some(id)` names an error (see [`ErrorDecl`]).
     Error(Option<String>),
     Array(Vec<Value>),
+    String(String),
+    Struct(BTreeMap<String, Value>),
 }
 
 impl Value {
@@ -123,6 +168,13 @@ impl Value {
             Type::Bool => Value::Bool(false),
             Type::Error => Value::Error(None),
             Type::Array { len, elem } => Value::Array(vec![Value::zero(elem); *len as usize]),
+            Type::String { .. } => Value::String(String::new()),
+            Type::Struct { fields, .. } => Value::Struct(
+                fields
+                    .iter()
+                    .map(|f| (f.name.clone(), Value::zero(&f.ty)))
+                    .collect(),
+            ),
         }
     }
 }
@@ -143,6 +195,17 @@ impl std::fmt::Display for Value {
                     write!(f, "{v}")?;
                 }
                 write!(f, "]")
+            }
+            Value::String(s) => write!(f, "{}", text::quote(s)),
+            Value::Struct(fields) => {
+                write!(f, "{{")?;
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{k}: {v}")?;
+                }
+                write!(f, "}}")
             }
         }
     }
@@ -243,7 +306,8 @@ pub struct Constant {
 pub struct ErrorDecl {
     /// Stable identifier used in [`Value::Error`].
     pub id: String,
-    /// Human-readable message, when known statically.
+    /// Human-readable message, when known statically. For an error that
+    /// wraps another one, `%w` stands for the wrapped error's message.
     pub message: Option<String>,
     pub span: Span,
 }
@@ -351,12 +415,45 @@ pub enum Place {
         field: String,
         index: Expr,
     },
+    /// `field.a[i].b`: a scalar inside nested structs and arrays.
+    Path {
+        field: String,
+        path: Vec<Step>,
+    },
+}
+
+pub fn step_indexes(path: &[Step]) -> Vec<&Expr> {
+    path.iter()
+        .filter_map(|s| match s {
+            Step::Index { index } => Some(index),
+            Step::Field { .. } => None,
+        })
+        .collect()
+}
+
+/// One step into a struct or array.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum Step {
+    Field { name: String },
+    Index { index: Expr },
 }
 
 impl Place {
     pub fn field(&self) -> &str {
         match self {
-            Place::Field { field } | Place::Index { field, .. } => field,
+            Place::Field { field } | Place::Index { field, .. } | Place::Path { field, .. } => {
+                field
+            }
+        }
+    }
+
+    /// Index expressions evaluated to reach the place.
+    pub fn indexes(&self) -> Vec<&Expr> {
+        match self {
+            Place::Field { .. } => vec![],
+            Place::Index { index, .. } => vec![index],
+            Place::Path { path, .. } => step_indexes(path),
         }
     }
 }
@@ -371,9 +468,20 @@ pub enum InstrKind {
     /// Write shared state (a visible effect).
     Store { place: Place, value: Expr },
     /// Read a thread-local variable.
-    LoadLocal { dst: String, local: String },
+    LoadLocal {
+        dst: String,
+        local: String,
+        /// Part of the variable to read; empty reads all of it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        path: Vec<Step>,
+    },
     /// Write a thread-local variable.
-    StoreLocal { local: String, value: Expr },
+    StoreLocal {
+        local: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        path: Vec<Step>,
+        value: Expr,
+    },
     /// Acquire a mutex field; blocks while it is held (a visible effect).
     Lock { mutex: String },
     /// Release a mutex field; releasing an unlocked mutex is a fatal error.
@@ -507,6 +615,32 @@ pub enum Expr {
         to: Type,
         operand: Box<Expr>,
     },
+    /// Part of a struct or array value. Indexes must be guarded by a
+    /// preceding `panic_if`.
+    Project {
+        operand: Box<Expr>,
+        path: Vec<Step>,
+    },
+    /// Build a struct: one expression per field, in the type's order.
+    StructLit {
+        ty: Type,
+        fields: Vec<Expr>,
+    },
+    /// Build an array from its elements.
+    ArrayLit {
+        elems: Vec<Expr>,
+    },
+    /// A new error made at `id` that wraps `inner` (Go `%w`). Wrapping `nil`
+    /// wraps nothing.
+    ErrorWrap {
+        id: String,
+        inner: Box<Expr>,
+    },
+    /// Whether the chain of `operand` contains `target` (see [`error_is`]).
+    ErrorIs {
+        operand: Box<Expr>,
+        target: Option<String>,
+    },
 }
 
 /// Severity of a diagnostic.
@@ -632,12 +766,18 @@ fn validate_procedure(m: &Module, p: &Procedure) -> Result<(), ValidationError> 
                     check_place(m, p, place)?;
                     check_expr(m, p, value)?;
                 }
-                InstrKind::LoadLocal { dst, local } => {
+                InstrKind::LoadLocal { dst, local, path } => {
                     check_reg(p, dst)?;
                     check_local(p, local)?;
+                    for i in step_indexes(path) {
+                        check_expr(m, p, i)?;
+                    }
                 }
-                InstrKind::StoreLocal { local, value } => {
+                InstrKind::StoreLocal { local, path, value } => {
                     check_local(p, local)?;
+                    for i in step_indexes(path) {
+                        check_expr(m, p, i)?;
+                    }
                     check_expr(m, p, value)?;
                 }
                 InstrKind::Lock { mutex }
@@ -705,8 +845,8 @@ fn check_place(m: &Module, p: &Procedure, place: &Place) -> Result<(), Validatio
             field: place.field().into(),
         });
     }
-    if let Place::Index { index, .. } = place {
-        check_expr(m, p, index)?;
+    for i in place.indexes() {
+        check_expr(m, p, i)?;
     }
     Ok(())
 }
@@ -747,6 +887,18 @@ fn check_expr(m: &Module, p: &Procedure, e: &Expr) -> Result<(), ValidationError
             check_expr(m, p, lhs)?;
             check_expr(m, p, rhs)
         }
-        Expr::Unary { operand, .. } | Expr::Convert { operand, .. } => check_expr(m, p, operand),
+        Expr::Unary { operand, .. }
+        | Expr::Convert { operand, .. }
+        | Expr::ErrorWrap { inner: operand, .. }
+        | Expr::ErrorIs { operand, .. } => check_expr(m, p, operand),
+        Expr::Project { operand, path } => {
+            check_expr(m, p, operand)?;
+            step_indexes(path)
+                .into_iter()
+                .try_for_each(|i| check_expr(m, p, i))
+        }
+        Expr::StructLit { fields: es, .. } | Expr::ArrayLit { elems: es } => {
+            es.iter().try_for_each(|e| check_expr(m, p, e))
+        }
     }
 }

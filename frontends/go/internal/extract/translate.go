@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"strconv"
+	"unicode/utf8"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -32,9 +33,13 @@ type fnTranslator struct {
 	// panicMsgs maps MakeInterface values used only by panic to their message.
 	panicMsgs map[ssa.Value]string
 	// blocks maps SSA blocks to IR blocks.
-	blocks     map[*ssa.BasicBlock]*ir.Block
-	returns    []returnSite
-	lowered    map[*ssa.Defer]*deferSite
+	blocks  map[*ssa.BasicBlock]*ir.Block
+	returns []returnSite
+	lowered map[*ssa.Defer]*deferSite
+	// varargs are the arguments of fmt.Errorf calls. consumed are the
+	// instructions that build them, translated as part of the call.
+	varargs    map[*ssa.Slice][]formatArg
+	consumed   map[ssa.Instruction]bool
 	deferOrder []*deferSite
 }
 
@@ -48,11 +53,13 @@ func newTranslator(x *extractor, fn *ssa.Function, b *procBuilder) *fnTranslator
 		regs:      map[ssa.Value]string{},
 		panicMsgs: map[ssa.Value]string{},
 		blocks:    map[*ssa.BasicBlock]*ir.Block{},
+		varargs:   map[*ssa.Slice][]formatArg{},
+		consumed:  map[ssa.Instruction]bool{},
 	}
 }
 
 func (x *extractor) translate(name string, obj *types.Func, fn *ssa.Function) *ir.Procedure {
-	b := &procBuilder{reported: map[string]bool{}}
+	b := &procBuilder{reported: map[string]bool{}, sentinelRegs: map[string]ir.Obj{}}
 	b.proc = &ir.Procedure{
 		Name:      name,
 		Params:    []ir.Param{},
@@ -98,27 +105,6 @@ func (t *fnTranslator) run() {
 		t.unsupported("go.unsupported.receiver", "not a method", t.fn.Pos())
 		return
 	}
-	if _, ok := sig.Recv().Type().(*types.Pointer); !ok {
-		t.unsupported("go.unsupported.receiver",
-			fmt.Sprintf("method %s has a value receiver; only pointer-receiver methods can change state", t.b.proc.Name), t.fn.Pos())
-		return
-	}
-	if t.fn.Synthetic != "" {
-		// The pointer method set wraps value-receiver methods; say so
-		// rather than calling them promoted.
-		if obj, ok := t.fn.Object().(*types.Func); ok {
-			if r := obj.Signature().Recv(); r != nil {
-				if _, ptr := r.Type().(*types.Pointer); !ptr && t.x.isTarget(r.Type()) {
-					t.unsupported("go.unsupported.receiver",
-						fmt.Sprintf("method %s has a value receiver; only pointer-receiver methods can change state", t.b.proc.Name), obj.Pos())
-					return
-				}
-			}
-		}
-		t.unsupported("go.unsupported.promoted",
-			fmt.Sprintf("method %s is synthetic (%s); promoted methods are not supported", t.b.proc.Name, t.fn.Synthetic), t.fn.Pos())
-		return
-	}
 	if len(t.fn.Blocks) == 0 {
 		t.unsupported("go.unsupported.body", fmt.Sprintf("method %s has no Go body", t.b.proc.Name), t.fn.Pos())
 		return
@@ -134,7 +120,9 @@ func (t *fnTranslator) run() {
 			t.unsupported("go.unsupported.param", fmt.Sprintf("parameter %s: %s", name, reason), p.Pos())
 			ty = ir.BoolType()
 		} else if ty["kind"] == "array" {
-			t.unsupported("go.unsupported.param", fmt.Sprintf("parameter %s: array parameters are not supported", name), p.Pos())
+			t.unsupported("go.unsupported.param", fmt.Sprintf("parameter %s: array parameters of an action are not supported", name), p.Pos())
+		} else if r := t.x.incomplete(p.Type()); r != "" {
+			t.unsupported("go.unsupported.param", fmt.Sprintf("parameter %s: %s", name, r), p.Pos())
 		}
 		t.env[p] = binding{expr: ir.ParamRef(name)}
 		t.b.proc.Params = append(t.b.proc.Params, ir.Param{Name: name, Ty: ty})
@@ -145,6 +133,8 @@ func (t *fnTranslator) run() {
 		if reason != "" {
 			t.unsupported("go.unsupported.result", "result: "+reason, t.fn.Pos())
 			ty = ir.BoolType()
+		} else if r := t.x.incomplete(res.At(i).Type()); r != "" {
+			t.unsupported("go.unsupported.result", "result: "+r, t.fn.Pos())
 		}
 		t.b.proc.Results = append(t.b.proc.Results, ty)
 	}
@@ -219,41 +209,19 @@ func (t *fnTranslator) returned(b *ir.Block) bool {
 func (t *fnTranslator) classify(ins ssa.Instruction) {
 	switch v := ins.(type) {
 	case *ssa.FieldAddr:
-		base := t.resolve(v.X)
-		switch {
-		case base != nil && base.bad != "":
-			t.addrs[v] = base
-			return
-		case base == nil || !base.root:
-			t.addrs[v] = &address{bad: "access to a field of something other than the receiver is not supported"}
-			return
-		}
-		f := t.x.structT.Field(v.Field)
-		info := t.x.fields[f.Name()]
-		switch {
-		case info.mutex:
-			t.addrs[v] = &address{mutex: f.Name()}
-		case info.reason != "":
-			t.addrs[v] = &address{bad: fmt.Sprintf("field %s is not modelled: %s", f.Name(), info.reason)}
-		default:
-			t.addrs[v] = &address{field: f.Name()}
+		if !t.consumed[v] {
+			t.addrs[v] = t.fieldAddr(v)
 		}
 		return
 	case *ssa.IndexAddr:
-		base := t.resolve(v.X)
-		switch {
-		case base != nil && base.bad != "":
-			t.addrs[v] = base
-		case base == nil || base.field == "" || base.index != nil:
-			t.addrs[v] = &address{bad: "indexing is only supported on array fields of the receiver"}
-		case t.x.fields[base.field].ty["kind"] != "array":
-			t.addrs[v] = &address{bad: "indexing is only supported on array fields"}
-		default:
-			// The index is resolved in pass 2 (it may be a register).
-			t.addrs[v] = &address{field: base.field, index: v.Index, owner: t}
+		if !t.consumed[v] {
+			t.addrs[v] = t.indexAddr(v)
 		}
 		return
 	case *ssa.Alloc:
+		if t.markVarargs(v) {
+			return
+		}
 		if store := pointerCell(v); store != nil {
 			// Filled in when the store is classified.
 			t.addrs[v] = &address{cell: &address{bad: "pointer variable read before it is assigned"}}
@@ -261,10 +229,7 @@ func (t *fnTranslator) classify(ins ssa.Instruction) {
 		}
 		elem := v.Type().(*types.Pointer).Elem()
 		ty, reason := t.x.mapType(elem)
-		if reason != "" || ty["kind"] == "array" {
-			if reason == "" {
-				reason = "local arrays are not supported"
-			}
+		if reason != "" {
 			if v.Heap {
 				t.unsupported("go.unsupported.alloc", "heap allocation (escaping value) is not supported: "+reason, v.Pos())
 			} else {
@@ -294,6 +259,10 @@ func (t *fnTranslator) classify(ins ssa.Instruction) {
 			}
 		}
 	case *ssa.Call:
+		if isNilCheck(v) {
+			t.addrs[v] = t.resolve(v.Call.Args[0])
+			return
+		}
 		if v.Call.Signature().Results().Len() == 0 || len(*v.Referrers()) == 0 {
 			return
 		}
@@ -313,7 +282,7 @@ func (t *fnTranslator) classify(ins ssa.Instruction) {
 	}
 	if val, ok := ins.(ssa.Value); ok {
 		ty, reason := t.x.mapType(val.Type())
-		if reason == "" && ty["kind"] != "array" {
+		if reason == "" && !t.consumed[ins] {
 			id := t.prefix + val.Name()
 			t.regs[val] = id
 			t.b.proc.Registers = append(t.b.proc.Registers, ir.Register{ID: id, Ty: ty})
@@ -353,22 +322,19 @@ func (t *fnTranslator) constExpr(c *ssa.Const) (ir.Obj, bool) {
 	if reason != "" {
 		return nil, false
 	}
+	if c.Value == nil {
+		return ir.Const(zeroValue(ty), ty), true
+	}
 	switch ty["kind"] {
-	case "error":
-		if c.Value == nil {
-			return ir.Const(ir.NilError(), ty), true
+	case "string":
+		if c.Value.Kind() == constant.String && utf8.ValidString(constant.StringVal(c.Value)) {
+			return ir.Const(ir.StringValue(constant.StringVal(c.Value)), ty), true
 		}
 	case "int":
-		if c.Value == nil {
-			return ir.Const(ir.IntValue("0"), ty), true
-		}
 		if c.Value.Kind() == constant.Int {
 			return ir.Const(ir.IntValue(c.Value.ExactString()), ty), true
 		}
 	case "bool":
-		if c.Value == nil {
-			return ir.Const(ir.BoolValue(false), ty), true
-		}
 		if c.Value.Kind() == constant.Bool {
 			return ir.Const(ir.BoolValue(constant.BoolVal(c.Value)), ty), true
 		}
@@ -396,53 +362,51 @@ func (t *fnTranslator) operand(v ssa.Value, ins ssa.Instruction) (ir.Obj, bool) 
 	return e, ok
 }
 
-// place resolves the address of a field or array element.
-func (t *fnTranslator) place(a *address, ins ssa.Instruction) (ir.Obj, bool) {
-	if a.index == nil {
-		return ir.FieldPlace(a.field), true
-	}
-	idx, ok := a.owner.operand(a.index, ins)
-	if !ok {
-		return nil, false
-	}
-	return ir.IndexPlace(a.field, idx), true
-}
-
 var binOps = map[token.Token]string{
 	token.ADD: "add", token.SUB: "sub", token.MUL: "mul", token.QUO: "div", token.REM: "rem",
 	token.EQL: "eq", token.NEQ: "ne", token.LSS: "lt", token.LEQ: "le", token.GTR: "gt", token.GEQ: "ge",
 }
 
 func (t *fnTranslator) instr(ins ssa.Instruction) {
+	if t.consumed[ins] {
+		return // part of a fmt.Errorf call: see markVarargs
+	}
 	switch v := ins.(type) {
 	case *ssa.DebugRef:
 		// Debug-only annotation; carries no semantics.
 	case *ssa.FieldAddr:
 		// Address computation only. Unsupported addresses are reported at use.
 	case *ssa.IndexAddr:
-		a := t.addrs[v]
-		if a.bad != "" {
-			return
+		if t.addrs[v].bad != "" {
+			return // reported at use
 		}
 		// Go checks array bounds when the address is computed.
-		idx, ok := t.operand(v.Index, ins)
+		n := v.X.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array).Len()
+		t.boundsCheck(v.Index, n, ins)
+	case *ssa.Field:
+		t.project(v, v.X, func() (ir.Obj, bool) {
+			f := v.X.Type().Underlying().(*types.Struct).Field(v.Field)
+			if _, reason := t.x.mapField(f); reason != "" {
+				t.unsupported("go.unsupported.access", fmt.Sprintf("field %s is not modelled: %s", f.Name(), reason), v.Pos())
+				return nil, false
+			}
+			return ir.FieldStep(f.Name()), true
+		})
+	case *ssa.Index:
+		arr, ok := v.X.Type().Underlying().(*types.Array)
 		if !ok {
+			t.unsupported("go.unsupported.string", fmt.Sprintf("%q: indexing a string is not supported (strings are opaque)", v.String()), v.Pos())
 			return
 		}
-		n := t.x.fields[a.field].ty["len"].(int64)
-		idxTy, _ := t.x.mapType(v.Index.Type())
-		zero := ir.Const(ir.IntValue("0"), idxTy)
-		length := ir.Const(ir.IntValue(strconv.FormatInt(n, 10)), idxTy)
-		cond := ir.Binary("or", ir.BoolType(),
-			ir.Binary("lt", idxTy, idx, zero),
-			ir.Binary("ge", idxTy, idx, length))
-		t.emit("panic_if", v.Pos(), "cond", cond,
-			"message", fmt.Sprintf("runtime error: index out of range with length %d", n))
+		t.project(v, v.X, func() (ir.Obj, bool) {
+			idx, ok := t.boundsCheck(v.Index, arr.Len(), ins)
+			return ir.IndexStep(idx), ok
+		})
 	case *ssa.Alloc:
 		// Locals are declared in pass 1. Go zeroes a fresh local.
 		if a := t.addrs[v]; a != nil && a.local != "" {
 			ty := t.b.proc.Locals[localIndex(a.local)].Ty
-			t.emit("store_local", v.Pos(), "local", a.local, "value", zeroExpr(ty))
+			t.emit("store_local", v.Pos(), "local", a.local, "value", ir.Const(zeroValue(ty), ty))
 		}
 	case *ssa.UnOp:
 		t.unop(v)
@@ -486,21 +450,11 @@ func (t *fnTranslator) instr(ins ssa.Instruction) {
 		case a != nil && a.bad != "":
 			t.unsupported("go.unsupported.access", a.bad, v.Pos())
 			return
-		case a == nil || (a.local == "" && a.field == ""):
+		case a == nil || (a.local == "" && a.field == "" && !a.root):
 			t.unsupported("go.unsupported.store", fmt.Sprintf("store %q to this location is not supported", v.String()), v.Pos())
 			return
 		}
-		val, ok := t.operand(v.Val, ins)
-		if !ok {
-			return
-		}
-		if a.local != "" {
-			t.emit("store_local", v.Pos(), "local", a.local, "value", val)
-			return
-		}
-		if p, ok := t.place(a, ins); ok {
-			t.emit("store", v.Pos(), "place", p, "value", val)
-		}
+		t.store(a, v.Val, ins)
 	case *ssa.Call:
 		t.call(&v.Call, v.Pos(), t.resultRegs(v), false)
 	case *ssa.Extract:
@@ -571,15 +525,28 @@ func localIndex(id string) int {
 	return n
 }
 
-func zeroExpr(ty ir.Obj) ir.Obj {
-	switch ty["kind"] {
-	case "int":
-		return ir.Const(ir.IntValue("0"), ty)
-	case "bool":
-		return ir.Const(ir.BoolValue(false), ty)
-	default:
-		return ir.Const(ir.NilError(), ty)
+// project translates reading a field or element of a struct or array value.
+func (t *fnTranslator) project(v ssa.Value, x ssa.Value, at func() (ir.Obj, bool)) {
+	ins := v.(ssa.Instruction)
+	dst, ok := t.regs[v]
+	if !ok {
+		t.unsupported("go.unsupported.operand", fmt.Sprintf("%q: type %s is not supported", v.String(), v.Type()), v.Pos())
+		return
 	}
+	val, ok := t.operand(x, ins)
+	if !ok {
+		return
+	}
+	if s, ok := at(); ok {
+		t.emit("let", v.Pos(), "dst", dst, "value", ir.Project(val, []ir.Obj{s}))
+	}
+}
+
+// isNilCheck recognises the receiver check in the wrapper Go generates for a
+// value method called through a pointer. The receiver is never nil here.
+func isNilCheck(v *ssa.Call) bool {
+	b, ok := v.Call.Value.(*ssa.Builtin)
+	return ok && b.Name() == "ssa:wrapnilchk"
 }
 
 func (t *fnTranslator) unop(v *ssa.UnOp) {
@@ -596,7 +563,9 @@ func (t *fnTranslator) unop(v *ssa.UnOp) {
 		}
 		if g, ok := v.X.(*ssa.Global); ok {
 			if id, ok := t.x.useSentinel(g); ok && hasReg {
-				t.emit("let", v.Pos(), "dst", dst, "value", ir.Const(ir.ErrorValue(id), ir.ErrorType()))
+				e := ir.Const(ir.ErrorValue(id), ir.ErrorType())
+				t.b.sentinelRegs[dst] = e
+				t.emit("let", v.Pos(), "dst", dst, "value", e)
 				return
 			}
 			t.unsupported("go.unsupported.global",
@@ -606,12 +575,8 @@ func (t *fnTranslator) unop(v *ssa.UnOp) {
 		switch {
 		case !hasReg:
 			t.unsupported("go.unsupported.load", fmt.Sprintf("load %q of type %s is not supported", v.String(), v.Type()), v.Pos())
-		case a != nil && a.local != "":
-			t.emit("load_local", v.Pos(), "dst", dst, "local", a.local)
-		case a != nil && a.field != "":
-			if p, ok := t.place(a, v); ok {
-				t.emit("load", v.Pos(), "dst", dst, "place", p)
-			}
+		case a != nil && (a.local != "" || a.field != "" || a.root):
+			t.load(dst, a, v.Type(), v)
 		default:
 			t.unsupported("go.unsupported.load", fmt.Sprintf("load %q is not supported", v.String()), v.Pos())
 		}
@@ -650,13 +615,32 @@ func (t *fnTranslator) binop(v *ssa.BinOp) {
 	}
 	dst, hasReg := t.regs[v]
 	operandTy, reason := t.x.mapType(v.X.Type())
-	if !hasReg || reason != "" || operandTy["kind"] == "array" {
+	if operandTy["kind"] == "string" && op != "eq" && op != "ne" {
+		t.unsupported("go.unsupported.string", fmt.Sprintf("%q: only == and != are supported on strings (they are opaque)", v.String()), v.Pos())
+		return
+	}
+	if !hasReg || reason != "" {
 		t.unsupported("go.unsupported.binop", fmt.Sprintf("%q on type %s is not supported", v.String(), v.X.Type()), v.Pos())
 		return
 	}
 	if operandTy["kind"] != "int" && op != "eq" && op != "ne" {
 		t.unsupported("go.unsupported.binop", fmt.Sprintf("%q on type %s is not supported", v.String(), v.X.Type()), v.Pos())
 		return
+	}
+	if isAggregate(operandTy) {
+		if why := t.x.incomplete(v.X.Type()); why != "" {
+			t.unsupported("go.unsupported.binop", fmt.Sprintf("%q: comparing a whole %s is not supported: %s", v.String(), v.X.Type(), why), v.Pos())
+			return
+		}
+	}
+	if operandTy["kind"] == "error" {
+		_, okX := t.knownError(v.X)
+		_, okY := t.knownError(v.Y)
+		if !okX && !okY {
+			t.unsupported("go.unsupported.error-compare",
+				fmt.Sprintf("%q: errors can only be compared with nil or an error sentinel", v.String()), v.Pos())
+			return
+		}
 	}
 	l, ok1 := t.operand(v.X, v)
 	r, ok2 := t.operand(v.Y, v)

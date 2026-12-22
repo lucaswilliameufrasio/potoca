@@ -8,7 +8,8 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    BinOp, Expr, FieldKind, InstrKind, Module, Place, Procedure, Terminator, Type, UnOp, Value,
+    BinOp, ERROR_CHAIN, Expr, FieldKind, InstrKind, Module, Place, Procedure, Step, Terminator,
+    Type, UnOp, Value, error_is,
 };
 
 /// Shared state: data fields plus the holder of each mutex.
@@ -157,13 +158,19 @@ pub fn call(
                     let v = eval(&frame, value)?;
                     write_place(&frame, state, place, v)?;
                 }
-                InstrKind::LoadLocal { dst, local } => {
-                    let v = frame.locals[local].clone();
+                InstrKind::LoadLocal { dst, local, path } => {
+                    let path = steps(&frame, path)?;
+                    let v = select(&frame.locals[local], &path)?.clone();
                     frame.regs.insert(dst.clone(), v);
                 }
-                InstrKind::StoreLocal { local, value } => {
+                InstrKind::StoreLocal { local, path, value } => {
                     let v = eval(&frame, value)?;
-                    frame.locals.insert(local.clone(), v);
+                    let path = steps(&frame, path)?;
+                    let slot = frame
+                        .locals
+                        .get_mut(local)
+                        .ok_or_else(|| InterpError::Type(format!("unknown local {local}")))?;
+                    *select_mut(slot, &path)? = v;
                 }
                 InstrKind::Lock { mutex } => {
                     let held = state.mutexes.entry(mutex.clone()).or_insert(false);
@@ -261,26 +268,72 @@ fn apply_moves(frame: &mut Frame<'_>, moves: &[crate::Move]) -> Result<(), Inter
     Ok(())
 }
 
+/// An evaluated [`Step`].
+enum At<'a> {
+    Field(&'a str),
+    Index(i128),
+}
+
+fn steps<'a>(frame: &Frame<'_>, path: &'a [Step]) -> Result<Vec<At<'a>>, InterpError> {
+    path.iter()
+        .map(|s| {
+            Ok(match s {
+                Step::Field { name } => At::Field(name),
+                Step::Index { index } => At::Index(as_int(&eval(frame, index)?)?),
+            })
+        })
+        .collect()
+}
+
+fn place_steps<'a>(frame: &Frame<'_>, place: &'a Place) -> Result<Vec<At<'a>>, InterpError> {
+    match place {
+        Place::Field { .. } => Ok(vec![]),
+        Place::Index { index, .. } => Ok(vec![At::Index(as_int(&eval(frame, index)?)?)]),
+        Place::Path { path, .. } => steps(frame, path),
+    }
+}
+
+fn select<'v>(mut v: &'v Value, path: &[At<'_>]) -> Result<&'v Value, InterpError> {
+    for at in path {
+        let next = match (at, v) {
+            (At::Field(f), Value::Struct(fields)) => fields.get(*f),
+            (At::Index(i), Value::Array(items)) => {
+                usize::try_from(*i).ok().and_then(|i| items.get(i))
+            }
+            _ => None,
+        };
+        v = next.ok_or_else(|| bad_step(at))?;
+    }
+    Ok(v)
+}
+
+fn select_mut<'v>(mut v: &'v mut Value, path: &[At<'_>]) -> Result<&'v mut Value, InterpError> {
+    for at in path {
+        let next = match (at, v) {
+            (At::Field(f), Value::Struct(fields)) => fields.get_mut(*f),
+            (At::Index(i), Value::Array(items)) => {
+                usize::try_from(*i).ok().and_then(|i| items.get_mut(i))
+            }
+            _ => None,
+        };
+        v = next.ok_or_else(|| bad_step(at))?;
+    }
+    Ok(v)
+}
+
+fn bad_step(at: &At<'_>) -> InterpError {
+    InterpError::Type(match at {
+        At::Field(f) => format!("no field {f}"),
+        At::Index(i) => format!("index {i} out of range (missing bounds check)"),
+    })
+}
+
 fn read_place(frame: &Frame<'_>, state: &State, place: &Place) -> Result<Value, InterpError> {
     let base = state
         .fields
         .get(place.field())
         .ok_or_else(|| InterpError::Type(format!("unknown field {}", place.field())))?;
-    match place {
-        Place::Field { .. } => Ok(base.clone()),
-        Place::Index { index, .. } => {
-            let i = as_int(&eval(frame, index)?)?;
-            match base {
-                Value::Array(items) => usize::try_from(i)
-                    .ok()
-                    .and_then(|i| items.get(i).cloned())
-                    .ok_or_else(|| {
-                        InterpError::Type(format!("index {i} out of range (missing bounds check)"))
-                    }),
-                _ => Err(InterpError::Type("indexing a non-array".into())),
-            }
-        }
-    }
+    Ok(select(base, &place_steps(frame, place)?)?.clone())
 }
 
 fn write_place(
@@ -289,30 +342,13 @@ fn write_place(
     place: &Place,
     v: Value,
 ) -> Result<(), InterpError> {
-    match place {
-        Place::Field { field } => {
-            state.fields.insert(field.clone(), v);
-            Ok(())
-        }
-        Place::Index { field, index } => {
-            let i = as_int(&eval(frame, index)?)?;
-            match state.fields.get_mut(field) {
-                Some(Value::Array(items)) => {
-                    let slot = usize::try_from(i)
-                        .ok()
-                        .and_then(|i| items.get_mut(i))
-                        .ok_or_else(|| {
-                            InterpError::Type(format!(
-                                "index {i} out of range (missing bounds check)"
-                            ))
-                        })?;
-                    *slot = v;
-                    Ok(())
-                }
-                _ => Err(InterpError::Type("indexing a non-array".into())),
-            }
-        }
-    }
+    let path = place_steps(frame, place)?;
+    let base = state
+        .fields
+        .get_mut(place.field())
+        .ok_or_else(|| InterpError::Type(format!("unknown field {}", place.field())))?;
+    *select_mut(base, &path)? = v;
+    Ok(())
 }
 
 fn as_int(v: &Value) -> Result<i128, InterpError> {
@@ -349,6 +385,37 @@ fn eval(frame: &Frame<'_>, e: &Expr) -> Result<Value, InterpError> {
                 UnOp::Not => Ok(Value::Bool(!as_bool(&v)?)),
             }
         }
+        Expr::Project { operand, path } => {
+            let v = eval(frame, operand)?;
+            Ok(select(&v, &steps(frame, path)?)?.clone())
+        }
+        Expr::StructLit { ty, fields } => {
+            let Type::Struct { fields: decl, .. } = ty else {
+                return Err(InterpError::Type("struct literal of a non-struct".into()));
+            };
+            if decl.len() != fields.len() {
+                return Err(InterpError::Type("wrong number of struct fields".into()));
+            }
+            decl.iter()
+                .zip(fields)
+                .map(|(d, e)| Ok((d.name.clone(), eval(frame, e)?)))
+                .collect::<Result<_, _>>()
+                .map(Value::Struct)
+        }
+        Expr::ArrayLit { elems } => elems
+            .iter()
+            .map(|e| eval(frame, e))
+            .collect::<Result<_, _>>()
+            .map(Value::Array),
+        Expr::ErrorWrap { id, inner } => Ok(Value::Error(Some(match eval(frame, inner)? {
+            Value::Error(None) => id.clone(),
+            Value::Error(Some(e)) => format!("{id}{ERROR_CHAIN}{e}"),
+            other => return Err(InterpError::Type(format!("cannot wrap {other}"))),
+        }))),
+        Expr::ErrorIs { operand, target } => match eval(frame, operand)? {
+            Value::Error(e) => Ok(Value::Bool(error_is(e.as_deref(), target.as_deref()))),
+            other => Err(InterpError::Type(format!("expected an error, got {other}"))),
+        },
         Expr::Convert { to, operand } => {
             let v = as_int(&eval(frame, operand)?)?;
             Ok(Value::Int(wrap(v, to)?))

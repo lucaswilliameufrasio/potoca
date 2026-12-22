@@ -15,8 +15,8 @@
 //! add     := mul (('+'|'-') mul)*
 //! mul     := unary (('*'|'/'|'%') unary)*
 //! unary   := '-' unary | postfix
-//! postfix := primary ('[' expr ']')*
-//! primary := INT | 'true' | 'false' | 'nil' | IDENT | '(' expr ')'
+//! postfix := primary ('[' expr ']' | '.' IDENT)*
+//! primary := INT | STRING | 'true' | 'false' | 'nil' | IDENT | '(' expr ')'
 //!          | ('forall'|'exists') IDENT 'in' add '..' add ':' expr
 //! ```
 //!
@@ -39,6 +39,7 @@ pub struct Expr {
 pub enum ExprKind {
     Int(i128),
     Bool(bool),
+    Str(String),
     Nil,
     /// A state field.
     Field(String),
@@ -47,6 +48,8 @@ pub enum ExprKind {
     /// A quantifier-bound variable.
     Var(String),
     Index(Box<Expr>, Box<Expr>),
+    /// A field of a struct value.
+    Member(Box<Expr>, String),
     Unary(UnaryOp, Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
     Quant {
@@ -110,6 +113,8 @@ pub enum Ty {
     Bool,
     Error,
     Array(Box<Ty>, u32),
+    Str,
+    Struct(String, Vec<(String, Ty)>),
 }
 
 impl Ty {
@@ -119,6 +124,14 @@ impl Ty {
             Type::Bool => Ty::Bool,
             Type::Error => Ty::Error,
             Type::Array { len, elem } => Ty::Array(Box::new(Ty::from_ir(elem)), *len),
+            Type::String { .. } => Ty::Str,
+            Type::Struct { name, fields } => Ty::Struct(
+                name.clone(),
+                fields
+                    .iter()
+                    .map(|f| (f.name.clone(), Ty::from_ir(&f.ty)))
+                    .collect(),
+            ),
         }
     }
 
@@ -128,6 +141,9 @@ impl Ty {
             Ty::Bool => "bool".into(),
             Ty::Error => "error".into(),
             Ty::Array(e, n) => format!("[{n}]{}", e.name()),
+            Ty::Str => "string".into(),
+            Ty::Struct(n, _) if n.is_empty() => "struct".into(),
+            Ty::Struct(n, _) => n.clone(),
         }
     }
 }
@@ -151,6 +167,7 @@ fn err<T>(message: impl Into<String>, span: (usize, usize)) -> Result<T, ExprErr
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
     Int(i128),
+    Str(String),
     Ident(String),
     Sym(&'static str),
     Eof,
@@ -158,7 +175,7 @@ enum Tok {
 
 const SYMBOLS: &[&str] = &[
     "=>", "==", "!=", "<=", ">=", "&&", "||", "..", "<", ">", "+", "-", "*", "/", "%", "!", "(",
-    ")", "[", "]", ":",
+    ")", "[", "]", ":", ".",
 ];
 
 fn lex(src: &str) -> Result<Vec<(Tok, (usize, usize))>, ExprError> {
@@ -192,6 +209,34 @@ fn lex(src: &str) -> Result<Vec<(Tok, (usize, usize))>, ExprError> {
             out.push((Tok::Ident(src[start..i].to_string()), (start, i)));
             continue;
         }
+        if c == b'"' {
+            let start = i;
+            i += 1;
+            let mut text = String::new();
+            loop {
+                let Some(ch) = src[i..].chars().next() else {
+                    return err("unterminated string", (start, i));
+                };
+                i += ch.len_utf8();
+                match ch {
+                    '"' => break,
+                    '\\' => {
+                        let esc = src[i..].chars().next();
+                        let Some(esc @ ('"' | '\\')) = esc else {
+                            return err(
+                                "only \\\" and \\\\ can be escaped in a string",
+                                (i - 1, i),
+                            );
+                        };
+                        i += 1;
+                        text.push(esc);
+                    }
+                    ch => text.push(ch),
+                }
+            }
+            out.push((Tok::Str(text), (start, i)));
+            continue;
+        }
         if let Some(sym) = SYMBOLS.iter().find(|s| src[i..].starts_with(**s)) {
             out.push((Tok::Sym(sym), (i, i + sym.len())));
             i += sym.len();
@@ -214,9 +259,11 @@ fn lex(src: &str) -> Result<Vec<(Tok, (usize, usize))>, ExprError> {
 enum Syn {
     Int(i128),
     Bool(bool),
+    Str(String),
     Nil,
     Ident(String),
     Index(Box<Node>, Box<Node>),
+    Member(Box<Node>, String),
     Unary(UnaryOp, Box<Node>),
     Binary(BinaryOp, Box<Node>, Box<Node>),
     Quant {
@@ -410,7 +457,22 @@ impl Parser {
 
     fn postfix(&mut self) -> Result<Node, ExprError> {
         let mut e = self.primary()?;
-        while self.eat("[") {
+        loop {
+            if self.eat(".") {
+                let (tok, end) = self.bump();
+                let Tok::Ident(name) = tok else {
+                    return err("expected a field name after `.`", end);
+                };
+                let span = Self::join(e.span, end);
+                e = Node {
+                    syn: Syn::Member(Box::new(e), name),
+                    span,
+                };
+                continue;
+            }
+            if !self.eat("[") {
+                return Ok(e);
+            }
             let idx = self.implies()?;
             let end = self.span();
             self.expect("]")?;
@@ -420,7 +482,6 @@ impl Parser {
                 span,
             };
         }
-        Ok(e)
     }
 
     fn primary(&mut self) -> Result<Node, ExprError> {
@@ -428,6 +489,10 @@ impl Parser {
         match tok {
             Tok::Int(v) => Ok(Node {
                 syn: Syn::Int(v),
+                span,
+            }),
+            Tok::Str(s) => Ok(Node {
+                syn: Syn::Str(s),
                 span,
             }),
             Tok::Ident(name) => match name.as_str() {
@@ -533,7 +598,30 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprErro
     match &n.syn {
         Syn::Int(v) => Ok(mk(ExprKind::Int(*v), Ty::Int)),
         Syn::Bool(b) => Ok(mk(ExprKind::Bool(*b), Ty::Bool)),
+        Syn::Str(s) => Ok(mk(ExprKind::Str(s.clone()), Ty::Str)),
         Syn::Nil => Ok(mk(ExprKind::Nil, Ty::Error)),
+        Syn::Member(base, name) => {
+            let b = check(base, m, scope)?;
+            let Ty::Struct(_, fields) = &b.ty else {
+                return err(
+                    format!("a value of type {} has no fields", b.ty.name()),
+                    base.span,
+                );
+            };
+            let Some((_, ty)) = fields.iter().find(|(n, _)| n == name) else {
+                let known: Vec<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
+                return err(
+                    format!(
+                        "{} has no modelled field `{name}` (fields: {})",
+                        b.ty.name(),
+                        known.join(", ")
+                    ),
+                    n.span,
+                );
+            };
+            let ty = ty.clone();
+            Ok(mk(ExprKind::Member(Box::new(b), name.clone()), ty))
+        }
         Syn::Ident(name) => {
             if scope.iter().any(|v| v == name) {
                 return Ok(mk(ExprKind::Var(name.clone()), Ty::Int));
@@ -631,6 +719,9 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprErro
                             a.span,
                         );
                     }
+                    if matches!(a.ty, Ty::Struct(..)) {
+                        return err("structs cannot be compared; compare their fields", a.span);
+                    }
                     expect_ty(&b, &a.ty)?;
                     Ty::Bool
                 }
@@ -698,6 +789,8 @@ pub enum Val {
     Bool(bool),
     Error(Option<String>),
     Array(Vec<Val>),
+    Str(String),
+    Struct(BTreeMap<String, Val>),
 }
 
 impl Val {
@@ -707,6 +800,13 @@ impl Val {
             Value::Bool(b) => Val::Bool(*b),
             Value::Error(e) => Val::Error(e.clone()),
             Value::Array(items) => Val::Array(items.iter().map(Val::from_ir).collect()),
+            Value::String(s) => Val::Str(s.clone()),
+            Value::Struct(fields) => Val::Struct(
+                fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Val::from_ir(v)))
+                    .collect(),
+            ),
         }
     }
 }
@@ -721,6 +821,11 @@ impl std::fmt::Display for Val {
             Val::Array(items) => {
                 let parts: Vec<String> = items.iter().map(|v| v.to_string()).collect();
                 write!(f, "[{}]", parts.join(", "))
+            }
+            Val::Str(s) => write!(f, "{}", potoca_ir::text::quote(s)),
+            Val::Struct(fields) => {
+                let parts: Vec<String> = fields.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+                write!(f, "{{{}}}", parts.join(", "))
             }
         }
     }
@@ -755,7 +860,14 @@ fn eval_in(
     match &e.kind {
         ExprKind::Int(i) => Ok(Val::Int(*i)),
         ExprKind::Bool(b) => Ok(Val::Bool(*b)),
+        ExprKind::Str(s) => Ok(Val::Str(s.clone())),
         ExprKind::Nil => Ok(Val::Error(None)),
+        ExprKind::Member(b, name) => match eval_in(b, st, env)? {
+            Val::Struct(mut fields) => fields
+                .remove(name)
+                .ok_or_else(|| EvalError(format!("no field {name}"))),
+            other => Err(EvalError(format!("{other} has no fields"))),
+        },
         ExprKind::Field(f) => st
             .get(f)
             .map(Val::from_ir)
@@ -862,7 +974,9 @@ pub fn render(e: &Expr) -> String {
     match &e.kind {
         ExprKind::Int(i) => i.to_string(),
         ExprKind::Bool(b) => b.to_string(),
+        ExprKind::Str(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
         ExprKind::Nil => "nil".into(),
+        ExprKind::Member(b, name) => format!("{}.{name}", render(b)),
         ExprKind::Field(f) | ExprKind::Constant(f, _) | ExprKind::Var(f) => f.clone(),
         ExprKind::Index(b, i) => format!("{}[{}]", render(b), render(i)),
         ExprKind::Unary(UnaryOp::Neg, x) => format!("-{}", render(x)),
@@ -916,6 +1030,7 @@ pub fn pretty(e: &Expr) -> String {
             ExprKind::Unary(UnaryOp::Neg, x) => format!("-{}", go(x, 7, false)),
             ExprKind::Unary(UnaryOp::Not, x) => format!("!{}", go(x, 7, false)),
             ExprKind::Index(b, i) => format!("{}[{}]", go(b, 8, false), go(i, 0, false)),
+            ExprKind::Member(b, name) => format!("{}.{name}", go(b, 8, false)),
             ExprKind::Quant { .. } => {
                 format!("({})", render(e).trim_matches(|c| c == '(' || c == ')'))
             }
@@ -929,7 +1044,7 @@ pub fn pretty(e: &Expr) -> String {
 /// indexed elements and arithmetic terms.
 pub fn interesting_terms(e: &Expr, out: &mut Vec<Expr>) {
     match &e.kind {
-        ExprKind::Field(_) | ExprKind::Index(..) => {
+        ExprKind::Field(_) | ExprKind::Index(..) | ExprKind::Member(..) => {
             if !out.iter().any(|x| render(x) == render(e)) {
                 out.push(e.clone());
             }
@@ -956,7 +1071,7 @@ pub fn interesting_terms(e: &Expr, out: &mut Vec<Expr>) {
 
 fn atoms(e: &Expr, out: &mut Vec<Expr>) {
     match &e.kind {
-        ExprKind::Field(_) | ExprKind::Index(..) => {
+        ExprKind::Field(_) | ExprKind::Index(..) | ExprKind::Member(..) => {
             if !out.iter().any(|x| render(x) == render(e)) {
                 out.push(e.clone());
             }
@@ -976,7 +1091,7 @@ pub fn has_free_vars(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Var(_) => true,
         ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => has_free_vars(a) || has_free_vars(b),
-        ExprKind::Unary(_, x) => has_free_vars(x),
+        ExprKind::Unary(_, x) | ExprKind::Member(x, _) => has_free_vars(x),
         ExprKind::Quant { .. } => false,
         _ => false,
     }
@@ -994,7 +1109,7 @@ pub fn fields(e: &Expr, out: &mut Vec<String>) {
             fields(a, out);
             fields(b, out);
         }
-        ExprKind::Unary(_, x) => fields(x, out),
+        ExprKind::Unary(_, x) | ExprKind::Member(x, _) => fields(x, out),
         ExprKind::Quant { lo, hi, body, .. } => {
             fields(lo, out);
             fields(hi, out);
@@ -1077,6 +1192,48 @@ mod tests {
 
     fn ev(src: &str) -> Val {
         eval(&compile(src, &module()).unwrap(), &state()).unwrap()
+    }
+
+    #[test]
+    fn strings_and_struct_fields() {
+        let string = Type::String { name: None };
+        let mut m = module();
+        m.state.fields.push(Field {
+            name: "Quota".into(),
+            kind: FieldKind::Data {
+                ty: Type::Struct {
+                    name: "Quota".into(),
+                    fields: vec![potoca_ir::StructField {
+                        name: "Tier".into(),
+                        ty: string,
+                    }],
+                },
+            },
+            span: Span::default(),
+        });
+        let mut st = state();
+        st.insert(
+            "Quota".into(),
+            Value::Struct(BTreeMap::from([(
+                "Tier".to_string(),
+                Value::String("a\"é".into()),
+            )])),
+        );
+        let src = r#"Quota.Tier == "a\"é""#;
+        let e = compile(src, &m).unwrap();
+        assert_eq!(eval(&e, &st).unwrap(), Val::Bool(true));
+        assert_eq!(pretty(&e), src);
+        for bad in [
+            "Quota.Nope == \"a\"",
+            "Quota == Quota",
+            "Quota.Tier < \"a\"",
+            "Quota.Tier == 1",
+            "Quota.Tier == nil",
+            "Sold.Tier == \"a\"",
+            "Quota.Tier == \"a",
+        ] {
+            assert!(compile(bad, &m).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -17,7 +17,7 @@
       "properties": {
         "language": { "enum": ["go"] },
         "package": { "type": "string", "minLength": 1, "description": "One Go package pattern, relative to potoca.toml." },
-        "type": { "$ref": "#/$defs/identifier", "description": "Struct type whose pointer-receiver methods are verified." }
+        "type": { "$ref": "#/$defs/identifier", "description": "Struct type whose methods are verified." }
       }
     },
     "initial": {
@@ -86,7 +86,13 @@
       "oneOf": [
         { "type": "boolean" },
         { "type": "integer" },
-        { "type": "array", "items": { "$ref": "#/$defs/literal" } }
+        { "type": "string" },
+        { "type": "array", "items": { "$ref": "#/$defs/literal" } },
+        {
+          "type": "object",
+          "description": "A struct value; unlisted fields are zero.",
+          "additionalProperties": { "$ref": "#/$defs/literal" }
+        }
       ]
     },
     "domain": {
@@ -100,7 +106,7 @@
           "maxItems": 2,
           "description": "Inclusive [lo, hi]."
         },
-        "values": { "type": "array", "minItems": 1, "maxItems": 256, "items": { "type": ["integer", "boolean"] } },
+        "values": { "type": "array", "minItems": 1, "maxItems": 256, "items": { "$ref": "#/$defs/literal" } },
         "clock": { "$ref": "#/$defs/identifier", "description": "Values on the same clock never decrease across calls." }
       },
       "oneOf": [{ "required": ["range"] }, { "required": ["values"] }]

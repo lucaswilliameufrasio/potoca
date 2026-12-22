@@ -25,7 +25,9 @@ honest documentation of its limits.
 ## V0.2: wider Go, discovery, Rust frontend
 
 - [x] Calls to other methods and functions (inlining with call stacks)
-- Slices and maps with bounded models; strings as opaque values
+- [x] Strings as opaque values, nested structs, value receivers, `fmt.Errorf`
+      and `errors.Is`
+- Slices and maps with bounded models
 - `sync.RWMutex`, `sync/atomic`, `sync.WaitGroup`
 - Postconditions on return values (`ensures`) and per-action preconditions
 - `potoca discover`: heuristics that find state types, mutexes, status
