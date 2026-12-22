@@ -30,12 +30,15 @@ others.
 | `crates/potoca-core` | Rust | Language-neutral results: statuses, counterexamples, replay outcomes, aggregation, exit codes, SARIF, and the process runner (scrubbed environment, timeouts). |
 | `crates/potoca-cli` | Rust | The `potoca` binary: configuration, pipeline orchestration, rendering, conformance sampling, mutation testing, tool installation. |
 | `frontends/go` | Go | `potoca-go-frontend`: loads one package and the main-module packages it imports with `go/packages`, builds SSA with `golang.org/x/tools/go/ssa`, translates the target type's methods to IR, inlining static calls (`calls.go`, ADR 0011), and emits JSON; also lists mutants. |
+| `crates/potoca-rust` | Rust | Drives `potoca-rust-frontend`, copies the analysed crate to a temporary directory, and runs replay/conformance there. |
+| `frontends/rust` | Rust (nightly) | `potoca-rust-frontend`: type-checks one crate with `rustc_public` and translates the target type's methods to IR. Built only with the pinned nightly. |
 | `examples/tickets` | Go | The case study: correct, buggy and racy implementations and their contracts. |
 | `examples/subset` | Go | One example per construct of the Go subset, with seeded defects and differential tests. |
+| `examples/tickets-rust` | Rust | The same case study in Rust, with contracts. |
 
-The Rust workspace has six crates because each boundary carries a stable
-format (IR, results) or isolates a backend. The crates are not split any
-further. ADR 0003 explains why.
+The Rust workspace keeps one crate per stable boundary (IR, results) or
+isolated backend or language driver. ADR 0003 explains the original split;
+the Rust driver is `crates/potoca-rust`.
 
 ## The pipeline for one contract
 

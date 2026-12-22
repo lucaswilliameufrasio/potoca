@@ -6,6 +6,9 @@ its own: correctness and honest reporting come before features.
 ## Setup
 
 - Rust 1.100+ (`rustup` or `mise install`, see `mise.toml`)
+- For the Rust frontend only: `nightly-2026-12-02` with `rustc-dev`,
+  `llvm-tools`, `rust-src`, `clippy` and `rustfmt`
+  (`rustup toolchain install nightly-2026-12-02 --component rustc-dev,llvm-tools,rust-src,clippy,rustfmt`)
 - Go 1.27+
 - Java 11+ (21 recommended) for TLC
 - `cargo run -p potoca-cli -- tools install tlc`

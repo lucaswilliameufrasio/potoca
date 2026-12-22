@@ -17,10 +17,12 @@ ignores `.potoca/out/`). It never overwrites existing files.
 ### `potoca doctor`
 
 Checks every prerequisite and prints where each one was found: the
-configuration, Go, the Go frontend, Java (11 or newer), TLC (with digest
-verification) and the network sandbox. Exits 0 only if verification can run,
-and 4 otherwise, also outside a project. A missing sandbox
-is a failure only with `backends.tlc.sandbox = "required"`.
+configuration, the language frontends the project's contracts need, Java
+(11 or newer), TLC (with digest verification) and the network sandbox.
+Exits 0 only if verification can run, and 4 otherwise, also outside a
+project. A missing sandbox is a failure only with
+`backends.tlc.sandbox = "required"`. A Rust project needs the pinned
+nightly only to build or run `potoca-rust-frontend`.
 
 ### `potoca tools install [tlc]`
 
@@ -181,6 +183,8 @@ With several contracts, the most severe code wins.
 | TLC heap | 1024 MiB, at most 16384 MiB | `backends.tlc.heap_mb` |
 | TLC workers | 1 (deterministic), at most 64 | `backends.tlc.workers` |
 | Go frontend timeout | 180 s, at most 3600 s | `go.timeout_seconds` |
+| Rust frontend timeout | 180 s, at most 3600 s | `rust.timeout_seconds` |
+| Rust integer profile | `debug` | `rust.profile` (`debug` or `release`) |
 | Execution (replay, conformance) timeout | 120 s, at most 3600 s | `execution.timeout_seconds` |
 | Conformance samples | 200 sequences, at most 10,000 | `execution.conformance_samples` |
 | Building the code for `--exec` | the execution timeout and 30 s more | fixed |
@@ -219,6 +223,11 @@ sandbox = "auto"           # auto | off | required (Linux: unshare -rn)
 
 [go]
 timeout_seconds = 180
+
+[rust]
+timeout_seconds = 180
+profile = "debug"          # debug panics on overflow; release wraps
+# frontend = "/path/to/potoca-rust-frontend"
 ```
 
 `paths.output` must be a directory inside the project. Potoca writes and
@@ -231,13 +240,13 @@ prints a warning when it is `true`.
 
 Schema: [`schemas/potoca.schema.json`](../schemas/potoca.schema.json).
 Environment: `POTOCA_HOME`, `POTOCA_TLC_JAR`, `POTOCA_GO_FRONTEND`,
-`JAVA_HOME`, `NO_COLOR`.
+`POTOCA_RUST_FRONTEND`, `JAVA_HOME`, `NO_COLOR`.
 
-The keys `go.frontend`, `backends.tlc.java` and `backends.tlc.jar` name
-programs to run (relative to the project). `potoca.toml` belongs to the
-repository under analysis, so Potoca refuses to run while one of them is set.
-Remove it and set the environment variable, or pass `--trust-project-tools` for a
-repository you trust.
+The keys `go.frontend`, `rust.frontend`, `backends.tlc.java` and
+`backends.tlc.jar` name programs to run (relative to the project).
+`potoca.toml` belongs to the repository under analysis, so Potoca refuses to
+run while one of them is set. Remove it and set the environment variable, or
+pass `--trust-project-tools` for a repository you trust.
 
 ## CI usage
 
