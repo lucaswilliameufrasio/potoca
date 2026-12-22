@@ -1,0 +1,17 @@
+version: 1
+description: "The same cache with seeded defects."
+target: { language: go, package: ./sync/buggy, type: Cache }
+actions:
+  - name: Set
+    params: { v: { values: [0, 1] } }
+  - Get
+  - Enter
+  - Refresh
+  - Reset
+model: { callers: 2, max_calls: 3 }
+invariants:
+  - name: ReadsAreConsistent
+    assert: "!Torn"
+  - name: AtMostLimit
+    assert: "Active <= Limit"
+checks: { vacuity: false }

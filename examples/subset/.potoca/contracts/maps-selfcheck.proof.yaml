@@ -1,0 +1,14 @@
+version: 1
+description: "Maps behave as the Go specification says, checked on the model by TLC and on compiled Go."
+target: { language: go, package: ./maps/semantics, type: SelfCheck }
+actions:
+  - Nil
+  - References
+  - VisitsEachKeyOnce
+  - DeletedKeysAreNotVisited
+  - AddedKeysMayBeVisited
+model: { max_len: 8 }
+invariants:
+  - name: AsSpecified
+    assert: "!Wrong"
+checks: { vacuity: false }

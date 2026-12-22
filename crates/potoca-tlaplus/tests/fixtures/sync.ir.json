@@ -1,0 +1,849 @@
+{
+  "protocol_version": 2,
+  "language": "go",
+  "package": "github.com/lucaswilliameufrasio/potoca/examples/subset/sync/buggy",
+  "package_name": "buggy",
+  "package_dir": "sync/buggy",
+  "source_hash": "sha256:1704264055e257bff31797a9ecc6c98d0fa280af2e8f3ebae7b8ad2fc8be178d",
+  "state": {
+    "name": "Cache",
+    "fields": [
+      {
+        "name": "mu",
+        "field_kind": "rw_mutex",
+        "span": {
+          "file": "sync/buggy/cache.go",
+          "line": 12,
+          "column": 2
+        }
+      },
+      {
+        "name": "Value",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "sync/buggy/cache.go",
+          "line": 13,
+          "column": 2
+        }
+      },
+      {
+        "name": "Version",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "sync/buggy/cache.go",
+          "line": 14,
+          "column": 2
+        }
+      },
+      {
+        "name": "Torn",
+        "field_kind": "data",
+        "ty": {
+          "kind": "bool"
+        },
+        "atomic": true,
+        "span": {
+          "file": "sync/buggy/cache.go",
+          "line": 15,
+          "column": 2
+        }
+      },
+      {
+        "name": "Active",
+        "field_kind": "data",
+        "ty": {
+          "bits": 32,
+          "kind": "int",
+          "signed": true
+        },
+        "atomic": true,
+        "span": {
+          "file": "sync/buggy/cache.go",
+          "line": 16,
+          "column": 2
+        }
+      }
+    ],
+    "span": {
+      "file": "sync/buggy/cache.go",
+      "line": 11,
+      "column": 6
+    }
+  },
+  "procedures": [
+    {
+      "name": "Set",
+      "params": [
+        {
+          "name": "v",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "results": [],
+      "locals": [],
+      "registers": [],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "mutex": "mu",
+              "op": "lock_shared",
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 21,
+                "column": 12
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Value",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 23,
+                "column": 4
+              },
+              "value": {
+                "expr": "param",
+                "name": "v"
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Version",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 24,
+                "column": 4
+              },
+              "value": {
+                "expr": "param",
+                "name": "v"
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "unlock_shared",
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 22,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "sync/buggy/cache.go",
+              "line": 24,
+              "column": 4
+            },
+            "term": "return",
+            "values": []
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "sync/buggy/cache.go",
+              "line": 24,
+              "column": 4
+            },
+            "term": "return",
+            "values": []
+          }
+        }
+      ],
+      "span": {
+        "file": "sync/buggy/cache.go",
+        "line": 19,
+        "column": 17
+      },
+      "supported": true
+    },
+    {
+      "name": "Get",
+      "params": [],
+      "results": [
+        {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        }
+      ],
+      "locals": [
+        {
+          "id": "l0",
+          "name": "",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "registers": [
+        {
+          "id": "t5",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t7",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t8",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t13",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t14",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t9",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "x1",
+          "ty": {
+            "kind": "bool"
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 28,
+                "column": 23
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "0"
+                }
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "lock_shared",
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 29,
+                "column": 12
+              }
+            },
+            {
+              "dst": "t5",
+              "op": "load",
+              "place": {
+                "field": "Value",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 31,
+                "column": 7
+              }
+            },
+            {
+              "dst": "t7",
+              "op": "load",
+              "place": {
+                "field": "Version",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 31,
+                "column": 18
+              }
+            },
+            {
+              "dst": "t8",
+              "op": "let",
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 31,
+                "column": 13
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t5"
+                },
+                "op": "ne",
+                "rhs": {
+                  "expr": "reg",
+                  "id": "t7"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t8"
+            },
+            "else_target": {
+              "block": 3,
+              "moves": []
+            },
+            "span": {
+              "file": "sync/buggy/cache.go",
+              "line": 31,
+              "column": 13
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 2,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [
+            {
+              "dst": "t9",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 31,
+                "column": 13
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "sync/buggy/cache.go",
+              "line": 31,
+              "column": 13
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t9"
+              }
+            ]
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "old": "x1",
+              "op": "atomic",
+              "place": {
+                "field": "Torn",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 32,
+                "column": 15
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "sync/buggy/cache.go",
+              "line": 32,
+              "column": 15
+            },
+            "target": {
+              "block": 3,
+              "moves": []
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 3,
+          "instrs": [
+            {
+              "dst": "t13",
+              "op": "load",
+              "place": {
+                "field": "Value",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 34,
+                "column": 11
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 34,
+                "column": 2
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t13"
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "unlock_shared",
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 30,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t14",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 34,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "sync/buggy/cache.go",
+              "line": 34,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t14"
+              }
+            ]
+          }
+        }
+      ],
+      "span": {
+        "file": "sync/buggy/cache.go",
+        "line": 28,
+        "column": 17
+      },
+      "supported": true
+    },
+    {
+      "name": "Enter",
+      "params": [],
+      "results": [
+        {
+          "kind": "bool"
+        }
+      ],
+      "locals": [],
+      "registers": [
+        {
+          "id": "t1",
+          "ty": {
+            "bits": 32,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t2",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "x1",
+          "ty": {
+            "bits": 32,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "old": "t1",
+              "op": "atomic",
+              "place": {
+                "field": "Active",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 39,
+                "column": 18
+              }
+            },
+            {
+              "dst": "t2",
+              "op": "let",
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 39,
+                "column": 21
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t1"
+                },
+                "op": "ge",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 32,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 32,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t2"
+            },
+            "else_target": {
+              "block": 2,
+              "moves": []
+            },
+            "span": {
+              "file": "sync/buggy/cache.go",
+              "line": 39,
+              "column": 21
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 1,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "sync/buggy/cache.go",
+              "line": 40,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": false
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "old": "x1",
+              "op": "atomic",
+              "place": {
+                "field": "Active",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 42,
+                "column": 14
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "x1"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 32,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 32,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "sync/buggy/cache.go",
+              "line": 43,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": true
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "span": {
+        "file": "sync/buggy/cache.go",
+        "line": 38,
+        "column": 17
+      },
+      "supported": true
+    },
+    {
+      "name": "Reset",
+      "params": [],
+      "results": [],
+      "locals": [],
+      "registers": [],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "mutex": "mu",
+              "op": "announce_lock",
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 54,
+                "column": 11
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 54,
+                "column": 11
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Value",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 56,
+                "column": 4
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "0"
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Version",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 56,
+                "column": 13
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "0"
+                }
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "unlock",
+              "span": {
+                "file": "sync/buggy/cache.go",
+                "line": 55,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "sync/buggy/cache.go",
+              "line": 56,
+              "column": 13
+            },
+            "term": "return",
+            "values": []
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "sync/buggy/cache.go",
+              "line": 56,
+              "column": 13
+            },
+            "term": "return",
+            "values": []
+          }
+        }
+      ],
+      "span": {
+        "file": "sync/buggy/cache.go",
+        "line": 53,
+        "column": 17
+      },
+      "supported": true
+    }
+  ],
+  "constants": [
+    {
+      "name": "Limit",
+      "ty": {
+        "bits": 64,
+        "kind": "int",
+        "signed": true
+      },
+      "value": {
+        "kind": "int",
+        "value": "1"
+      },
+      "span": {
+        "file": "sync/buggy/cache.go",
+        "line": 9,
+        "column": 7
+      }
+    }
+  ],
+  "errors": [],
+  "diagnostics": []
+}

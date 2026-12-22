@@ -16,3 +16,8 @@ extract ./values/buggy Desk $crates/potoca-tlaplus/tests/fixtures/values.ir.json
 compact ./slices/semantics Bag $crates/potoca-ir/tests/fixtures/slices.ir.json
 compact ./slices/semantics SelfCheck $crates/potoca-ir/tests/fixtures/slices-selfcheck.ir.json
 extract ./slices/buggy Queue $crates/potoca-tlaplus/tests/fixtures/slices.ir.json Push,Peek
+compact ./maps/semantics Atlas $crates/potoca-ir/tests/fixtures/maps.ir.json
+compact ./maps/semantics SelfCheck $crates/potoca-ir/tests/fixtures/maps-selfcheck.ir.json
+extract ./maps/buggy Registry $crates/potoca-tlaplus/tests/fixtures/maps.ir.json Acquire,Expire,Owner
+compact ./sync/semantics Gauge $crates/potoca-ir/tests/fixtures/sync.ir.json
+extract ./sync/buggy Cache $crates/potoca-tlaplus/tests/fixtures/sync.ir.json Set,Get,Enter,Reset

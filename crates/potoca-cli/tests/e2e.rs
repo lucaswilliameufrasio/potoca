@@ -468,6 +468,93 @@ fn defects_in_slices_are_found() {
     assert_eq!(prop(&rs[0], "NoDataRace")["status"], "VIOLATED");
 }
 
+#[test]
+fn map_semantics_match_compiled_go() {
+    semantics_match_compiled_go("maps-semantics");
+}
+
+#[test]
+fn maps_behave_as_the_specification_says_on_both_sides() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "maps-selfcheck", "--conformance"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "AsSpecified")["status"], "MODEL_CHECKED");
+    assert_eq!(prop(&rs[0], "Conformance")["status"], "PROPERTY_TESTED");
+}
+
+#[test]
+fn defects_in_maps_are_found() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "maps-buggy"]);
+    assert_eq!(code, 1);
+    // The sweep stops at the first expired lease.
+    let p = prop(&rs[0], "SweptLeasesAreGone");
+    assert_eq!(p["status"], "VIOLATED", "{p}");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+    assert_eq!(prop(&rs[0], "NoDataRace")["status"], "VIOLATED");
+    // Without initial leases the map is nil.
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("nil.proof.yaml");
+    std::fs::write(
+        &f,
+        "version: 1\ntarget: { language: go, package: ./maps/buggy, type: Registry }\nactions:\n  - name: Acquire\n    params: { name: { values: [a] }, owner: { values: [me] }, now: { values: [0] } }\nmodel: { max_len: 2 }\n",
+    )
+    .unwrap();
+    let (code, rs) = json_in(subset(), &["verify", f.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    let p = prop(&rs[0], "NoPanic");
+    assert_eq!(p["status"], "VIOLATED");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+}
+
+#[test]
+fn sync_semantics_match_compiled_go() {
+    semantics_match_compiled_go("sync-semantics");
+}
+
+#[test]
+fn defects_with_reader_locks_and_atomics_are_found() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "sync-buggy"]);
+    assert_eq!(code, 1);
+    for name in [
+        "NoDataRace",         // writing under a read lock
+        "NoDeadlock",         // recursive read lock with a waiting writer
+        "AtMostLimit",        // check and add as two atomic operations
+        "ReadsAreConsistent", // readers see half an update
+    ] {
+        let p = prop(&rs[0], name);
+        assert_eq!(p["status"], "VIOLATED", "{p}");
+    }
+}
+
+/// A property that only holds for one order of a map iteration is violated,
+/// and the replay finds that order in compiled Go.
+#[test]
+fn map_order_is_not_assumed() {
+    if !ready() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("order.proof.yaml");
+    std::fs::write(
+        &f,
+        "version: 1\ntarget: { language: go, package: ./maps/semantics, type: Atlas }\ninitial:\n  Counts: { a: 1, b: 2 }\nactions: [Walk]\nmodel: { max_len: 2 }\ninvariants:\n  - { name: Sorted, assert: 'len(Trail) == 0 || Trail[0] == \"a\"' }\n",
+    )
+    .unwrap();
+    let (code, rs) = json_in(subset(), &["verify", f.to_str().unwrap()]);
+    assert_eq!(code, 1, "{}", rs[0]);
+    let p = prop(&rs[0], "Sorted");
+    assert_eq!(p["status"], "VIOLATED");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+}
+
 /// A bound that cut something must never read as exhaustive, and without a
 /// bound there is no verdict at all.
 #[test]

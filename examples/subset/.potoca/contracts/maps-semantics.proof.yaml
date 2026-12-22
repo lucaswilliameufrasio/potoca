@@ -1,0 +1,32 @@
+version: 1
+description: "Corners of Go's maps, for the differential test (no interesting invariant)."
+target: { language: go, package: ./maps/semantics, type: Atlas }
+initial:
+  Counts: { a: 1 }
+actions:
+  - name: Add
+    params: { k: { values: [a, b, c] } }
+  - name: Get
+    params: { k: { values: [a, ""] } }
+  - name: Remove
+    params: { k: { values: [a, z] } }
+  - name: Reset
+    params: { how: { range: [0, 2] } }
+  - Share
+  - name: Place
+    params: { id: { values: [-1, 10, 9] }, name: { values: [p] } }
+  - name: Mark
+    params: { b: { values: [true, false] } }
+  - Sum
+  - First
+  - Walk
+  - Prune
+  - name: Extend
+    params: { k: { values: [x] } }
+  - Readd
+  - Copy
+model: { max_calls: 2, max_len: 6 }
+invariants:
+  - name: CountsArePositive
+    assert: "forall k in Counts: Counts[k] > 0"
+checks: { vacuity: false, no_panic: false }

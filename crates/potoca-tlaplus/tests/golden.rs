@@ -168,6 +168,57 @@ fn slice_elements_live_in_a_heap() {
     }
 }
 
+const MAPS: &str = r#"
+version: 1
+target: { language: go, package: ./maps/buggy, type: Registry }
+initial:
+  Leases: { a: { Owner: me, Until: 1 } }
+actions:
+  - name: Acquire
+    params: { name: { values: [b] }, owner: { values: [me] }, now: { values: [0] } }
+  - name: Expire
+    params: { now: { values: [1] } }
+  - name: Owner
+    params: { name: { values: [a] } }
+model: { callers: 2, max_len: 3 }
+invariants:
+  - name: Known
+    assert: '"a" in Leases && len(Leases) > 0 && (forall k in Leases: Leases[k].Owner == "me")'
+"#;
+
+#[test]
+fn map_iterations_choose_the_next_key() {
+    let g = model("maps", MAPS);
+    insta::assert_snapshot!("maps_tla", g.tla);
+    // Each step touches a map at most once.
+    for step in g.tla.split("\n\n").filter(|s| s.starts_with("S_")) {
+        let writes = step.matches("nhp == ").count() - step.matches("nhp == hp\n").count();
+        let reads = step.matches(", hp)").count();
+        assert!(writes + usize::from(reads > 0) <= 1, "{step}");
+    }
+}
+
+const SYNC: &str = r#"
+version: 1
+target: { language: go, package: ./sync/buggy, type: Cache }
+actions:
+  - name: Set
+    params: { v: { values: [1] } }
+  - Get
+  - Enter
+  - Reset
+model: { callers: 2 }
+"#;
+
+#[test]
+fn reader_writer_locks_and_atomics() {
+    let g = model("sync", SYNC);
+    insta::assert_snapshot!("sync_tla", g.tla);
+    // Atomic operations do not race with each other.
+    assert!(!g.tla.contains("\\* Active"));
+    assert!(g.tla.contains("\\* Value"));
+}
+
 #[test]
 fn growing_needs_a_declared_bound() {
     let m = module("slices");

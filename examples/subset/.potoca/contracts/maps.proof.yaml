@@ -1,0 +1,24 @@
+version: 1
+description: "A registry of leases with an expiry sweep."
+target: { language: go, package: ./maps/correct, type: Registry }
+initial:
+  Leases: { a: { Owner: me, Until: 1 }, b: { Owner: you, Until: 1 } }
+  Active: 2
+actions:
+  - name: Acquire
+    params:
+      name: { values: [a, b] }
+      owner: { values: [me] }
+      now: { range: [0, 1], clock: time }
+  - name: Release
+    params: { name: { values: [a] }, owner: { values: [me] } }
+  - name: Expire
+    params: { now: { range: [0, 1], clock: time } }
+model: { callers: 2, max_len: 3 }
+invariants:
+  - name: ActiveCountsLeases
+    assert: "Active == len(Leases)"
+  - name: SweptLeasesAreGone
+    assert: "forall k in Leases: Leases[k].Until > Swept"
+  - name: OwnersAreKnown
+    assert: 'forall k in Leases: Leases[k].Owner == "me" || k == "b"'
