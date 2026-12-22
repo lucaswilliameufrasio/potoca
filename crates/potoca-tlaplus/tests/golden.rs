@@ -314,3 +314,22 @@ fn values_outside_tlc_integers_are_rejected_with_their_origin() {
     let r = potoca_contracts::resolve("c.proof.yaml", &c, &m).unwrap();
     assert!(generate(&m, &r, Options::default()).is_ok());
 }
+
+/// `CASE OTHER -> {}` is not TLA+: an earlier arm is required.
+#[test]
+fn a_slice_field_no_action_uses_needs_no_case() {
+    let mut m = module("payment");
+    let mut field = m.state.fields[0].clone();
+    field.name = "Unused".into();
+    field.kind = potoca_ir::FieldKind::Data {
+        ty: potoca_ir::Type::Slice {
+            elem: Box::new(potoca_ir::Type::Bool),
+        },
+    };
+    m.state.fields.push(field);
+    let c = potoca_contracts::parse("c.proof.yaml", PAYMENT).unwrap();
+    let r = potoca_contracts::resolve("c.proof.yaml", &c, &m).unwrap();
+    let tla = generate(&m, &r, Options::default()).unwrap().tla;
+    assert!(tla.contains("FrameRoots(d) == {}"), "{tla}");
+    assert!(!tla.contains("CASE OTHER"), "{tla}");
+}

@@ -1981,8 +1981,13 @@ impl<'a> Gen<'a> {
                 ));
             }
         }
-        cases.push("OTHER -> {}".into());
-        self.w(format!("FrameRoots(d) == CASE {}", cases.join("\n    [] ")));
+        if cases.is_empty() {
+            // No action refers to an array, and CASE cannot start with OTHER.
+            self.w("FrameRoots(d) == {}");
+        } else {
+            cases.push("OTHER -> {}".into());
+            self.w(format!("FrameRoots(d) == CASE {}", cases.join("\n    [] ")));
+        }
         self.w(format!(
             "Live(s, c) == {} \\cup UNION {{FrameRoots(d) : d \\in Callers \\ {{c}}}}",
             ids(state)
