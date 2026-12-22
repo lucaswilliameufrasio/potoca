@@ -424,6 +424,83 @@ fn semantics_match_compiled_go(contract: &str) {
     assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED");
 }
 
+/// A throwaway project with one package and one contract.
+fn project(go: &str, contract: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    std::fs::create_dir_all(dir.path().join(".potoca/contracts")).unwrap();
+    write("potoca.toml", "version = 1\n");
+    write("go.mod", "module example.com/small\n\ngo 1.24\n");
+    write("small.go", go);
+    write(".potoca/contracts/small.proof.yaml", contract);
+    dir
+}
+
+#[test]
+fn order_semantics_match_compiled_go() {
+    semantics_match_compiled_go("order-semantics");
+}
+
+/// Compiled Go returns 4, SSA form says 3, and the specification allows both.
+#[test]
+fn an_unspecified_evaluation_order_gives_no_verdict() {
+    if !ready() {
+        return;
+    }
+    for result in [3, 4] {
+        let dir = project(
+            "package small\n\ntype T struct{ N int }\n\nfunc (t *T) inc() int { t.N++; return t.N }\nfunc (t *T) Add() int { t.N = 1; return t.N + t.inc() }\n",
+            &format!(
+                "version: 1\ntarget: {{ language: go, package: ., type: T }}\nactions:\n  - name: Add\n    ensures: [{{ name: Value, assert: \"result == {result}\" }}]\nchecks: {{ vacuity: false }}\n"
+            ),
+        );
+        let (code, rs) = json_in(dir.path().into(), &["verify"]);
+        assert_eq!(code, 2, "{}", rs[0]);
+        assert_eq!(rs[0]["status"], "UNSUPPORTED");
+        let d = &rs[0]["diagnostics"][0];
+        assert_eq!(d["code"], "go.unsupported.evaluation-order");
+        assert_eq!(d["location"]["line"], 6);
+    }
+}
+
+/// The callee takes the lock that protects what the statement reads.
+#[test]
+fn an_order_that_other_callers_can_observe_needs_one_caller() {
+    if !ready() {
+        return;
+    }
+    let go = "package small\n\nimport \"sync\"\n\ntype T struct {\n\tmu sync.Mutex\n\tN  int\n}\n\nfunc (t *T) release() int { t.mu.Unlock(); return 0 }\nfunc (t *T) Set(v int)    { t.mu.Lock(); t.N = v; t.mu.Unlock() }\nfunc (t *T) Get() int     { t.mu.Lock(); return t.N + t.release() }\n";
+    for (callers, status) in [(1, "MODEL_CHECKED"), (2, "UNSUPPORTED")] {
+        let dir = project(
+            go,
+            &format!(
+                "version: 1\ntarget: {{ language: go, package: ., type: T }}\nactions:\n  - {{ name: Set, params: {{ v: {{ range: [0, 1] }} }} }}\n  - Get\ninvariants: [{{ name: Small, assert: \"N <= 1\" }}]\nmodel: {{ callers: {callers} }}\nchecks: {{ vacuity: false }}\n"
+            ),
+        );
+        let (_, rs) = json_in(dir.path().into(), &["verify"]);
+        assert_eq!(rs[0]["status"], status, "{}", rs[0]);
+    }
+}
+
+/// The model of a type with a slice whose actions never touch slices.
+#[test]
+fn an_unused_slice_or_map_field_is_no_obstacle() {
+    if !ready() {
+        return;
+    }
+    for field in ["S []int", "M map[string]int"] {
+        let dir = project(
+            &format!(
+                "package small\n\ntype T struct {{\n\t{field}\n\tN int\n}}\n\nfunc (t *T) Set() {{ t.N = 1 }}\n"
+            ),
+            "version: 1\ntarget: { language: go, package: ., type: T }\nactions: [Set]\ninvariants: [{ name: Small, assert: \"N <= 1\" }]\n",
+        );
+        let (code, rs) = json_in(dir.path().into(), &["verify"]);
+        assert_eq!(code, 0, "{field}: {}", rs[0]);
+        assert_eq!(rs[0]["status"], "MODEL_CHECKED");
+    }
+}
+
 #[test]
 fn call_semantics_match_compiled_go() {
     semantics_match_compiled_go("calls-semantics");

@@ -9,7 +9,7 @@ use potoca_core::Status;
 use potoca_tlaplus::tlc::Outcome;
 use potoca_tlaplus::{PropertyKind, codegen, tlc};
 
-use crate::pipeline::{self, Env, PrepareError};
+use crate::pipeline::{self, Env, PrepareError, unordered_reads};
 
 #[derive(Debug, PartialEq)]
 enum Verdict {
@@ -87,6 +87,9 @@ pub fn run(env: &Env, file: &Path, max: Option<usize>, min_score: u32) -> Result
                 Ok(r) => r,
                 Err(e) => return Verdict::Invalid(first_line(&e.to_string())),
             };
+            if resolved.callers > 1 && !unordered_reads(&module, &actions).is_empty() {
+                return Verdict::Invalid("mutant leaves the supported subset".into());
+            }
             let model = match codegen::generate(&module, &resolved, codegen::Options::default()) {
                 Ok(m) => m,
                 Err(e) => return Verdict::Invalid(e.to_string()),

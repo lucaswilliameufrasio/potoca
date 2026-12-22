@@ -20,6 +20,9 @@ uses [Semantic Versioning](https://semver.org/).
   for struct values. Comparing two errors when neither is `nil` or a sentinel
   is now a diagnostic: it was modelled as equal when both came from the same
   statement, which Go does not do.
+- Go: a statement that reads a variable and calls a function that can change
+  it is a diagnostic when Go does not specify the order
+  (`go.unsupported.evaluation-order`, ADR 0011).
 - Go: slices, with shared backing arrays, `append` growth, overlapping `copy`,
   `nil` versus empty and bounds panics (ADR 0012). Contracts gain
   `model.max_len`, `len(x)` and `x == nil`. Reaching the bound turns results

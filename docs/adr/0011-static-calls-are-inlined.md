@@ -49,6 +49,23 @@ Inline, in the frontend, every call whose callee is known statically.
 - **Recursion** is a diagnostic, `go.unsupported.recursion`, that prints the
   cycle. A bound was rejected for now: cutting recursion at depth *k* needs
   a state that means "unknown from here", and a verdict that says so.
+- **Evaluation order** (added 2026-12-22). Go orders calls among themselves,
+  not reads relative to calls. SSA form reads `t.N` first in `t.N + t.inc()`
+  and the Go compiler calls first, so following SSA gave a false pass, and
+  copying one compiler would turn an accident into a guarantee. Exploring both
+  orders was rejected for now: it needs a choice per read in the IR and the
+  backends, for code that should be rewritten anyway. The frontend walks the
+  syntax of every translated function, finds each read whose order relative to
+  a call is open, and compares it with what the inlined call writes. A conflict
+  is `go.unsupported.evaluation-order`. The comparison uses field paths, and
+  treats all slices of one element type, and all maps of one type, as one
+  location; an unknown pointer conflicts with every write.
+  A call that synchronises can also expose the read to other callers. Whether
+  that matters depends on `model.callers`, which the frontend does not know, so
+  it lists such reads in `unordered_reads` and the core refuses the contract
+  when there are several callers. A read is left out when no action writes the
+  location, or when a mutex held around the statement, and not touched by the
+  call, protects every write.
 - **Size.** At most 1000 inlined calls per action. Beyond that:
   `go.unsupported.call-limit`.
 - **Call context.** Each inlined call gets an entry in the procedure's

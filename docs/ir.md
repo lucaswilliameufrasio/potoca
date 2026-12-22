@@ -36,6 +36,12 @@ that types cannot express and the version history.
 - **Panics end the program.** Set `defers_effects` on a procedure when the
   source language would still run code with effects after a panic.
 
+- **Evaluation order.** The IR has one order. When the source language leaves
+  the order of a read and a call open and the call can change what is read, do
+  not translate the statement. When only another client could change it in
+  between, list the read in the procedure's `unordered_reads`: the core then
+  refuses contracts with several callers.
+
 ## Versions
 
 The core accepts every version listed here.
@@ -43,4 +49,4 @@ The core accepts every version listed here.
 | Version | Change |
 |---|---|
 | 1 | First version (V0.1) |
-| 2 | Optional additions: `call` in spans, `calls` and `defers_effects` in procedures; `string` and `struct` types and values; `path` places and the `path` of `load_local` and `store_local`; the expressions `project`, `struct_lit`, `array_lit`, `error_wrap` and `error_is`; `%w` in the message of an error declaration; the `slice` type, `elem` places, the instructions `make_slice` and `bound`, the expressions `reslice` and `grow_cap`, and the unary operators `len`, `cap`, `is_nil`, `array_id` and `offset`; the `map` and `keys` types and the instructions `make_map`, `map_get`, `map_set`, `map_delete`, `map_len`, `map_range` and `map_next`; the field kind `rw_mutex`, the field flag `atomic`, and the instructions `announce_lock`, `lock_shared`, `unlock_shared` and `atomic`; the field kind `wait_group` and the instructions `group_add` and `group_wait`. A version 1 module means the same under version 2. |
+| 2 | Optional additions: `call` in spans, `calls`, `defers_effects` and `unordered_reads` in procedures; `string` and `struct` types and values; `path` places and the `path` of `load_local` and `store_local`; the expressions `project`, `struct_lit`, `array_lit`, `error_wrap` and `error_is`; `%w` in the message of an error declaration; the `slice` type, `elem` places, the instructions `make_slice` and `bound`, the expressions `reslice` and `grow_cap`, and the unary operators `len`, `cap`, `is_nil`, `array_id` and `offset`; the `map` and `keys` types and the instructions `make_map`, `map_get`, `map_set`, `map_delete`, `map_len`, `map_range` and `map_next`; the field kind `rw_mutex`, the field flag `atomic`, and the instructions `announce_lock`, `lock_shared`, `unlock_shared` and `atomic`; the field kind `wait_group` and the instructions `group_add` and `group_wait`. A version 1 module means the same under version 2. |

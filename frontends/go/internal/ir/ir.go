@@ -82,6 +82,14 @@ type Procedure struct {
 	// DefersEffects is set when deferred calls do more than unlock a mutex:
 	// Go runs them during a panic, the IR stops at the panic.
 	DefersEffects bool `json:"defers_effects,omitempty"`
+	// UnorderedReads are reads the language does not order relative to a call
+	// in the same statement. The order matters only with several callers.
+	UnorderedReads []UnorderedRead `json:"unordered_reads,omitempty"`
+}
+
+type UnorderedRead struct {
+	Message string `json:"message"`
+	Span    Span   `json:"span"`
 }
 
 type Param struct {

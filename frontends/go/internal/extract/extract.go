@@ -148,6 +148,8 @@ func Inlined(opts Options, prog *Program) ([]*ssa.Function, error) {
 }
 
 type extractor struct {
+	// pending are reads whose order may matter with several callers.
+	pending []pendingRead
 	opts    Options
 	prog    *Program
 	pkg     *packages.Package
@@ -256,6 +258,7 @@ func (x *extractor) run() (*ir.Module, error) {
 		fn := x.spkg.Prog.MethodValue(sel)
 		x.mod.Procedures = append(x.mod.Procedures, x.translate(name, sel.Obj().(*types.Func), fn))
 	}
+	x.settlePending()
 	return x.mod, nil
 }
 

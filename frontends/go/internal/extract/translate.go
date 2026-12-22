@@ -42,6 +42,8 @@ type fnTranslator struct {
 	consumed   map[ssa.Instruction]bool
 	iters      map[*ssa.Range]*mapIter
 	deferOrder []*deferSite
+	// calls records the translated calls by the position of their "(".
+	calls map[token.Pos][]callRecord
 }
 
 func newTranslator(x *extractor, fn *ssa.Function, b *procBuilder) *fnTranslator {
@@ -57,6 +59,7 @@ func newTranslator(x *extractor, fn *ssa.Function, b *procBuilder) *fnTranslator
 		varargs:   map[*ssa.Slice][]formatArg{},
 		consumed:  map[ssa.Instruction]bool{},
 		iters:     map[*ssa.Range]*mapIter{},
+		calls:     map[token.Pos][]callRecord{},
 	}
 }
 
@@ -207,6 +210,7 @@ func (t *fnTranslator) body() {
 			t.b.cur.Term = ir.Obj{"term": "panic", "message": "potoca: block without terminator", "span": t.b.lastSpan}
 		}
 	}
+	t.checkOrder()
 }
 
 // returned reports whether the block ends in a return of an inlined function,
@@ -315,7 +319,11 @@ func (t *fnTranslator) classify(ins ssa.Instruction) {
 }
 
 func (t *fnTranslator) emit(op string, pos token.Pos, kv ...any) {
-	t.b.cur.Instrs = append(t.b.cur.Instrs, ir.Instr(op, t.spanOf(pos), kv...))
+	ins := ir.Instr(op, t.spanOf(pos), kv...)
+	t.b.cur.Instrs = append(t.b.cur.Instrs, ins)
+	if e, ok := effectOf(t.b.proc, ins); ok {
+		t.b.effects = append(t.b.effects, e)
+	}
 }
 
 func (t *fnTranslator) spanOf(pos token.Pos) ir.Span {
@@ -508,7 +516,7 @@ func (t *fnTranslator) instr(ins ssa.Instruction) {
 		}
 		t.store(a, v.Val, ins)
 	case *ssa.Call:
-		t.call(&v.Call, v.Pos(), t.resultRegs(v), false)
+		t.recordCall(v)
 	case *ssa.Extract:
 		// The tuple's instruction writes the extracted registers itself.
 		switch v.Tuple.(type) {

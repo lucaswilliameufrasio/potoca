@@ -73,6 +73,21 @@ fn module_diagnostics(m: &Module, actions: &[String]) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// Reads whose place in the evaluation order matters when calls overlap.
+pub fn unordered_reads(m: &Module, actions: &[String]) -> Vec<Diagnostic> {
+    m.procedures
+        .iter()
+        .filter(|p| actions.contains(&p.name))
+        .flat_map(|p| &p.unordered_reads)
+        .map(|r| Diagnostic {
+            code: "go.unsupported.evaluation-order".into(),
+            severity: "error".into(),
+            message: r.message.clone(),
+            location: loc(&r.span),
+        })
+        .collect()
+}
+
 pub fn result_id(text: &str, source_hash: &str, tlc_fp: &str) -> String {
     let mut h = Sha256::new();
     h.update(env!("CARGO_PKG_VERSION").as_bytes());
@@ -215,6 +230,23 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
         };
         fail(Status::Error, &name, &target, msg, diags.clone())
     })?;
+    if resolved.callers > 1 {
+        let unordered = unordered_reads(&module, &actions);
+        if !unordered.is_empty() {
+            let id = result_id(&text, &module.source_hash, &env.tlc_fingerprint);
+            let msg = "with several callers, the result depends on an evaluation order that Go does not specify; nothing was verified (see diagnostics)".to_string();
+            let diags = diags.into_iter().chain(unordered).collect();
+            return Err(PrepareError::Result(Box::new(bare_result(
+                &rel,
+                &name,
+                &target,
+                id,
+                Status::Unsupported,
+                msg,
+                diags,
+            ))));
+        }
+    }
     Ok(Prepared {
         rel,
         text,

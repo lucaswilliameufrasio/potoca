@@ -30,6 +30,8 @@ type procBuilder struct {
 	iterations []iterNext
 	// sentinelRegs are the registers that always hold one sentinel.
 	sentinelRegs map[string]ir.Obj
+	// effects lists what the emitted instructions do, in emission order.
+	effects []effect
 }
 
 func (p *procBuilder) newBlock() *ir.Block {

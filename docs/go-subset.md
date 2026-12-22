@@ -34,6 +34,7 @@ diagnostics without running TLC.
 | Construct | Diagnostic |
 |---|---|
 | Calls into the standard library (except `errors.New`, `errors.Is`, `fmt.Errorf`, `sync/atomic` and the locks and wait groups above) and into third-party modules; calls through interfaces and function values; builtins | `go.unsupported.call` |
+| A statement that reads a variable and calls a function that can change it, when Go does not specify which comes first (see below) | `go.unsupported.evaluation-order` |
 | Recursion, direct or mutual (no depth is explored; the message prints the cycle) | `go.unsupported.recursion` |
 | More than 1000 inlined calls in one action | `go.unsupported.call-limit` |
 | Concatenating, indexing, ordering or measuring strings; the `strings` package | `go.unsupported.string`, `go.unsupported.call` |
@@ -63,6 +64,37 @@ fine as long as no verified method touches it. A method that touches it is
 A diagnostic inside a called function is located in that function, and its
 message says how the action reaches it: `(in (*T).helper, called at
 file.go:12)`.
+
+## Evaluation order
+
+Go runs the calls of a statement from left to right, but
+[does not specify](https://go.dev/ref/spec#Order_of_evaluation) when variables
+are read relative to them: `t.N + t.inc()` may read `N` before or after `inc`
+changes it, and compilers do differ. Potoca does not pick an order. Such a
+statement is `go.unsupported.evaluation-order`, in operands, arguments,
+literals, `return`, assignments and indexes, for fields, elements and local
+variables. Read the variable in a statement of its own:
+
+```go
+n := t.N
+return n + t.inc()
+```
+
+Statements where the call cannot change what is read are fine, and so are
+those where Go fixes the order: operands of a call are read before it, hence
+before the calls to its right (`f(t.N) + t.inc()`); `&&` and `||` evaluate the
+left side first; a `switch` evaluates its tag before its cases.
+
+With several callers, another call can also change a field in between. If the
+called function synchronises (locks, atomics, wait groups), the statement is
+refused with `model.callers` above 1, unless nothing writes the field or one
+mutex, which the called function leaves alone, protects the read and every
+write. A called function that does not synchronise cannot make a difference
+without a data race.
+
+One order remains that Potoca does pick: when evaluating an operand panics (an
+index out of range, say), Go may run a call of the same statement first. The
+panic is reported either way, but the state it leaves can differ.
 
 ## Panics and deferred calls
 

@@ -439,6 +439,17 @@ pub struct Procedure {
     /// panic leaves behind is not modelled for this procedure.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub defers_effects: bool,
+    /// Reads the source language does not order relative to a call in the same
+    /// statement. The IR has one order; the difference is observable only when
+    /// calls of several clients overlap, so such a model must be refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unordered_reads: Vec<UnorderedRead>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnorderedRead {
+    pub message: String,
+    pub span: Span,
 }
 
 impl Procedure {
