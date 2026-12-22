@@ -180,6 +180,8 @@ func (t *fnTranslator) fieldAddr(v *ssa.FieldAddr) *address {
 	case base.root:
 		info := t.x.fields[f.Name()]
 		switch {
+		case info.group:
+			return &address{group: f.Name()}
 		case info.mutex:
 			return &address{mutex: f.Name(), rw: info.rw}
 		case info.reason != "":

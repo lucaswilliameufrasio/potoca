@@ -29,8 +29,7 @@ honest documentation of its limits.
       and `errors.Is`
 - [x] Slices, with aliasing and a declared length bound
 - [x] Maps, with every iteration order and the same bound
-- [x] `sync.RWMutex` and `sync/atomic`
-- `sync.WaitGroup`
+- [x] `sync.RWMutex`, `sync/atomic` and `sync.WaitGroup`
 - [x] Postconditions on return values (`ensures`) and per-action preconditions
 - `potoca discover`: heuristics that find state types, mutexes, status
   enums and counters

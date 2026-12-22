@@ -392,6 +392,9 @@ pub enum FieldKind {
     Mutex,
     /// A reader/writer lock with writer preference (Go `sync.RWMutex`).
     RwMutex,
+    /// A counter that calls can wait on until it is zero (Go
+    /// `sync.WaitGroup`). It starts at zero.
+    WaitGroup,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -624,6 +627,10 @@ pub enum InstrKind {
     LockShared { mutex: String },
     /// Release a read lock; without readers it is a fatal error.
     UnlockShared { mutex: String },
+    /// Add to a wait group. A negative counter is a panic.
+    GroupAdd { group: String, delta: Expr },
+    /// Blocks until the counter of a wait group is zero.
+    GroupWait { group: String },
     /// One indivisible read, and maybe write, of a scalar in shared state.
     /// `old` receives what was there. Then `value`, which may use `old`, is
     /// written, if there is no `expect` or it equals `old`; `swapped` receives
@@ -718,6 +725,8 @@ impl InstrKind {
                 | InstrKind::LockShared { .. }
                 | InstrKind::UnlockShared { .. }
                 | InstrKind::Atomic { .. }
+                | InstrKind::GroupAdd { .. }
+                | InstrKind::GroupWait { .. }
                 | InstrKind::RunDefers
                 | InstrKind::MakeSlice { .. }
         ) || self.map_operands().is_some()
@@ -960,7 +969,7 @@ pub enum ValidationError {
     UnknownField { proc: String, field: String },
     #[error("procedure {proc}: atomic operations need a state field")]
     AtomicPlace { proc: String },
-    #[error("procedure {proc}: {field} is not a mutex of the right kind")]
+    #[error("procedure {proc}: {field} is not a mutex or wait group of the right kind")]
     NotAMutex { proc: String, field: String },
     #[error("procedure {proc}: the call table is inconsistent at call {id}")]
     CallTable { proc: String, id: u32 },
@@ -1059,6 +1068,13 @@ fn validate_procedure(m: &Module, p: &Procedure) -> Result<(), ValidationError> 
                 }
                 InstrKind::Lock { mutex } | InstrKind::Unlock { mutex } => {
                     check_mutex(m, p, mutex, &[FieldKind::Mutex, FieldKind::RwMutex])?;
+                }
+                InstrKind::GroupAdd { group, delta } => {
+                    check_mutex(m, p, group, &[FieldKind::WaitGroup])?;
+                    check_expr(m, p, delta)?;
+                }
+                InstrKind::GroupWait { group } => {
+                    check_mutex(m, p, group, &[FieldKind::WaitGroup])?;
                 }
                 InstrKind::DeferUnlock { mutex } => {
                     check_mutex(m, p, mutex, &[FieldKind::Mutex])?;

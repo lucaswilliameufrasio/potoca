@@ -15,6 +15,8 @@ use crate::{
 /// Fatal errors of Go's `sync.RWMutex`.
 pub const UNLOCK_OF_UNLOCKED_RW: &str = "sync: Unlock of unlocked RWMutex";
 pub const RUNLOCK_OF_UNLOCKED: &str = "sync: RUnlock of unlocked RWMutex";
+/// Panic of Go's `sync.WaitGroup`.
+pub const NEGATIVE_GROUP: &str = "sync: negative WaitGroup counter";
 
 /// Largest array the interpreter allocates.
 const MAX_ARRAY: usize = 1 << 16;
@@ -26,6 +28,8 @@ pub struct State {
     pub mutexes: BTreeMap<String, bool>,
     /// Readers of each reader/writer lock that has any.
     pub readers: BTreeMap<String, u32>,
+    /// Counter of each wait group that is not at zero.
+    pub groups: BTreeMap<String, i128>,
     /// Backing arrays of slices, by number. Never collected.
     pub heap: BTreeMap<u32, Vec<Value>>,
     /// Maps, by number. Never collected.
@@ -44,6 +48,7 @@ impl State {
                 FieldKind::Mutex | FieldKind::RwMutex => {
                     s.mutexes.insert(f.name.clone(), false);
                 }
+                FieldKind::WaitGroup => {}
             }
         }
         s
@@ -329,6 +334,28 @@ fn call_choosing(
                         });
                     }
                     *state.readers.entry(mutex.clone()).or_insert(0) += 1;
+                }
+                InstrKind::GroupAdd { group, delta } => {
+                    let Value::Int(d) = eval(&frame, delta)? else {
+                        return Err(InterpError::Type("a wait group counts integers".into()));
+                    };
+                    let n = state.groups.remove(group).unwrap_or(0) + d;
+                    if n < 0 {
+                        return Ok(Outcome::Panicked {
+                            message: NEGATIVE_GROUP.into(),
+                            span: ins.span.clone(),
+                        });
+                    }
+                    if n > 0 {
+                        state.groups.insert(group.clone(), n);
+                    }
+                }
+                InstrKind::GroupWait { group } => {
+                    if state.groups.contains_key(group) {
+                        return Ok(Outcome::Deadlock {
+                            mutex: group.clone(),
+                        });
+                    }
                 }
                 InstrKind::UnlockShared { mutex } => match state.readers.get_mut(mutex) {
                     None => {

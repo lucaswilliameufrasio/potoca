@@ -865,6 +865,10 @@ fn check(n: &Node, m: &Names, scope: &mut Vec<(String, Ty)>) -> Result<Expr, Exp
                     potoca_ir::FieldKind::Data { ty } => {
                         Ok(mk(ExprKind::Field(name.clone()), Ty::from_ir(ty)))
                     }
+                    potoca_ir::FieldKind::WaitGroup => err(
+                        format!("`{name}` is a wait group; contracts cannot read its counter"),
+                        n.span,
+                    ),
                     potoca_ir::FieldKind::Mutex | potoca_ir::FieldKind::RwMutex => err(
                         format!("`{name}` is a mutex; contracts cannot read locks"),
                         n.span,

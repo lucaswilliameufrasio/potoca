@@ -205,6 +205,7 @@ fn check_ranges(m: &Module, c: &Resolved) -> Result<(), GenError> {
                         check_ir_expr(cap, &at)?;
                     }
                     InstrKind::Bound { len } => check_ir_expr(len, &at)?,
+                    InstrKind::GroupAdd { delta, .. } => check_ir_expr(delta, &at)?,
                     InstrKind::Atomic {
                         place,
                         value,
@@ -687,6 +688,9 @@ struct Gen<'a> {
     out: String,
     mutexes: Vec<String>,
     rw_mutexes: Vec<String>,
+    groups: Vec<String>,
+    /// Steps that add to a group, and steps that wait for it.
+    group_steps: std::collections::BTreeMap<String, [Vec<(String, String)>; 2]>,
     step_actions: Vec<String>,
     blocked: Vec<String>,
     /// field -> (steps that read it, steps that write it), as
@@ -717,6 +721,9 @@ enum Effect<'a> {
     AnnounceLock(&'a str),
     LockShared(&'a str),
     UnlockShared(&'a str, &'a Span),
+    /// The amount is a TLA+ expression.
+    GroupAdd(&'a str, String, &'a Span),
+    GroupWait(&'a str),
     /// Write a value (a TLA+ expression over the registers named second) if
     /// a condition holds.
     Atomic(&'a Place, String, String, String),
@@ -811,6 +818,14 @@ pub fn generate(m: &Module, c: &Resolved, opts: Options) -> Result<GeneratedMode
             .filter(|f| matches!(f.kind, FieldKind::RwMutex))
             .map(|f| f.name.clone())
             .collect(),
+        groups: m
+            .state
+            .fields
+            .iter()
+            .filter(|f| matches!(f.kind, FieldKind::WaitGroup))
+            .map(|f| f.name.clone())
+            .collect(),
+        group_steps: Default::default(),
         atomics: Default::default(),
         step_actions: Vec::new(),
         blocked: Vec::new(),
@@ -936,7 +951,7 @@ impl<'a> Gen<'a> {
         } else {
             format!("[{}]", init_fields.join(", "))
         };
-        let locks = if self.mutexes.is_empty() && self.rw_mutexes.is_empty() {
+        let locks = if !self.has_locks() && self.groups.is_empty() {
             "<<>>".to_string()
         } else {
             let rw = self.rw_mutexes.iter().map(|m| format!("{m} |-> RwFree"));
@@ -946,6 +961,7 @@ impl<'a> Gen<'a> {
                     .iter()
                     .map(|m| format!("{m} |-> 0"))
                     .chain(rw)
+                    .chain(self.groups.iter().map(|g| format!("{g} |-> 0")))
                     .collect::<Vec<_>>()
                     .join(", ")
             )
@@ -1165,9 +1181,9 @@ impl<'a> Gen<'a> {
                         span: &ins.span,
                         next: label(b.id, k + 1),
                     }),
-                    InstrKind::Unlock { .. } | InstrKind::UnlockShared { .. } => {
-                        Some(End::Next(label(b.id, k + 1)))
-                    }
+                    InstrKind::Unlock { .. }
+                    | InstrKind::UnlockShared { .. }
+                    | InstrKind::GroupAdd { .. } => Some(End::Next(label(b.id, k + 1))),
                     _ => None,
                 };
                 if let Some(end) = ends {
@@ -1204,6 +1220,15 @@ impl<'a> Gen<'a> {
                         let e = self.atomics.entry(field).or_default();
                         let to = if value.is_some() { &mut e.1 } else { &mut e.0 };
                         to.push((p.name.clone(), s.label.clone()));
+                    }
+                    let group = match &ins.kind {
+                        InstrKind::GroupAdd { group, .. } => Some((group, 0)),
+                        InstrKind::GroupWait { group } => Some((group, 1)),
+                        _ => None,
+                    };
+                    if let Some((group, i)) = group {
+                        let steps = self.group_steps.entry(group.clone()).or_default();
+                        steps[i].push((p.name.clone(), s.label.clone()));
                     }
                     let (place, write) = match &ins.kind {
                         InstrKind::Load { place, .. } => (place, false),
@@ -1460,6 +1485,11 @@ impl<'a> Gen<'a> {
                 InstrKind::Lock { mutex } => effect = Effect::Lock(mutex),
                 InstrKind::AnnounceLock { mutex } => effect = Effect::AnnounceLock(mutex),
                 InstrKind::LockShared { mutex } => effect = Effect::LockShared(mutex),
+                InstrKind::GroupWait { group } => effect = Effect::GroupWait(group),
+                InstrKind::GroupAdd { group, delta } => {
+                    let d = self.ir_expr(delta, &cur, &mut ovf_conds, &ins.span);
+                    effect = Effect::GroupAdd(group, d, &ins.span);
+                }
                 InstrKind::UnlockShared { mutex } => {
                     effect = Effect::UnlockShared(mutex, &ins.span);
                 }
@@ -1535,6 +1565,7 @@ impl<'a> Gen<'a> {
             Effect::Unlock(m, _) => format!("[locks EXCEPT !.{m} = 0]"),
             Effect::AnnounceLock(m) => format!("[locks EXCEPT !.{m}.w = c]"),
             Effect::LockShared(m) => format!("[locks EXCEPT !.{m}.r = @ + 1]"),
+            Effect::GroupAdd(g, d, _) => format!("[locks EXCEPT !.{g} = ClampNonNeg(@ + {d})]"),
             Effect::UnlockShared(m, _) => format!("[locks EXCEPT !.{m}.r = ClampNonNeg(@ - 1)]"),
             _ => "locks".to_string(),
         };
@@ -1561,6 +1592,11 @@ impl<'a> Gen<'a> {
                 let panic = self.panic_outcome(p, message, span);
                 format!("IF {free} THEN {panic} ELSE {cont}")
             }
+            Effect::GroupAdd(g, d, span) => {
+                let cont = self.end_outcome(p, s, &cur, &loc, &mut ovf_conds);
+                let panic = self.panic_outcome(p, potoca_ir::interp::NEGATIVE_GROUP, span);
+                format!("IF locks.{g} + {d} < 0 THEN {panic} ELSE {cont}")
+            }
             Effect::MapSet(m, span) => {
                 let max = self.c.max_len.expect("checked in generate");
                 let cut = self.cut_outcome(p, span);
@@ -1577,12 +1613,35 @@ impl<'a> Gen<'a> {
             Effect::Lock(m) if self.is_rw(m) => Some(format!("locks.{m}.r")),
             Effect::Lock(m) => Some(format!("locks.{m}")),
             Effect::AnnounceLock(m) | Effect::LockShared(m) => Some(format!("locks.{m}.w")),
+            Effect::GroupWait(g) => Some(format!("locks.{g}")),
             _ => None,
+        };
+        // An idle caller can still make the call that ends the wait. With
+        // several callers so can other clients, unless this one keeps a lock.
+        let stuck = match &effect {
+            Effect::GroupWait(_) if self.c.callers > 1 => {
+                let mut held: Vec<String> = self
+                    .mutexes
+                    .iter()
+                    .map(|m| format!("locks.{m} = c"))
+                    .collect();
+                for m in &self.rw_mutexes {
+                    held.push(format!("locks.{m}.w = c \\/ locks.{m}.r > 0"));
+                }
+                if held.is_empty() {
+                    held.push("FALSE".into());
+                }
+                format!(
+                    " /\\ (\\A d \\in Callers : fr[d].proc # \"idle\") /\\ ({})",
+                    held.join(" \\/ ")
+                )
+            }
+            _ => String::new(),
         };
         if let Some(lock) = waits_for {
             self.w(format!("    /\\ {lock} = 0"));
             self.blocked.push(format!(
-                "(fr[c].proc = {} /\\ fr[c].pc = {} /\\ {lock} # 0)",
+                "(fr[c].proc = {} /\\ fr[c].pc = {} /\\ {lock} # 0{stuck})",
                 tla_string(&p.name),
                 tla_string(&s.label)
             ));
@@ -1837,6 +1896,10 @@ impl<'a> Gen<'a> {
             String::new()
         };
         (bad, hit)
+    }
+
+    fn has_locks(&self) -> bool {
+        !(self.mutexes.is_empty() && self.rw_mutexes.is_empty())
     }
 
     fn is_rw(&self, mutex: &str) -> bool {
@@ -2185,9 +2248,11 @@ impl<'a> Gen<'a> {
                 kind: PropertyKind::Builtin("NoOverflow"),
             });
         }
-        if checks.no_deadlock && !(self.mutexes.is_empty() && self.rw_mutexes.is_empty()) {
-            self.w("NoDeadlock == (\\E c \\in Callers : Busy(c)) => (\\E c \\in Callers : Busy(c) /\\ ~Blocked(c))");
-            if self.rw_mutexes.is_empty() {
+        if checks.no_deadlock && (self.has_locks() || !self.groups.is_empty()) {
+            self.w("NoDeadlock == (pnc.c = 0 /\\ \\E c \\in Callers : Busy(c)) => (\\E c \\in Callers : Busy(c) /\\ ~Blocked(c))");
+            if !self.has_locks() {
+                // A wait group may be left above zero: another call ends it.
+            } else if self.rw_mutexes.is_empty() && self.groups.is_empty() {
                 self.w(
                     "NoLockLeak == (Quiescent /\\ Healthy) => (\\A m \\in DOMAIN locks : locks[m] = 0)",
                 );
@@ -2208,10 +2273,12 @@ impl<'a> Gen<'a> {
                 tla_name: "NoDeadlock".into(),
                 kind: PropertyKind::Builtin("NoDeadlock"),
             });
-            props.push(Property {
-                tla_name: "NoLockLeak".into(),
-                kind: PropertyKind::Builtin("NoLockLeak"),
-            });
+            if self.has_locks() {
+                props.push(Property {
+                    tla_name: "NoLockLeak".into(),
+                    kind: PropertyKind::Builtin("NoLockLeak"),
+                });
+            }
         }
         if checks.no_data_race && self.c.callers > 1 {
             // Two callers both about to access the same field, one of them
@@ -2236,6 +2303,15 @@ impl<'a> Gen<'a> {
             };
             let mut terms = Vec::new();
             let mut defs = Vec::new();
+            for (group, [adds, waits]) in &self.group_steps {
+                if !adds.is_empty() && !waits.is_empty() {
+                    terms.push(format!(
+                        "    \\* {group}: the first Add must happen before Wait\n    \\/ locks.{group} = 0 /\\ \\E c1, c2 \\in Callers : c1 # c2 /\\ ({}) /\\ ({})",
+                        at(adds, "c1"),
+                        at(waits, "c2")
+                    ));
+                }
+            }
             let none = Default::default();
             for (field, (reads, writes)) in &self.accesses {
                 // Atomic operations race with plain ones only.

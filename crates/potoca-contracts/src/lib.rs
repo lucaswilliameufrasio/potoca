@@ -490,7 +490,7 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
         })?;
         let FieldKind::Data { ty } = &field.kind else {
             return Err(invalid(format!(
-                "initial: `{name}` is a mutex and starts unlocked"
+                "initial: `{name}` is a mutex or wait group, which starts unlocked or at zero"
             )));
         };
         let v = literal_value(lit, ty, &format!("initial.{name}")).map_err(invalid)?;

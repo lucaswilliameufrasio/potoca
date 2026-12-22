@@ -27,8 +27,8 @@ uses [Semantic Versioning](https://semver.org/).
 - Go: maps, with nil maps, every iteration order and changes during a loop
   (ADR 0012). Contracts gain `k in M`, `M[k]`, `len(M)` and quantifiers over
   keys. The differential test accepts any outcome the language allows.
-- Go: `sync.RWMutex` with writer preference, and `sync/atomic` types and
-  functions.
+- Go: `sync.RWMutex` with writer preference, `sync/atomic` types and
+  functions, and `sync.WaitGroup`.
 - Contracts: `requires` and `ensures` per action, with `result`, `old(..)` and
   parameters, vacuity checks, replay on the implementation and coverage by
   `potoca contracts diff`. Errors can be compared with package-level errors.

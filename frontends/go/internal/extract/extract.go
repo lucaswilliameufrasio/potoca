@@ -175,6 +175,7 @@ type fieldInfo struct {
 	name   string
 	mutex  bool
 	rw     bool // the mutex is a sync.RWMutex
+	group  bool // a sync.WaitGroup
 	atomic bool // of a sync/atomic type; ty is what it holds
 	ty     ir.Obj
 	goType types.Type
@@ -392,6 +393,11 @@ func (x *extractor) collectFields() {
 		sp := x.span(f.Pos())
 		if f.Name() == "_" {
 			continue // no code can read it
+		}
+		if syncType(f.Type()) == "WaitGroup" {
+			x.fields[f.Name()] = fieldInfo{name: f.Name(), group: true}
+			x.mod.State.Fields = append(x.mod.State.Fields, ir.Field{Name: f.Name(), FieldKind: "wait_group", Span: sp})
+			continue
 		}
 		if syncType(f.Type()) == "RWMutex" {
 			x.fields[f.Name()] = fieldInfo{name: f.Name(), mutex: true, rw: true}

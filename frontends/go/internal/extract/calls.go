@@ -57,6 +57,7 @@ type address struct {
 	owner *fnTranslator
 	mutex string   // a mutex field of the receiver
 	rw    bool     // the mutex is a sync.RWMutex
+	group string   // a sync.WaitGroup field of the receiver
 	local string   // a local variable
 	cell  *address // a variable that holds a pointer and is assigned once
 	bad   string   // why the address is not modelled
@@ -152,7 +153,7 @@ func (t *fnTranslator) call(cc *ssa.CallCommon, pos token.Pos, dsts [][]string, 
 	name := callee.String()
 	if len(callee.Blocks) == 0 {
 		t.unsupported("go.unsupported.call",
-			fmt.Sprintf("call to %s is not supported: only functions of the main module are inlined (besides locking and unlocking sync.Mutex and sync.RWMutex, sync/atomic, errors.New, errors.Is and fmt.Errorf)", name), pos)
+			fmt.Sprintf("call to %s is not supported: only functions of the main module are inlined (besides locking and unlocking sync.Mutex and sync.RWMutex, sync.WaitGroup, sync/atomic, errors.New, errors.Is and fmt.Errorf)", name), pos)
 		return
 	}
 	if callee.Synthetic != "" && callee.Origin() == nil {
@@ -200,6 +201,26 @@ func (t *fnTranslator) intrinsic(callee *ssa.Function, cc *ssa.CallCommon, pos t
 		}
 		ops := map[string]string{"Lock": "lock", "Unlock": "unlock", "RLock": "lock_shared", "RUnlock": "unlock_shared"}
 		t.emit(ops[callee.Name()], pos, "mutex", a.mutex)
+		return true
+	case "(*sync.WaitGroup).Add", "(*sync.WaitGroup).Done", "(*sync.WaitGroup).Wait":
+		a := t.resolve(cc.Args[0])
+		if a == nil || a.group == "" {
+			t.unsupported("go.unsupported.waitgroup", fmt.Sprintf("%s on a WaitGroup that is not a field of the receiver is not supported", callee), pos)
+			return true
+		}
+		if callee.Name() == "Wait" {
+			t.emit("group_wait", pos, "group", a.group)
+			return true
+		}
+		delta := ir.Const(ir.IntValue("-1"), ir.IntType(64, true, ""))
+		if callee.Name() == "Add" {
+			var ok bool
+			if delta, ok = t.expr(cc.Args[1]); !ok {
+				t.unsupported("go.unsupported.waitgroup", "the argument of Add is not modelled", pos)
+				return true
+			}
+		}
+		t.emit("group_add", pos, "group", a.group, "delta", delta)
 		return true
 	case "errors.New":
 		msg, ok := errorsNewMessage(cc)

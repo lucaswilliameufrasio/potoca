@@ -41,6 +41,19 @@ func TestReaderWriterLocks(t *testing.T) {
 	}
 }
 
+func TestWaitGroups(t *testing.T) {
+	m := extractSyncs(t, "Good")
+	p := proc(m, "Group")
+	adds := instrs(p, "group_add")
+	if !p.Supported || len(adds) != 2 || len(instrs(p, "group_wait")) != 1 {
+		t.Fatalf("Group: %+v", p.Blocks)
+	}
+	// Done is Add(-1), run last here.
+	if got := adds[1]["delta"].(ir.Obj)["value"].(ir.Obj)["value"]; got != "-1" {
+		t.Errorf("Done adds %v", got)
+	}
+}
+
 func TestAtomicsAreOneOperation(t *testing.T) {
 	m := extractSyncs(t, "Good")
 	for _, name := range []string{"Add", "Load", "Store", "Swap", "CAS", "Function"} {
@@ -59,14 +72,15 @@ func TestAtomicsAreOneOperation(t *testing.T) {
 func TestUnsupportedSyncIsExplicit(t *testing.T) {
 	m := extractSyncs(t, "Bad")
 	for method, code := range map[string]string{
-		"Try":     "go.unsupported.call",
-		"Locker":  "go.unsupported.",
-		"Bits":    "go.unsupported.atomic",
-		"Pointer": "go.unsupported.",
-		"Value":   "go.unsupported.",
-		"Element": "go.unsupported.atomic",
-		"Wait":    "go.unsupported.",
-		"Local":   "go.unsupported.atomic",
+		"Try":        "go.unsupported.call",
+		"Locker":     "go.unsupported.",
+		"Bits":       "go.unsupported.atomic",
+		"Pointer":    "go.unsupported.",
+		"Value":      "go.unsupported.",
+		"Element":    "go.unsupported.atomic",
+		"Wait":       "go.unsupported.call",
+		"LocalGroup": "go.unsupported.",
+		"Local":      "go.unsupported.atomic",
 	} {
 		if proc(m, method).Supported {
 			t.Errorf("%s must not be marked supported", method)

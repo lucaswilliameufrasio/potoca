@@ -281,6 +281,15 @@ pub fn assumptions(p: &Prepared) -> Vec<String> {
             ));
         }
     }
+    let waits = |i: &potoca_ir::InstrKind| matches!(i, potoca_ir::InstrKind::GroupWait { .. });
+    if r.callers > 1
+        && r.actions
+            .iter()
+            .filter_map(|act| p.module.procedure(&act.name))
+            .any(|proc| proc.instrs().any(waits))
+    {
+        a.push("A call that waits for a wait group without holding a mutex is not reported as a deadlock: another client is assumed to end the wait.".into());
+    }
     let init: Vec<String> = r.initial.iter().map(|(k, v)| format!("{k}={v}")).collect();
     a.push(format!("Initial state: {}.", init.join(", ")));
     match r.max_calls {
@@ -651,7 +660,7 @@ fn builtin_message(name: &str, cx: &Counterexample) -> String {
             None => "the implementation can panic".into(),
         },
         "NoOverflow" => "an integer operation overflows (Go wraps silently)".into(),
-        "NoDeadlock" => "every running call is blocked on a mutex".into(),
+        "NoDeadlock" => "every running call is blocked on a mutex or a wait group".into(),
         "NoLockLeak" => "a call returned while still holding a mutex".into(),
         "NoDataRace" => "two calls can access the same field at the same time, at least one of them writing, with no synchronisation between them (a data race: Go does not guarantee the result)".into(),
         _ => name.into(),
