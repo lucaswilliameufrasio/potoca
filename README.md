@@ -29,8 +29,8 @@ that sequence on the real code to confirm it.
 
 ## A two-minute demo
 
-Requirements: Go ≥ 1.27, Java ≥ 11, Rust ≥ 1.100 (to build Potoca), Linux or
-macOS.
+Requirements: Go ≥ 1.27, Java ≥ 11, and either a [prebuilt release](docs/install.md)
+(Linux or macOS, amd64 or arm64) or Rust ≥ 1.100 to build from source.
 
 ```sh
 git clone https://github.com/lucaswilliameufrasio/potoca && cd potoca

@@ -1,0 +1,12 @@
+Potoca bundles the following third-party open-source components.
+Potoca itself is licensed under MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE).
+TLC is not included; install it with `potoca tools install tlc`.
+
+{{#each licenses}}
+================================================================================
+{{name}} ({{id}})
+Used by: {{#each used_by}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}
+
+{{text}}
+
+{{/each}}

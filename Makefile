@@ -4,7 +4,9 @@ PREFIX ?= $(or $(CARGO_HOME),$(HOME)/.cargo)
 BINDIR := $(PREFIX)/bin
 GO_ENV := CGO_ENABLED=0 GOTOOLCHAIN=local
 
-.PHONY: all build frontend install check fmt fmt-check lint test test-unit test-e2e go-check rust-examples examples examples-tickets examples-subset
+.PHONY: all build frontend install check fmt fmt-check lint test test-unit test-e2e go-check rust-examples examples examples-tickets examples-subset third-party-notices dist
+
+VERSION := $(shell cargo metadata --format-version=1 --locked --no-deps 2>/dev/null | jq -r '.packages[] | select(.name == "potoca-cli") | .version')
 
 all: build frontend
 
@@ -66,3 +68,12 @@ examples-subset: build frontend
 	grep -q '26 contract(s): 9 MODEL_CHECKED, 8 BOUNDED_VERIFIED, 9 VIOLATED' target/examples-subset.txt
 
 check: fmt-check lint go-check rust-examples test
+
+# SPDX licence notice for Rust dependency sources linked into release binaries.
+third-party-notices:
+	cargo about generate about.hbs --manifest-path Cargo.toml --workspace -o THIRD_PARTY_NOTICES.txt
+
+# Host release archive under dist/ (see scripts/dist.sh). Used by the release workflow.
+dist: third-party-notices
+	chmod +x scripts/dist.sh
+	./scripts/dist.sh
