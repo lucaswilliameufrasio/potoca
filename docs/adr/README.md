@@ -20,4 +20,5 @@ record that supersedes the old one.
 | [0012](0012-bounded-collections.md) | Slices and maps are references into a bounded heap | Accepted |
 | [0013](0013-strings-structs-and-errors.md) | Strings, structs and wrapped errors as values | Accepted |
 | [0014](0014-action-contracts.md) | Preconditions and postconditions of actions, with vacuity checks | Accepted |
+| [0015](0015-rust-frontend-extraction.md) | Rust frontend extracts MIR through `rustc_public` on a pinned nightly | Accepted |
 | [0016](0016-only-the-command-line-runs-project-code.md) | Only the command line runs project code | Accepted |
