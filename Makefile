@@ -16,8 +16,12 @@ frontend:
 
 # Nightly stays in frontends/rust/rust-toolchain.toml. The workspace build
 # above does not need it.
+RUST_TOOLCHAIN := frontends/rust/rust-toolchain.toml
+RUST_NIGHTLY := $(shell sed -n 's/^channel = "\(.*\)"/\1/p' $(RUST_TOOLCHAIN))
+
 rust-frontend:
-	cd frontends/rust && cargo +nightly-2026-12-02 build --locked
+	test -n "$(RUST_NIGHTLY)"
+	cd frontends/rust && cargo +$(RUST_NIGHTLY) build --locked
 	mkdir -p target/release target/debug
 	cp frontends/rust/target/debug/potoca-rust-frontend target/release/potoca-rust-frontend
 	cp frontends/rust/target/debug/potoca-rust-frontend target/debug/potoca-rust-frontend
@@ -40,7 +44,8 @@ fmt-check:
 
 lint:
 	cargo clippy --all-targets --locked -- -D warnings
-	cd frontends/rust && cargo +nightly-2026-12-02 clippy --locked --all-targets -- -D warnings
+	test -n "$(RUST_NIGHTLY)"
+	cd frontends/rust && cargo +$(RUST_NIGHTLY) clippy --locked --all-targets -- -D warnings
 
 go-check:
 	cd frontends/go && $(GO_ENV) go vet ./... && $(GO_ENV) go test ./...

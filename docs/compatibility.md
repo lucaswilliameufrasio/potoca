@@ -30,7 +30,7 @@ source.
 | Component | Required | Tested with |
 |---|---|---|
 | Rust (to build Potoca) | 1.100+ (edition 2024) | 1.100.1 |
-| Rust nightly (Rust frontend only) | `nightly-2026-12-02` with `rustc-dev`, `llvm-tools`, `rust-src` | `1.102.0-nightly` (2026-12-01) |
+| Rust nightly (Rust frontend only) | `nightly-2026-12-02` with `clippy`, `rustfmt`, `rustc-dev`, `llvm-tools`, `rust-src` | `1.102.0-nightly` (2026-12-01) |
 | Go | 1.27+ (frontend and examples declare `go 1.27.0`) | 1.27.3, 1.27.5 |
 | Java | 11+ (TLC requirement) | OpenJDK 21.0.2 |
 | TLC | exactly 1.8.0 (pinned digest) | `tla2tools.jar` 1.8.0, rev `7c00e6c` |
@@ -43,7 +43,7 @@ source.
 | Modules | Go modules and workspaces, as resolved by `go list` from the project root. Rust: one crate whose `Cargo.toml` sits at the project root |
 | cgo | Not loaded (`CGO_ENABLED=0`); packages that need cgo fail to load |
 | Build tags | The default tags for the host `GOOS`/`GOARCH` |
-| Rust toolchain for extraction | Pinned `nightly-2026-12-02` with `rustc-dev`, used only to build and run `potoca-rust-frontend`. Potoca itself and the analysed crate stay on stable. |
+| Rust toolchain for extraction | Pinned `nightly-2026-12-02` with `clippy`, `rustfmt`, `rustc-dev`, `llvm-tools` and `rust-src`, used only to build, lint and run `potoca-rust-frontend`. Potoca itself and the analysed crate stay on stable. |
 
 ## Formats
 

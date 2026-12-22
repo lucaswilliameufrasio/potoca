@@ -409,6 +409,27 @@ mod tests {
     }
 
     #[test]
+    fn nightly_and_components_match_frontend_toolchain_file() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/rust/rust-toolchain.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let value: toml::Value = toml::from_str(&text).unwrap();
+        let toolchain = value.get("toolchain").expect("toolchain table");
+        assert_eq!(
+            toolchain.get("channel").and_then(|c| c.as_str()),
+            Some(NIGHTLY)
+        );
+        let components = toolchain
+            .get("components")
+            .and_then(|c| c.as_array())
+            .expect("components list");
+        for needed in ["clippy", "llvm-tools", "rustc-dev", "rust-src", "rustfmt"] {
+            let present = components.iter().any(|c| c.as_str() == Some(needed));
+            assert!(present, "rust-toolchain.toml is missing component {needed}");
+        }
+    }
+
+    #[test]
     fn fingerprint_covers_manifest_and_sources() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
