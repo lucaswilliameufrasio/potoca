@@ -29,6 +29,9 @@ uses [Semantic Versioning](https://semver.org/).
   keys. The differential test accepts any outcome the language allows.
 - Go: `sync.RWMutex` with writer preference, and `sync/atomic` types and
   functions.
+- Contracts: `requires` and `ensures` per action, with `result`, `old(..)` and
+  parameters, vacuity checks, replay on the implementation and coverage by
+  `potoca contracts diff`. Errors can be compared with package-level errors.
 - IR protocol 2 (additive; version 1 is still accepted), documented in
   `docs/ir.md`. Result steps gain an optional `call_stack`.
 - The source fingerprint covers the main-module packages the target imports,

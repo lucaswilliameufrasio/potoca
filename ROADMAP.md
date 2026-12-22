@@ -31,7 +31,7 @@ honest documentation of its limits.
 - [x] Maps, with every iteration order and the same bound
 - [x] `sync.RWMutex` and `sync/atomic`
 - `sync.WaitGroup`
-- Postconditions on return values (`ensures`) and per-action preconditions
+- [x] Postconditions on return values (`ensures`) and per-action preconditions
 - `potoca discover`: heuristics that find state types, mutexes, status
   enums and counters
 - `potoca suggest`: candidate invariants from the code, checked for

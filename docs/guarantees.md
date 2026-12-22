@@ -112,6 +112,11 @@ evaluates the violated property on the real state:
   calls, or concerns something a test cannot observe (overflow, which Go
   wraps silently; mutex state).
 
+Postconditions (`ensures`) are checked in the step that returns, whatever
+other calls are doing, and also after an integer overflow. Preconditions
+(`requires`) are assumptions: calls that break them are not explored
+([ADR 0014](adr/0014-action-contracts.md)).
+
 ## Vacuity
 
 A verification that checks nothing looks the same as one that passes. Potoca
@@ -121,6 +126,10 @@ looks for:
   `ActionEffective(<action>)` is `INCONCLUSIVE`. Usually the domain is wrong
   (for example `Expire` can only be called with quantities no reservation
   ever has).
+- **Unused conditions:** an action whose `requires` no call satisfies, a
+  postcondition of an action that never returns, or a postcondition `A => B`
+  whose `A` is never true, makes the contract `INCONCLUSIVE`. An action with
+  postconditions does not have to change state.
 - **Trivial invariants** that are true for every value of their fields,
   reported as a warning.
 - **Unreachable code** inside actions shows up in the mutation score:

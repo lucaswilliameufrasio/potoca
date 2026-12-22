@@ -103,6 +103,54 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
             );
             continue;
         };
+        match (a.requires(), b.requires()) {
+            (None, Some(new)) => push(
+                Impact::Weakening,
+                format!(
+                    "action {}: precondition added, so calls without `{new}` are no longer explored",
+                    a.name()
+                ),
+            ),
+            (Some(old), None) => push(
+                Impact::Strengthening,
+                format!("action {}: precondition `{old}` removed", a.name()),
+            ),
+            (Some(old), Some(new)) if normalize(old) != normalize(new) => push(
+                Impact::Modified,
+                format!(
+                    "action {}: precondition changed from `{old}` to `{new}`",
+                    a.name()
+                ),
+            ),
+            _ => {}
+        }
+        for e in a.ensures() {
+            match b.ensures().iter().find(|n| n.name == e.name) {
+                None => push(
+                    Impact::Weakening,
+                    format!("action {}: postcondition {} removed", a.name(), e.name),
+                ),
+                Some(n) if normalize(&n.assert) != normalize(&e.assert) => push(
+                    Impact::Modified,
+                    format!(
+                        "action {}: postcondition {} changed from `{}` to `{}`",
+                        a.name(),
+                        e.name,
+                        e.assert,
+                        n.assert
+                    ),
+                ),
+                _ => {}
+            }
+        }
+        for n in b.ensures() {
+            if !a.ensures().iter().any(|e| e.name == n.name) {
+                push(
+                    Impact::Strengthening,
+                    format!("action {}: postcondition {} added", a.name(), n.name),
+                );
+            }
+        }
         let (pa, pb) = (params(a), params(b));
         for (p, da) in &pa {
             let Some(db) = pb.get(p) else {
@@ -367,6 +415,29 @@ invariants:
             "{cs:?}"
         );
         assert!(cs.iter().any(|c| c.what.contains("Quota")), "{cs:?}");
+    }
+
+    #[test]
+    fn conditions_of_actions_are_compared() {
+        let with =
+            |extra: &str| BASE.replace("  - Confirm\n", &format!("  - name: Confirm\n{extra}"));
+        let impact = |old: &str, new: &str| {
+            let (old, new) = (with(old), with(new));
+            let cs = diff(&parse("a", &old).unwrap(), &parse("b", &new).unwrap());
+            assert_eq!(cs.len(), 1, "{cs:?}");
+            assert!(cs[0].what.contains("action Confirm"), "{cs:?}");
+            cs[0].impact
+        };
+        let req = "    requires: Sold > 0\n";
+        assert_eq!(impact("", req), Impact::Weakening);
+        assert_eq!(impact(req, ""), Impact::Strengthening);
+        assert_eq!(impact(req, &req.replace('0', "1")), Impact::Modified);
+        let ens = "    ensures: [{ name: Sells, assert: result > 0 }]\n";
+        assert_eq!(impact(ens, ""), Impact::Weakening);
+        assert_eq!(impact("", ens), Impact::Strengthening);
+        assert_eq!(impact(ens, &ens.replace('0', "1")), Impact::Modified);
+        // A bare name and a name without conditions are the same action.
+        assert!(changes(&with("")).is_empty());
     }
 
     #[test]

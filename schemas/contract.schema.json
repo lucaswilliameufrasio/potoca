@@ -40,6 +40,12 @@
               "params": {
                 "type": "object",
                 "additionalProperties": { "$ref": "#/$defs/domain" }
+              },
+              "requires": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "Calls that do not satisfy this are not explored; see docs/contracts.md#conditions-of-an-action." },
+              "ensures": {
+                "type": "array",
+                "description": "Checked when the call returns.",
+                "items": { "$ref": "#/$defs/property" }
               }
             }
           }
@@ -62,16 +68,7 @@
     },
     "invariants": {
       "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["name", "assert"],
-        "properties": {
-          "name": { "$ref": "#/$defs/identifier" },
-          "assert": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "Expression; see docs/contracts.md#expressions." },
-          "description": { "type": "string" }
-        }
-      }
+      "items": { "$ref": "#/$defs/property" }
     },
     "checks": {
       "type": "object",
@@ -87,6 +84,16 @@
     "assumptions": { "type": "array", "items": { "type": "string" } }
   },
   "$defs": {
+    "property": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "assert"],
+      "properties": {
+        "name": { "$ref": "#/$defs/identifier" },
+        "assert": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "Expression; see docs/contracts.md#expressions." },
+        "description": { "type": "string" }
+      }
+    },
     "identifier": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
     "literal": {
       "oneOf": [

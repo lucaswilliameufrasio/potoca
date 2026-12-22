@@ -16,16 +16,17 @@
 //! mul     := unary (('*'|'/'|'%') unary)*
 //! unary   := '-' unary | postfix
 //! postfix := primary ('[' expr ']' | '.' IDENT)*
-//! primary := INT | STRING | 'len' '(' expr ')' | 'true' | 'false' | 'nil' | IDENT | '(' expr ')'
+//! primary := INT | STRING | ('len'|'old') '(' expr ')' | 'true' | 'false' | 'nil' | IDENT | '(' expr ')'
 //!          | ('forall'|'exists') IDENT 'in' add ('..' add)? ':' expr
 //! ```
 //!
 //! `/` and `%` require a non-zero integer literal divisor and truncate toward
-//! zero. Comparisons do not chain.
+//! zero. Comparisons do not chain. `old`, parameters and results only exist in
+//! the expressions of an action (ADR 0014).
 
 use std::collections::BTreeMap;
 
-use potoca_ir::{Module, Type, Value};
+use potoca_ir::{Module, Param, Type, Value};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Expr {
@@ -47,6 +48,12 @@ pub enum ExprKind {
     Constant(String, Value),
     /// A quantifier-bound variable.
     Var(String),
+    /// A parameter of the action.
+    Param(String),
+    /// A result of the action: its name in contracts, and its position.
+    Result(String, usize),
+    /// The value of a scalar expression when the call started.
+    Old(Box<Expr>),
     Index(Box<Expr>, Box<Expr>),
     /// A field of a struct value.
     Member(Box<Expr>, String),
@@ -293,6 +300,7 @@ enum Syn {
     Index(Box<Node>, Box<Node>),
     Member(Box<Node>, String),
     Len(Box<Node>),
+    Old(Box<Node>),
     In(Box<Node>, Box<Node>),
     Unary(UnaryOp, Box<Node>),
     Binary(BinaryOp, Box<Node>, Box<Node>),
@@ -535,12 +543,16 @@ impl Parser {
                 syn: Syn::Str(s),
                 span,
             }),
-            Tok::Ident(name) if name == "len" && self.eat("(") => {
-                let e = self.implies()?;
+            Tok::Ident(name) if (name == "len" || name == "old") && self.eat("(") => {
+                let e = Box::new(self.implies()?);
                 let end = self.span();
                 self.expect(")")?;
                 Ok(Node {
-                    syn: Syn::Len(Box::new(e)),
+                    syn: if name == "len" {
+                        Syn::Len(e)
+                    } else {
+                        Syn::Old(e)
+                    },
                     span: Self::join(span, end),
                 })
             }
@@ -636,12 +648,94 @@ fn parse(src: &str) -> Result<Node, ExprError> {
 
 /// Parse and type-check `src` against the fields and constants of `module`.
 pub fn compile(src: &str, module: &Module) -> Result<Expr, ExprError> {
-    let node = parse(src)?;
-    let mut scope = Vec::new();
-    check(&node, module, &mut scope)
+    compile_in(src, &Names::state(module))
 }
 
-fn check(n: &Node, m: &Module, scope: &mut Vec<(String, Ty)>) -> Result<Expr, ExprError> {
+/// Like [`compile`], for an expression about a call (ADR 0014).
+pub fn compile_in(src: &str, names: &Names) -> Result<Expr, ExprError> {
+    check(&parse(src)?, names, &mut Vec::new())
+}
+
+/// What the names in an expression can refer to.
+#[derive(Clone, Copy)]
+pub struct Names<'a> {
+    module: &'a Module,
+    /// Parameters of the action, in `requires` and `ensures`.
+    params: Option<&'a [Param]>,
+    /// Results of the action, in `ensures`.
+    results: Option<&'a [Type]>,
+}
+
+impl<'a> Names<'a> {
+    pub fn state(module: &'a Module) -> Self {
+        Names {
+            module,
+            params: None,
+            results: None,
+        }
+    }
+
+    pub fn requires(module: &'a Module, params: &'a [Param]) -> Self {
+        Names {
+            params: Some(params),
+            ..Names::state(module)
+        }
+    }
+
+    pub fn ensures(module: &'a Module, params: &'a [Param], results: &'a [Type]) -> Self {
+        Names {
+            results: Some(results),
+            ..Names::requires(module, params)
+        }
+    }
+
+    /// Names of the call: they hide fields, like in the source language.
+    fn of_call(&self, name: &str) -> Option<(ExprKind, Ty)> {
+        if let Some(p) = self
+            .params
+            .unwrap_or_default()
+            .iter()
+            .find(|p| p.name == name)
+        {
+            return Some((ExprKind::Param(name.into()), Ty::from_ir(&p.ty)));
+        }
+        let results = self.results.unwrap_or_default();
+        let i = match (name.strip_prefix("result")?, results.len()) {
+            ("", 1) => 0,
+            (n, len) if len > 1 => (0..len).find(|i| i.to_string() == n)?,
+            _ => return None,
+        };
+        Some((ExprKind::Result(name.into(), i), Ty::from_ir(&results[i])))
+    }
+
+    fn known(&self) -> String {
+        let fields = self.state.fields.iter();
+        let fields: Vec<&str> = fields
+            .filter(|f| matches!(f.kind, potoca_ir::FieldKind::Data { .. }))
+            .map(|f| f.name.as_str())
+            .collect();
+        let mut out = format!("fields: {}", fields.join(", "));
+        if let Some(params) = self.params.filter(|p| !p.is_empty()) {
+            let params: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+            out.push_str(&format!("; parameters: {}", params.join(", ")));
+        }
+        match self.results.map(<[Type]>::len) {
+            None | Some(0) => {}
+            Some(1) => out.push_str("; result"),
+            Some(n) => out.push_str(&format!("; result0 to result{}", n - 1)),
+        }
+        out
+    }
+}
+
+impl std::ops::Deref for Names<'_> {
+    type Target = Module;
+    fn deref(&self) -> &Module {
+        self.module
+    }
+}
+
+fn check(n: &Node, m: &Names, scope: &mut Vec<(String, Ty)>) -> Result<Expr, ExprError> {
     let mk = |kind, ty| Expr {
         kind,
         ty,
@@ -652,6 +746,60 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<(String, Ty)>) -> Result<Expr, Ex
         Syn::Bool(b) => Ok(mk(ExprKind::Bool(*b), Ty::Bool)),
         Syn::Str(s) => Ok(mk(ExprKind::Str(s.clone()), Ty::Str)),
         Syn::Nil => Ok(mk(ExprKind::Nil, Ty::Error)),
+        Syn::Member(base, name)
+            if m.params.is_some()
+                && base.syn == Syn::Ident("self".into())
+                && m.of_call("self").is_none()
+                && !scope.iter().any(|(v, _)| v == "self") =>
+        {
+            let field = Node {
+                syn: Syn::Ident(name.clone()),
+                span: n.span,
+            };
+            let e = check(&field, &Names::state(m.module), &mut Vec::new())?;
+            match e.kind {
+                ExprKind::Field(_) => Ok(e),
+                _ => err(
+                    format!("`{name}` is not a field of {}", m.state.name),
+                    n.span,
+                ),
+            }
+        }
+        Syn::Old(x) => {
+            let Some(params) = m.params.filter(|_| m.results.is_some()) else {
+                return err("`old` can only be used in `ensures`", n.span);
+            };
+            let before = Names::requires(m.module, params);
+            let e = check(x, &before, &mut Vec::new()).map_err(|mut e| {
+                if scope
+                    .iter()
+                    .any(|(v, _)| e.message.contains(&format!("`{v}`")))
+                {
+                    e.message =
+                        "variables of a quantifier outside `old` cannot be used in it".into();
+                }
+                e
+            })?;
+            if !matches!(e.ty, Ty::Int | Ty::Bool | Ty::Str | Ty::Error) {
+                return err(
+                    format!(
+                        "`old` needs an integer, boolean, string or error, found {}; take `old` of its parts",
+                        e.ty.name()
+                    ),
+                    x.span,
+                );
+            }
+            let mut used = Vec::new();
+            fields(&e, &mut used);
+            if used.is_empty() {
+                return err(
+                    "`old` needs a field: nothing else changes during a call",
+                    x.span,
+                );
+            }
+            let ty = e.ty.clone();
+            Ok(mk(ExprKind::Old(Box::new(e)), ty))
+        }
         Syn::Member(base, name) => {
             let b = check(base, m, scope)?;
             let Ty::Struct(_, fields) = &b.ty else {
@@ -701,6 +849,9 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<(String, Ty)>) -> Result<Expr, Ex
             if let Some((_, ty)) = scope.iter().find(|(v, _)| v == name) {
                 return Ok(mk(ExprKind::Var(name.clone()), ty.clone()));
             }
+            if let Some((kind, ty)) = m.of_call(name) {
+                return Ok(mk(kind, ty));
+            }
             let field = m.field(name);
             let constant = m.constant(name);
             match (field, constant) {
@@ -723,23 +874,18 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<(String, Ty)>) -> Result<Expr, Ex
                     ExprKind::Constant(name.clone(), c.value.clone()),
                     Ty::from_ir(&c.ty),
                 )),
-                (None, None) => {
-                    let known: Vec<&str> = m
-                        .state
-                        .fields
-                        .iter()
-                        .filter(|f| matches!(f.kind, potoca_ir::FieldKind::Data { .. }))
-                        .map(|f| f.name.as_str())
-                        .collect();
-                    err(
-                        format!(
-                            "unknown name `{name}`: not a field of {} nor a constant of its package (fields: {})",
-                            m.state.name,
-                            known.join(", ")
-                        ),
-                        n.span,
-                    )
-                }
+                (None, None) if m.errors.iter().any(|e| &e.id == name) => Ok(mk(
+                    ExprKind::Constant(name.clone(), Value::Error(Some(name.clone()))),
+                    Ty::Error,
+                )),
+                (None, None) => err(
+                    format!(
+                        "unknown name `{name}`: not a field of {} nor a constant of its package ({})",
+                        m.state.name,
+                        m.known()
+                    ),
+                    n.span,
+                ),
             }
         }
         Syn::Index(base, idx) => {
@@ -816,6 +962,13 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<(String, Ty)>) -> Result<Expr, Ex
                         return err("structs cannot be compared; compare their fields", a.span);
                     }
                     expect_ty(&b, &a.ty)?;
+                    let known = |e: &Expr| matches!(e.kind, ExprKind::Nil | ExprKind::Constant(..));
+                    if a.ty == Ty::Error && !known(&a) && !known(&b) {
+                        return err(
+                            "an error can only be compared with nil or a package-level error: two errors made by the same statement are different in Go but equal in the model",
+                            n.span,
+                        );
+                    }
                     Ty::Bool
                 }
                 And | Or | Implies => {
@@ -834,6 +987,7 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<(String, Ty)>) -> Result<Expr, Ex
             body,
         } => {
             if m.field(var).is_some()
+                || m.of_call(var).is_some()
                 || m.constant(var).is_some()
                 || scope.iter().any(|(v, _)| v == var)
             {
@@ -987,6 +1141,106 @@ pub fn eval(e: &Expr, state: &BTreeMap<String, Value>) -> Result<Val, EvalError>
     eval_in(e, state, &mut env)
 }
 
+/// Where [`eval`] finds the value of a name of the call. Field names are
+/// identifiers, so nothing collides.
+fn slot(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Param(p) => Some(format!("param {p}")),
+        ExprKind::Result(_, i) => Some(format!("result {i}")),
+        ExprKind::Old(_) => Some(format!("old {}", e.span.0)),
+        _ => None,
+    }
+}
+
+/// One finished call.
+pub struct CallFacts<'a> {
+    pub args: Vec<(String, Value)>,
+    pub before: &'a BTreeMap<String, Value>,
+    pub after: &'a BTreeMap<String, Value>,
+    pub results: Vec<Value>,
+}
+
+/// The state to evaluate a `requires` expression in.
+pub fn before_call(
+    state: &BTreeMap<String, Value>,
+    args: impl IntoIterator<Item = (String, Value)>,
+) -> BTreeMap<String, Value> {
+    let mut st = state.clone();
+    st.extend(args.into_iter().map(|(p, v)| (format!("param {p}"), v)));
+    st
+}
+
+/// The state to evaluate the `ensures` expression `e` in. An `old` that is
+/// undefined has no value there, which is an error only if it is used.
+pub fn after_call(e: &Expr, call: &CallFacts) -> BTreeMap<String, Value> {
+    let before = before_call(call.before, call.args.iter().cloned());
+    let mut st = before_call(call.after, call.args.iter().cloned());
+    for (i, v) in call.results.iter().enumerate() {
+        st.insert(format!("result {i}"), v.clone());
+    }
+    for o in olds(e) {
+        let ExprKind::Old(x) = &o.kind else { continue };
+        let v = match eval(x, &before) {
+            Ok(Val::Int(i)) => Value::Int(i),
+            Ok(Val::Bool(b)) => Value::Bool(b),
+            Ok(Val::Str(s)) => Value::String(s),
+            Ok(Val::Error(e)) => Value::Error(e),
+            _ => continue,
+        };
+        st.extend(slot(o).map(|k| (k, v)));
+    }
+    st
+}
+
+fn children(e: &Expr) -> Vec<&Expr> {
+    match &e.kind {
+        ExprKind::Index(a, b)
+        | ExprKind::Binary(_, a, b)
+        | ExprKind::In(a, b)
+        | ExprKind::QuantKeys {
+            map: a, body: b, ..
+        } => vec![a, b],
+        ExprKind::Unary(_, x)
+        | ExprKind::Member(x, _)
+        | ExprKind::Len(x)
+        | ExprKind::IsNil(x)
+        | ExprKind::Old(x) => vec![x],
+        ExprKind::Quant { lo, hi, body, .. } => vec![lo, hi, body],
+        ExprKind::Int(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Nil
+        | ExprKind::Field(_)
+        | ExprKind::Constant(..)
+        | ExprKind::Var(_)
+        | ExprKind::Param(_)
+        | ExprKind::Result(..) => vec![],
+    }
+}
+
+/// The `old` expressions in `e`, in source order. They do not nest.
+pub fn olds(e: &Expr) -> Vec<&Expr> {
+    if matches!(e.kind, ExprKind::Old(_)) {
+        return vec![e];
+    }
+    children(e).into_iter().flat_map(olds).collect()
+}
+
+/// The names `e` depends on, as [`eval`] looks them up, with their types.
+/// `old(..)` is one name.
+pub fn inputs(e: &Expr) -> Vec<(String, &Ty)> {
+    let mut out: Vec<(String, &Ty)> = match &e.kind {
+        ExprKind::Field(f) => vec![(f.clone(), &e.ty)],
+        _ => match slot(e) {
+            Some(k) => vec![(k, &e.ty)],
+            None => children(e).into_iter().flat_map(inputs).collect(),
+        },
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    out.retain(|(k, _)| seen.insert(k.clone()));
+    out
+}
+
 fn eval_in(
     e: &Expr,
     st: &BTreeMap<String, Value>,
@@ -1001,6 +1255,11 @@ fn eval_in(
         other => Err(EvalError(format!("expected bool, got {other}"))),
     };
     match &e.kind {
+        ExprKind::Param(_) | ExprKind::Result(..) | ExprKind::Old(_) => {
+            let v = slot(e).and_then(|k| st.get(&k));
+            v.map(Val::from_ir)
+                .ok_or_else(|| EvalError(format!("{} has no value", render(e))))
+        }
         ExprKind::Int(i) => Ok(Val::Int(*i)),
         ExprKind::Bool(b) => Ok(Val::Bool(*b)),
         ExprKind::Str(s) => Ok(Val::Str(s.clone())),
@@ -1178,7 +1437,12 @@ pub fn render(e: &Expr) -> String {
             render(map),
             render(body)
         ),
-        ExprKind::Field(f) | ExprKind::Constant(f, _) | ExprKind::Var(f) => f.clone(),
+        ExprKind::Field(f)
+        | ExprKind::Constant(f, _)
+        | ExprKind::Var(f)
+        | ExprKind::Param(f)
+        | ExprKind::Result(f, _) => f.clone(),
+        ExprKind::Old(x) => format!("old({})", pretty(x)),
         ExprKind::Index(b, i) => format!("{}[{}]", render(b), render(i)),
         ExprKind::Unary(UnaryOp::Neg, x) => format!("-{}", render(x)),
         ExprKind::Unary(UnaryOp::Not, x) => format!("!{}", render(x)),
@@ -1257,8 +1521,14 @@ pub fn pretty(e: &Expr) -> String {
 /// indexed elements and arithmetic terms.
 pub fn interesting_terms(e: &Expr, out: &mut Vec<Expr>) {
     match &e.kind {
-        ExprKind::Field(_) | ExprKind::Index(..) | ExprKind::Member(..) | ExprKind::Len(_) => {
-            if !out.iter().any(|x| render(x) == render(e)) {
+        ExprKind::Field(_)
+        | ExprKind::Index(..)
+        | ExprKind::Member(..)
+        | ExprKind::Len(_)
+        | ExprKind::Param(_)
+        | ExprKind::Result(..)
+        | ExprKind::Old(_) => {
+            if !out.iter().any(|x| same(x, e)) {
                 out.push(e.clone());
             }
         }
@@ -1268,7 +1538,7 @@ pub fn interesting_terms(e: &Expr, out: &mut Vec<Expr>) {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem
             ) {
                 // Show the whole arithmetic term once, then its atoms.
-                if !out.iter().any(|x| render(x) == render(e)) {
+                if !out.iter().any(|x| same(x, e)) {
                     out.push(e.clone());
                 }
                 atoms(e, out);
@@ -1287,10 +1557,21 @@ pub fn interesting_terms(e: &Expr, out: &mut Vec<Expr>) {
     }
 }
 
+/// Written the same and, since a parameter can hide a field, the same thing.
+fn same(a: &Expr, b: &Expr) -> bool {
+    std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind) && render(a) == render(b)
+}
+
 fn atoms(e: &Expr, out: &mut Vec<Expr>) {
     match &e.kind {
-        ExprKind::Field(_) | ExprKind::Index(..) | ExprKind::Member(..) | ExprKind::Len(_) => {
-            if !out.iter().any(|x| render(x) == render(e)) {
+        ExprKind::Field(_)
+        | ExprKind::Index(..)
+        | ExprKind::Member(..)
+        | ExprKind::Len(_)
+        | ExprKind::Param(_)
+        | ExprKind::Result(..)
+        | ExprKind::Old(_) => {
+            if !out.iter().any(|x| same(x, e)) {
                 out.push(e.clone());
             }
         }
@@ -1321,30 +1602,13 @@ pub fn has_free_vars(e: &Expr) -> bool {
 
 /// Fields referenced by the expression.
 pub fn fields(e: &Expr, out: &mut Vec<String>) {
-    match &e.kind {
-        ExprKind::Field(f) => {
-            if !out.contains(f) {
-                out.push(f.clone());
-            }
-        }
-        ExprKind::Index(a, b)
-        | ExprKind::Binary(_, a, b)
-        | ExprKind::In(a, b)
-        | ExprKind::QuantKeys {
-            map: a, body: b, ..
-        } => {
-            fields(a, out);
-            fields(b, out);
-        }
-        ExprKind::Unary(_, x) | ExprKind::Member(x, _) | ExprKind::Len(x) | ExprKind::IsNil(x) => {
-            fields(x, out)
-        }
-        ExprKind::Quant { lo, hi, body, .. } => {
-            fields(lo, out);
-            fields(hi, out);
-            fields(body, out);
-        }
-        _ => {}
+    if let ExprKind::Field(f) = &e.kind
+        && !out.contains(f)
+    {
+        out.push(f.clone());
+    }
+    for x in children(e) {
+        fields(x, out);
     }
 }
 
@@ -1532,6 +1796,75 @@ mod tests {
         let e = compile("(\"a\" in Stock) => forall k in Limits: true", &m).unwrap();
         fields(&e, &mut used);
         assert_eq!(used, ["Stock", "Limits"]);
+    }
+
+    fn call(src: &str, results: &[Type]) -> Result<Expr, ExprError> {
+        let m = module();
+        let params = [("Sold", int()), ("on", Type::Bool)].map(|(name, ty)| Param {
+            name: name.into(),
+            ty,
+        });
+        compile_in(src, &Names::ensures(&m, &params, results))
+    }
+
+    #[test]
+    fn postconditions_see_the_call() {
+        let before = state();
+        let mut after = before.clone();
+        after.insert("Sold".into(), Value::Int(9));
+        let holds = |src: &str| {
+            let e = call(src, &[int(), Type::Error]).unwrap_or_else(|e| panic!("{src}: {e}"));
+            let facts = CallFacts {
+                args: vec![
+                    ("Sold".into(), Value::Int(-4)),
+                    ("on".into(), Value::Bool(true)),
+                ],
+                before: &before,
+                after: &after,
+                results: vec![Value::Int(7), Value::Error(None)],
+            };
+            eval(&e, &after_call(&e, &facts))
+        };
+        let Value::Int(sold) = before["Sold"] else {
+            unreachable!()
+        };
+        for src in [
+            "Sold == -4 && on".to_string(),
+            "self.Sold == 9".into(),
+            format!(
+                "old(self.Sold) == {sold} && old(self.Sold + Sold) == {}",
+                sold - 4
+            ),
+            "result0 == 7 && result1 == nil".into(),
+            "on || old(Seats[99]) == 0".into(),
+        ] {
+            assert_eq!(holds(&src), Ok(Val::Bool(true)), "{src}");
+        }
+        // No value is not a pass.
+        assert!(holds("old(Seats[99]) == 0 || on").is_err());
+    }
+
+    #[test]
+    fn postconditions_reject_what_they_cannot_mean() {
+        for (src, why) in [
+            ("result == 1", "unknown name"),
+            ("result2 == 1", "unknown name"),
+            ("old(Sold) == 1", "needs a field"),
+            ("old(result0) == 1", "unknown name"),
+            ("old(Seats) == 1", "take `old` of its parts"),
+            ("old(old(self.Sold)) == 1", "only be used in `ensures`"),
+            ("forall i in 0..1: old(Seats[i]) == 0", "quantifier"),
+            ("forall on in 0..1: on == 0", "shadows"),
+            ("result1 == result1", "only be compared with nil"),
+            ("self.Nope == 1", "Nope"),
+        ] {
+            let e = call(src, &[int(), Type::Error]).unwrap_err();
+            assert!(e.message.contains(why), "{src}: {e}");
+        }
+        assert!(call("result == 1", &[int()]).is_ok());
+        let m = module();
+        assert!(compile("old(Sold) == 1", &m).is_err());
+        assert!(compile_in("old(self.Sold) == 1", &Names::requires(&m, &[])).is_err());
     }
 
     #[test]

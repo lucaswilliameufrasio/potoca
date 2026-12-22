@@ -11,6 +11,7 @@ use potoca_core::{
 };
 use potoca_go::Frontend;
 use potoca_ir::{Module, Severity};
+use potoca_tlaplus::codegen::Witness;
 use potoca_tlaplus::tlc::{self, Outcome, TlcConfig};
 use potoca_tlaplus::{PropertyKind, codegen};
 use sha2::{Digest, Sha256};
@@ -272,6 +273,14 @@ pub fn assumptions(p: &Prepared) -> Vec<String> {
         "Clients call only these actions, with these arguments: {}.",
         doms.join("; ")
     ));
+    for act in &r.actions {
+        if let Some((source, _)) = &act.requires {
+            a.push(format!(
+                "Clients call {} only when `{source}` holds: other calls were not checked.",
+                act.name
+            ));
+        }
+    }
     let init: Vec<String> = r.initial.iter().map(|(k, v)| format!("{k}={v}")).collect();
     a.push(format!("Initial state: {}.", init.join(", ")));
     match r.max_calls {
@@ -317,6 +326,35 @@ fn evaluate_terms(
         }
     }
     out
+}
+
+/// The state in which a postcondition was evaluated at the end of a trace.
+fn returned_state(
+    cx: &Counterexample,
+    e: &expr::Expr,
+    m: &Module,
+) -> Option<BTreeMap<String, potoca_ir::Value>> {
+    let last = cx.steps.last()?;
+    let call = cx
+        .steps
+        .iter()
+        .rfind(|s| s.event == "call" && s.caller == last.caller)?;
+    let proc = m.procedure(&last.action)?;
+    let state = |s: &potoca_core::TraceState| potoca_go::harness::parse_state(&s.fields, m);
+    let args = proc.params.iter().map(|p| {
+        let v = replay::text_value(call.args.get(&p.name)?, &p.ty, m)?;
+        Some((p.name.clone(), v))
+    });
+    let results = proc.results.iter().zip(last.returned.as_ref()?);
+    let facts = expr::CallFacts {
+        args: args.collect::<Option<_>>()?,
+        before: &state(&call.state)?,
+        after: &state(&last.state)?,
+        results: results
+            .map(|(ty, v)| replay::text_value(v, ty, m))
+            .collect::<Option<_>>()?,
+    };
+    Some(expr::after_call(e, &facts))
 }
 
 /// Parse the rendered final state of a trace back into IR values.
@@ -500,7 +538,8 @@ fn check_properties(
                     raced = true;
                 } else {
                     pruned.push(prop.tla_name.clone());
-                    pruned_labels.push(prop.tla_name.trim_start_matches("Inv_").to_string());
+                    let label = prop.tla_name.trim_start_matches("Inv_");
+                    pruned_labels.push(label.trim_start_matches("Post_").to_string());
                 }
                 let cx = potoca_tlaplus::trace::convert(&trace, &p.module, r.callers > 1);
                 match cx {
@@ -514,6 +553,28 @@ fn check_properties(
                             )
                         {
                             cx.evaluation = evaluate_terms(&inv.expr, &st);
+                        }
+                        if let PropertyKind::Ensures(name) = &prop.kind
+                            && let Some((a, e)) = r.ensures(name)
+                        {
+                            message = Some(format!("{} can return without ensuring this", a.name));
+                            if let Some(st) = returned_state(&cx, &e.expr, &p.module) {
+                                cx.evaluation = evaluate_terms(&e.expr, &st);
+                                // Say which one a name shared with a field is.
+                                let shared = |n: &str| a.params.iter().any(|(p, _)| p == n);
+                                cx.evaluation.retain(|(n, _)| !shared(n));
+                                for (k, v) in expr::inputs(&e.expr)
+                                    .iter()
+                                    .filter_map(|(k, _)| Some((k, st.get(k)?)))
+                                {
+                                    let name = match k.strip_prefix("param ") {
+                                        Some(p) => p.to_string(),
+                                        None if shared(k) => format!("self.{k}"),
+                                        None => continue,
+                                    };
+                                    cx.evaluation.push((name, v.to_string()));
+                                }
+                            }
                         }
                         if let PropertyKind::Builtin(b) = &prop.kind {
                             message = Some(builtin_message(b, &cx));
@@ -614,9 +675,14 @@ fn prop_result(
                 .find(|i| &i.name == n)
                 .map(|i| i.source.clone()),
         ),
+        PropertyKind::Ensures(n) => (
+            n.clone(),
+            "contract",
+            p.resolved.ensures(n).map(|(_, e)| e.source.clone()),
+        ),
         PropertyKind::Builtin(b) => (b.to_string(), "builtin", None),
         PropertyKind::Bound => (BOUND.to_string(), "builtin", None),
-        PropertyKind::Witness(a) => (format!("ActionEffective({a})"), "vacuity", None),
+        PropertyKind::Witness(w) => (witness_name(w), "vacuity", None),
     };
     let location = match &prop.kind {
         PropertyKind::Contract(_) => None,
@@ -638,20 +704,46 @@ fn prop_result(
     }
 }
 
-/// Invariants that hold for every value of their fields (or for none).
+/// Invariants and postconditions that hold for every value of what they
+/// mention (or for none).
 pub fn trivial_invariants(r: &Resolved, m: &Module) -> Vec<Diagnostic> {
     let mut out = Vec::new();
-    for inv in &r.invariants {
-        let mut fields = Vec::new();
-        expr::fields(&inv.expr, &mut fields);
+    let ensures = r.actions.iter().flat_map(|a| &a.ensures);
+    for inv in r.invariants.iter().chain(ensures) {
+        let inputs = expr::inputs(&inv.expr);
+        let fields: Vec<String> = inputs.iter().map(|(k, _)| k.clone()).collect();
         let mut candidates: Vec<i128> = vec![-100, -2, -1, 0, 1, 2, 3, 5, 10, 100];
         collect_literals(&inv.expr, &mut candidates);
         candidates.sort();
         candidates.dedup();
         let mut domains: Vec<(String, Vec<potoca_ir::Value>)> = Vec::new();
         let mut ok = true;
-        for f in &fields {
-            let Some(field) = m.field(f) else { continue };
+        for (f, ty) in &inputs {
+            let Some(field) = m.field(f) else {
+                // A name of the call. Values it cannot have do no harm here.
+                domains.push((
+                    f.clone(),
+                    match ty {
+                        expr::Ty::Int => candidates
+                            .iter()
+                            .map(|v| potoca_ir::Value::Int(*v))
+                            .collect(),
+                        expr::Ty::Bool => {
+                            vec![potoca_ir::Value::Bool(false), potoca_ir::Value::Bool(true)]
+                        }
+                        expr::Ty::Error => {
+                            let ids = m.errors.iter().map(|e| Some(e.id.clone()));
+                            let ids = ids.chain([None, Some("?".into())]);
+                            ids.map(potoca_ir::Value::Error).collect()
+                        }
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    },
+                ));
+                continue;
+            };
             let potoca_ir::FieldKind::Data { ty } = &field.kind else {
                 continue;
             };
@@ -902,7 +994,9 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
             }
         }
         if env.conformance {
-            properties.push(conformance::run(env, p));
+            let exploration = &summary.exploration;
+            let checked = conformance::run(env, p, &properties, exploration);
+            properties.push(checked);
         }
     } else {
         for prop in properties.iter_mut() {
@@ -960,6 +1054,14 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
     }
 }
 
+fn witness_name(w: &Witness) -> String {
+    match w {
+        Witness::Effective(a) => format!("ActionEffective({a})"),
+        Witness::Called(a) => format!("ActionCalled({a})"),
+        Witness::Relevant(e) => format!("PostconditionRelevant({e})"),
+    }
+}
+
 /// Vacuity: an action that never changes state in any reachable behaviour
 /// usually means the contract's domains or initial state make it useless.
 fn vacuity(
@@ -1007,19 +1109,43 @@ fn vacuity(
             }
             Outcome::NoError => {
                 for w in remaining.drain(..) {
-                    if let PropertyKind::Witness(a) = &w.kind {
+                    if let PropertyKind::Witness(w) = &w.kind {
+                        let (action, message) = match w {
+                            Witness::Effective(a) => (
+                                Some(a.as_str()),
+                                format!(
+                                    "action {a} never changes state in any explored behaviour: check its argument domains, the initial state, or whether it should be in the contract"
+                                ),
+                            ),
+                            Witness::Called(a) => (
+                                Some(a.as_str()),
+                                format!(
+                                    "no explored call of {a} satisfies its precondition, so nothing about {a} was checked"
+                                ),
+                            ),
+                            Witness::Relevant(e) => {
+                                let action = p.resolved.ensures(e).map(|(a, _)| a.name.as_str());
+                                (
+                                    action,
+                                    format!(
+                                        "postcondition {e} was never put to the test: {} does not return in any explored behaviour, or the left side of `=>` is false every time",
+                                        action.unwrap_or("the action")
+                                    ),
+                                )
+                            }
+                        };
                         results.push(PropertyResult {
-                            name: format!("ActionEffective({a})"),
+                            name: witness_name(w),
                             origin: "vacuity".into(),
                             status: Status::Inconclusive,
                             subject: Subject::ExtractedModel,
                             expression: None,
-                            message: Some(format!(
-                                "action {a} never changes state in any explored behaviour: check its argument domains, the initial state, or whether it should be in the contract"
-                            )),
+                            message: Some(message),
                             counterexample: None,
                             replay: None,
-                            location: p.module.procedure(a).and_then(|pr| loc(&pr.span)),
+                            location: action
+                                .and_then(|a| p.module.procedure(a))
+                                .and_then(|pr| loc(&pr.span)),
                         });
                     }
                 }

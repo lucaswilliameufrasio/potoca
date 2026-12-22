@@ -67,6 +67,8 @@ assumptions:                         # recorded in every result, not checked
 | `actions[].params.<p>.range` | | `[lo, hi]`, both inclusive. |
 | `actions[].params.<p>.values` | | An explicit list of values. |
 | `actions[].params.<p>.clock` | | Name of a clock. Across calls, the values of every parameter on the same clock never decrease. Clock parameters must be integers and share one domain. |
+| `actions[].requires` | no | A condition on the parameters and the state. Calls that do not satisfy it are not explored. See [below](#conditions-of-an-action). |
+| `actions[].ensures[]` | no | Conditions checked when the call returns: `name`, `assert`, optional `description`. Names are shared with `invariants`. |
 | `model.callers` | no | Number of concurrent callers, 1 (default) to 8. With more than one, every interleaving of field accesses is explored. |
 | `model.max_calls` | no | Bound on the total number of calls. Results become `BOUNDED_VERIFIED`. |
 | `model.max_len` | when a slice or map can grow | Longest slice or map explored, 1 to 32. A behaviour that needs a longer one is cut there. If that happens, results become `BOUNDED_VERIFIED`; if it never does, the bound changes nothing. |
@@ -106,6 +108,43 @@ symbol YAML treats specially:
 ```yaml
 assert: "forall s in 0..NumSeats - 1: Used[s] <= Tickets[s]"
 ```
+
+Errors can only be compared with `nil` or with a package-level error of the
+code (`result1 == ErrFull`). Two errors made by the same statement are
+different in Go but equal in the model.
+
+## Conditions of an action
+
+```yaml
+actions:
+  - name: Take
+    params: { bin: { range: [0, 2] } }
+    requires: "bin < NumBins"
+    ensures:
+      - name: TakeReturnsWhatItRemoved
+        assert: "result == old(Bins[bin]) && Bins[bin] == 0"
+```
+
+These expressions can also use:
+
+| Syntax | Meaning |
+|---|---|
+| `bin` | A parameter. It hides a field of the same name. |
+| `self.limit` | Always the field |
+| `result`; `result0`, `result1`, ... | The result; with several results, each by position (`ensures` only) |
+| `old(Bins[bin])` | An integer, boolean, string or error as it was when the call started (`ensures` only) |
+
+- `requires` is about the clients, so it **removes behaviours from the check**.
+  Every result lists it as an assumption, and adding one counts as weakening
+  the contract. With several callers it can only mention parameters, because
+  another call can change the state between a client's check and its call.
+- `ensures` is checked on every return, in the state of that moment. With several
+  callers, that includes what other calls did in the meantime: `Take` with
+  `Bins[bin] == 0` fails if another caller can refill the bin before `Take`
+  returns. Say what no other call can undo.
+- A postcondition that has no value, because an index is out of range, is
+  violated. Put the guard first: `bin < NumBins => Bins[bin] == 0`.
+- A call that panics does not return; `no_panic` reports it.
 
 ## Choosing domains
 

@@ -211,6 +211,9 @@ fn judge(
             },
         };
     }
+    if let Some((_, e)) = p.resolved.ensures(property) {
+        return judge_ensures(p, e, calls, run);
+    }
     let Some(inv) = p.resolved.invariants.iter().find(|i| i.name == property) else {
         return Replay::NotRun {
             reason: format!("no replay check for property {property}"),
@@ -244,6 +247,97 @@ fn judge(
         },
         Err(e) => Replay::NotRun {
             reason: e.to_string(),
+        },
+    }
+}
+
+/// Read a value written by the trace or by the harness. Errors are told
+/// apart by their message; one that is not declared keeps its text.
+pub fn text_value(text: &str, ty: &Type, m: &potoca_ir::Module) -> Option<Value> {
+    if !matches!(ty, Type::Error) {
+        return harness::parse_value(text, ty);
+    }
+    if text == "nil" {
+        return Some(Value::Error(None));
+    }
+    let known = m.errors.iter().find(|e| {
+        let id = Value::Error(Some(e.id.clone()));
+        e.message.is_some() && harness::canon(&id, m) == text
+    });
+    Some(Value::Error(Some(match known {
+        Some(e) => e.id.clone(),
+        None => text.to_string(),
+    })))
+}
+
+/// Evaluate a postcondition on the last call of a run.
+fn judge_ensures(
+    p: &Prepared,
+    e: &potoca_contracts::ResolvedInvariant,
+    calls: &[Call],
+    run: &harness::SequenceRun,
+) -> Replay {
+    use potoca_contracts::expr;
+    let unreadable = || Replay::NotRun {
+        reason: "could not read what the implementation returned".into(),
+    };
+    let n = run.calls.len();
+    let (Some(obs), Some(call)) = (run.calls.last(), calls.get(n.wrapping_sub(1))) else {
+        return unreadable();
+    };
+    let before = match n {
+        1 => &run.initial,
+        _ => &run.calls[n - 2].state,
+    };
+    let facts = (|| {
+        let proc = p.module.procedure(&call.method)?;
+        let names = proc.params.iter().map(|x| x.name.clone());
+        let results = proc.results.iter().zip(&obs.ret);
+        Some((
+            names.zip(call.args.iter().cloned()).collect::<Vec<_>>(),
+            harness::parse_state(before, &p.module)?,
+            harness::parse_state(&obs.state, &p.module)?,
+            results
+                .map(|(ty, v)| text_value(v, ty, &p.module))
+                .collect::<Option<Vec<_>>>()?,
+        ))
+    })();
+    let Some((args, before, after, results)) = facts else {
+        return unreadable();
+    };
+    let st = expr::after_call(
+        &e.expr,
+        &expr::CallFacts {
+            args,
+            before: &before,
+            after: &after,
+            results,
+        },
+    );
+    match expr::eval(&e.expr, &st) {
+        Ok(expr::Val::Bool(false)) => Replay::Confirmed {
+            detail: format!(
+                "call {n} ({}) returned {} on the implementation, and {} is false",
+                call.method,
+                match obs.ret.is_empty() {
+                    true => "nothing".into(),
+                    false => obs.ret.join(", "),
+                },
+                e.name
+            ),
+        },
+        Ok(_) => Replay::Diverged {
+            detail: format!(
+                "{} holds on the implementation after the same calls",
+                e.name
+            ),
+        },
+        // An index out of range: it ensures nothing.
+        Err(err) => Replay::Confirmed {
+            detail: format!(
+                "after call {n} ({}) on the implementation, {} has no value: {err}",
+                call.method, e.name
+            ),
         },
     }
 }

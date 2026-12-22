@@ -8,7 +8,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use potoca_core::{PropertyResult, Status, Subject};
+use potoca_contracts::expr;
+use potoca_core::{Exploration, PropertyResult, Status, Subject};
 use potoca_go::harness::{self, Call};
 use potoca_ir::interp::{self, Outcome, State};
 use potoca_ir::{FieldKind, Value};
@@ -89,6 +90,41 @@ fn initial_state(p: &Prepared) -> State {
     st
 }
 
+/// The state as contracts see it.
+fn contents(st: &State) -> BTreeMap<String, Value> {
+    let fields = st.fields.iter();
+    fields.map(|(k, v)| (k.clone(), st.deep(v))).collect()
+}
+
+/// A postcondition of the call that its outcome breaks. The implementation
+/// did the same, so this holds for it too.
+fn broken<'p>(
+    p: &'p Prepared,
+    call: &Call,
+    before: &State,
+    after: &State,
+    outcome: &Outcome,
+) -> Option<&'p str> {
+    let Outcome::Returned(results) = outcome else {
+        return None;
+    };
+    let action = p.resolved.action(&call.method)?;
+    if action.ensures.is_empty() {
+        return None;
+    }
+    let named = action.params.iter().map(|(n, _)| n.clone());
+    let facts = expr::CallFacts {
+        args: named.zip(call.args.iter().cloned()).collect(),
+        before: &contents(before),
+        after: &contents(after),
+        results: results.clone(),
+    };
+    let fails = |e: &&potoca_contracts::ResolvedInvariant| {
+        expr::eval(&e.expr, &expr::after_call(&e.expr, &facts)) != Ok(expr::Val::Bool(true))
+    };
+    action.ensures.iter().find(fails).map(|e| e.name.as_str())
+}
+
 /// Generate `n` call sequences that the model can follow to the end.
 pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Vec<Vec<Call>> {
     let mut rng = Rng::new(seed_for(&p.resolved.name));
@@ -125,6 +161,15 @@ pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Vec<Vec<Call>> {
                 }
                 args.push(v);
             }
+            if let Some((_, e)) = &action.requires {
+                let named = action.params.iter().map(|(n, _)| n.clone());
+                let at = expr::before_call(&contents(&st), named.zip(args.iter().cloned()));
+                match expr::eval(e, &at) {
+                    Ok(expr::Val::Bool(true)) => {}
+                    Ok(_) => continue,
+                    Err(_) => break,
+                }
+            }
             let mut next = st.clone();
             let outcome = match interp::call(&p.module, &mut next, &action.name, &args, FUEL) {
                 Ok(o) => o,
@@ -156,7 +201,18 @@ pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Vec<Vec<Call>> {
     out
 }
 
-pub fn run(env: &Env, p: &Prepared) -> PropertyResult {
+pub fn run(
+    env: &Env,
+    p: &Prepared,
+    verdicts: &[PropertyResult],
+    explored: &Exploration,
+) -> PropertyResult {
+    // Calls that the model checker covered, if it found everything to hold.
+    let covered = match explored.max_calls {
+        _ if explored.max_len.is_some() || !verdicts.iter().all(|v| v.status.is_success()) => 0,
+        Some(n) => n as usize,
+        None => usize::MAX,
+    };
     let n = env.project.config.execution.conformance_samples.max(1) as usize;
     let seqs = sample(p, n, 8);
     let mk = |status, message: String| PropertyResult {
@@ -218,6 +274,8 @@ pub fn run(env: &Env, p: &Prepared) -> PropertyResult {
             let mut next: Vec<State> = Vec::new();
             let mut tried = 0;
             let mut mismatch = None;
+            let mut kept = false;
+            let mut contradiction = None;
             for st in &states {
                 let allowed =
                     match interp::outcomes(&p.module, st, &call.method, &call.args, FUEL, LIMIT) {
@@ -226,7 +284,14 @@ pub fn run(env: &Env, p: &Prepared) -> PropertyResult {
                     };
                 for (after, outcome) in allowed {
                     tried += 1;
-                    match differs(p, call, &after, &outcome, obs, &data_fields) {
+                    let why = differs(p, call, &after, &outcome, obs, &data_fields);
+                    if why.is_none() && k < covered {
+                        match broken(p, call, st, &after, &outcome) {
+                            Some(name) => contradiction = Some(name),
+                            None => kept = true,
+                        }
+                    }
+                    match why {
                         None if next.contains(&after) => {}
                         None => next.push(after),
                         Some(why) => {
@@ -244,6 +309,14 @@ pub fn run(env: &Env, p: &Prepared) -> PropertyResult {
                     String::new()
                 };
                 return mk(Status::Error, format!("{label}: {why}{among}"));
+            }
+            if let Some(name) = contradiction.filter(|_| !kept) {
+                return mk(
+                    Status::Error,
+                    format!(
+                        "{label}: the implementation and the model agree on a result that breaks {name}, but the model checker did not report it; this is a defect in Potoca"
+                    ),
+                );
             }
             if next.len() > LIMIT {
                 return mk(

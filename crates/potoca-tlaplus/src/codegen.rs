@@ -24,7 +24,7 @@
 use std::fmt::Write as _;
 
 use potoca_contracts::Resolved;
-use potoca_contracts::expr::{BinaryOp, Expr as CExpr, ExprKind, Ty, UnaryOp};
+use potoca_contracts::expr::{self, BinaryOp, Expr as CExpr, ExprKind, Ty, UnaryOp};
 use potoca_ir::{
     BinOp, Expr, FieldKind, Instr, InstrKind, Module, Place, Procedure, Span, Terminator, Type,
     UnOp, Value,
@@ -125,9 +125,11 @@ fn check_contract_expr(e: &CExpr, origin: &dyn Fn() -> String) -> Result<(), Gen
             check_contract_expr(a, origin)?;
             check_contract_expr(b, origin)
         }
-        ExprKind::Unary(_, x) | ExprKind::Member(x, _) | ExprKind::Len(x) | ExprKind::IsNil(x) => {
-            check_contract_expr(x, origin)
-        }
+        ExprKind::Unary(_, x)
+        | ExprKind::Member(x, _)
+        | ExprKind::Len(x)
+        | ExprKind::IsNil(x)
+        | ExprKind::Old(x) => check_contract_expr(x, origin),
         ExprKind::Quant { lo, hi, body, .. } => {
             check_contract_expr(lo, origin)?;
             check_contract_expr(hi, origin)?;
@@ -141,6 +143,8 @@ fn check_contract_expr(e: &CExpr, origin: &dyn Fn() -> String) -> Result<(), Gen
         | ExprKind::Str(_)
         | ExprKind::Nil
         | ExprKind::Field(_)
+        | ExprKind::Param(_)
+        | ExprKind::Result(..)
         | ExprKind::Var(_) => Ok(()),
     }
 }
@@ -159,8 +163,12 @@ fn check_ranges(m: &Module, c: &Resolved) -> Result<(), GenError> {
                 })?;
             }
         }
+        if let Some((_, e)) = &a.requires {
+            check_contract_expr(e, &|| format!("requires of `{}`", a.name))?;
+        }
     }
-    for inv in &c.invariants {
+    let ensures = c.actions.iter().flat_map(|a| &a.ensures);
+    for inv in c.invariants.iter().chain(ensures) {
         check_contract_expr(&inv.expr, &|| format!("invariant `{}`", inv.name))?;
     }
     let actions: Vec<&str> = c.actions.iter().map(|a| a.name.as_str()).collect();
@@ -242,6 +250,17 @@ fn check_ranges(m: &Module, c: &Resolved) -> Result<(), GenError> {
     Ok(())
 }
 
+/// What a vacuity witness looks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Witness {
+    /// A call of this action that changes the state.
+    Effective(String),
+    /// A call of this action, which has a precondition.
+    Called(String),
+    /// A return that this postcondition says something about.
+    Relevant(String),
+}
+
 /// Kind of a property in the generated module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PropertyKind {
@@ -249,8 +268,10 @@ pub enum PropertyKind {
     Contract(String),
     /// A built-in safety property.
     Builtin(&'static str),
-    /// Vacuity witness for an action: expected to be violated.
-    Witness(String),
+    /// A postcondition of an action (by contract name).
+    Ensures(String),
+    /// Vacuity witness: expected to be violated.
+    Witness(Witness),
     /// Holds unless some behaviour was cut at `model.max_len`.
     Bound,
 }
@@ -848,14 +869,15 @@ impl<'a> Gen<'a> {
         self.w("");
         self.w(format!("Callers == 1..{}", c.callers));
         let hp = self.hp();
+        let bad = if self.has_ensures() { ", bad" } else { "" };
         self.w(format!(
-            "VARIABLES st{hp}, fr, locks, calls, clk, pnc, ovf, last"
+            "VARIABLES st{hp}, fr, locks, calls, clk, pnc, ovf{bad}, last"
         ));
         self.w(format!(
-            "vars == <<st{hp}, fr, locks, calls, clk, pnc, ovf, last>>"
+            "vars == <<st{hp}, fr, locks, calls, clk, pnc, ovf{bad}, last>>"
         ));
         self.w(format!(
-            "View == <<st{hp}, fr, locks, calls, clk, pnc, ovf>>"
+            "View == <<st{hp}, fr, locks, calls, clk, pnc, ovf{bad}>>"
         ));
         self.w("");
         self.w("Abs(x) == IF x < 0 THEN -x ELSE x");
@@ -951,6 +973,9 @@ impl<'a> Gen<'a> {
         self.w(format!("    /\\ clk = {clk}"));
         self.w("    /\\ pnc = NoFault");
         self.w("    /\\ ovf = NoFault");
+        if self.has_ensures() {
+            self.w("    /\\ bad = {}  \\* postconditions violated so far");
+        }
         self.w("    /\\ last = [c |-> 0, ev |-> \"init\", act |-> \"\", args |-> <<>>, ret |-> <<>>, file |-> \"\", line |-> 0, chg |-> FALSE]");
         self.w("");
     }
@@ -1014,8 +1039,26 @@ impl<'a> Gen<'a> {
                     .join(", ")
             )
         };
+        let mut olds = Vec::new();
+        for o in a.ensures.iter().flat_map(|e| expr::olds(&e.expr)) {
+            let ExprKind::Old(x) = &o.kind else { continue };
+            let v = tr(x, &At::NOW);
+            olds.push(match defined(x, &At::NOW) {
+                None => format!("<<{v}>>"),
+                Some(d) => format!("IF {d} THEN <<{v}>> ELSE <<>>"),
+            });
+        }
+        let olds = if olds.is_empty() {
+            String::new()
+        } else {
+            format!(", o |-> <<{}>>", olds.join(", "))
+        };
         self.w(format!("{head} =="));
         self.w("    /\\ fr[c].proc = \"idle\"");
+        if let Some((source, e)) = &a.requires {
+            self.w(format!("    \\* requires {}", source.replace('\n', " ")));
+            self.w(format!("    /\\ {}", tr(e, &At::NOW)));
+        }
         if let Some(max) = g_max_calls!(self) {
             self.w(format!("    /\\ calls < {max}"));
         }
@@ -1027,7 +1070,7 @@ impl<'a> Gen<'a> {
             }
         }
         self.w(format!(
-            "    /\\ fr' = [fr EXCEPT ![c] = [proc |-> {}, pc |-> \"b0s0\", r |-> [{}]{snapshot}]]",
+            "    /\\ fr' = [fr EXCEPT ![c] = [proc |-> {}, pc |-> \"b0s0\", r |-> [{}]{snapshot}{olds}]]",
             tla_string(&p.name),
             regs.join(", ")
         ));
@@ -1047,8 +1090,9 @@ impl<'a> Gen<'a> {
         let rec = self.last_record("call", &p.name, &args, "<<>>", &p.span, "FALSE");
         self.w(format!("    /\\ last' = {rec}"));
         self.w(format!(
-            "    /\\ UNCHANGED <<st{}, locks, pnc, ovf>>",
-            self.hp()
+            "    /\\ UNCHANGED <<st{}, locks, pnc, ovf{}>>",
+            self.hp(),
+            if self.has_ensures() { ", bad" } else { "" }
         ));
         self.w("");
         let quantified = if p.params.is_empty() {
@@ -1188,6 +1232,7 @@ impl<'a> Gen<'a> {
         };
         let step_rec = self.last_record("step", &p.name, "<<>>", "<<>>", span, "FALSE");
         let panic = self.panic_outcome(p, "sync: unlock of unlocked mutex", span);
+        let same = self.same_bad();
         self.w(format!("S_{}_{}(c) ==", p.name, s.label));
         self.w(format!("    /\\ fr[c].proc = {}", tla_string(&p.name)));
         self.w(format!("    /\\ fr[c].pc = {}", tla_string(&s.label)));
@@ -1198,7 +1243,7 @@ impl<'a> Gen<'a> {
         self.w("    /\\ LET d == fr[c].r.zd IN");
         self.w("       IF d = <<>>");
         self.w(format!(
-            "       THEN fr' = [fr EXCEPT ![c].pc = {}] /\\ locks' = locks /\\ pnc' = pnc /\\ last' = {step_rec}",
+            "       THEN fr' = [fr EXCEPT ![c].pc = {}] /\\ locks' = locks /\\ pnc' = pnc{same} /\\ last' = {step_rec}",
             tla_string(next)
         ));
         self.w("       ELSE LET m == d[Len(d)] IN");
@@ -1206,7 +1251,7 @@ impl<'a> Gen<'a> {
             "            IF locks[m] = 0 THEN locks' = locks /\\ {panic}"
         ));
         self.w(format!(
-            "            ELSE locks' = [locks EXCEPT ![m] = 0] /\\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\\ pnc' = pnc /\\ last' = {step_rec}"
+            "            ELSE locks' = [locks EXCEPT ![m] = 0] /\\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\\ pnc' = pnc{same} /\\ last' = {step_rec}"
         ));
         self.w("");
     }
@@ -1214,10 +1259,11 @@ impl<'a> Gen<'a> {
     fn panic_outcome(&self, p: &Procedure, message: &str, span: &Span) -> String {
         let rec = self.last_record("panic", &p.name, "<<>>", "<<>>", span, "FALSE");
         format!(
-            "(fr' = [fr EXCEPT ![c].proc = \"panicked\", ![c].pc = \"\"] /\\ pnc' = [c |-> c, msg |-> {}, file |-> {}, line |-> {}] /\\ last' = {rec})",
+            "(fr' = [fr EXCEPT ![c].proc = \"panicked\", ![c].pc = \"\"] /\\ pnc' = [c |-> c, msg |-> {}, file |-> {}, line |-> {}]{} /\\ last' = {rec})",
             tla_string(message),
             tla_string(&span.file),
-            span.line
+            span.line,
+            self.same_bad()
         )
     }
 
@@ -1586,15 +1632,17 @@ impl<'a> Gen<'a> {
     fn cut_outcome(&self, p: &Procedure, span: &Span) -> String {
         let rec = self.last_record("cut", &p.name, "<<>>", "<<>>", span, "FALSE");
         format!(
-            "(fr' = [fr EXCEPT ![c].proc = \"cut\", ![c].pc = \"\"] /\\ pnc' = pnc /\\ last' = {rec})"
+            "(fr' = [fr EXCEPT ![c].proc = \"cut\", ![c].pc = \"\"] /\\ pnc' = pnc{} /\\ last' = {rec})",
+            self.same_bad()
         )
     }
 
     fn continue_outcome(&self, p: &Procedure, label: &str, regs: &str, loc: &Span) -> String {
         let rec = self.last_record("step", &p.name, "<<>>", "<<>>", loc, "FALSE");
         format!(
-            "(fr' = [fr EXCEPT ![c].pc = {}, ![c].r = {regs}] /\\ pnc' = pnc /\\ last' = {rec})",
-            tla_string(label)
+            "(fr' = [fr EXCEPT ![c].pc = {}, ![c].r = {regs}] /\\ pnc' = pnc{} /\\ last' = {rec})",
+            tla_string(label),
+            self.same_bad()
         )
     }
 
@@ -1661,23 +1709,25 @@ impl<'a> Gen<'a> {
                     format!("IF {c} THEN {a} ELSE {b}")
                 }
                 Terminator::Return { values, span } => {
-                    let vals: Vec<String> = values
+                    let raw: Vec<String> = values
+                        .iter()
+                        .map(|v| self.ir_expr(v, regs, ovf, span))
+                        .collect();
+                    let vals: Vec<String> = raw
                         .iter()
                         .enumerate()
-                        .map(|(i, v)| {
-                            let e = self.ir_expr(v, regs, ovf, span);
-                            match p.results.get(i) {
-                                Some(ty) => deep(ty, &e, "nhp"),
-                                None => e,
-                            }
+                        .map(|(i, e)| match p.results.get(i) {
+                            Some(ty) => deep(ty, e, "nhp"),
+                            None => e.clone(),
                         })
                         .collect();
+                    let (bad, hit) = self.ensures_outcome(p);
                     let chg = if self.opts.track_changes {
                         format!("{} # fr[c].s0", self.observed("nst", "nhp"))
                     } else {
                         "FALSE".to_string()
                     };
-                    let rec = self.last_record(
+                    let mut rec = self.last_record(
                         "return",
                         &p.name,
                         "<<>>",
@@ -1685,7 +1735,24 @@ impl<'a> Gen<'a> {
                         span,
                         &chg,
                     );
-                    format!("(fr' = [fr EXCEPT ![c] = Idle] /\\ pnc' = pnc /\\ last' = {rec})")
+                    if !hit.is_empty() {
+                        rec = format!("({rec} @@ [hit |-> {hit}])");
+                    }
+                    let out = format!(
+                        "(fr' = [fr EXCEPT ![c] = Idle] /\\ pnc' = pnc{bad} /\\ last' = {rec})"
+                    );
+                    let used = self
+                        .c
+                        .action(&p.name)
+                        .is_some_and(|a| !a.ensures.is_empty());
+                    if !used || raw.is_empty() {
+                        return out;
+                    }
+                    let lets: Vec<String> = (1..)
+                        .zip(&raw)
+                        .map(|(i, e)| format!("res_{i} == {e}"))
+                        .collect();
+                    format!("(LET {} IN {out})", lets.join(" "))
                 }
                 Terminator::Panic { message, span } => self.panic_outcome(p, message, span),
             },
@@ -1714,6 +1781,62 @@ impl<'a> Gen<'a> {
                 format!("hp[{x}.a][{x}.o + {i} + 1]{at}")
             }
         }
+    }
+
+    fn has_ensures(&self) -> bool {
+        self.c.actions.iter().any(|a| !a.ensures.is_empty())
+    }
+
+    /// ` /\\ bad' = bad` in models with postconditions.
+    fn same_bad(&self) -> &'static str {
+        if self.has_ensures() {
+            " /\\ bad' = bad"
+        } else {
+            ""
+        }
+    }
+
+    /// The update of `bad` when `p` returns and, to look for vacuity, the
+    /// postconditions that say something about this return.
+    fn ensures_outcome(&self, p: &Procedure) -> (String, String) {
+        let Some(a) = self.c.action(&p.name).filter(|a| !a.ensures.is_empty()) else {
+            return (self.same_bad().into(), String::new());
+        };
+        let (mut bad, mut hit) = (String::from(" /\\ bad' = bad"), Vec::new());
+        // Offsets are unique within one expression only.
+        let mut first = 0;
+        for e in &a.ensures {
+            let olds: Vec<usize> = std::iter::repeat_n(usize::MAX, first)
+                .chain(expr::olds(&e.expr).iter().map(|o| o.span.0))
+                .collect();
+            first = olds.len();
+            let at = At {
+                st: "nst",
+                hp: "nhp",
+                param: "fr[c].r.p_",
+                result: "res_",
+                olds: &olds,
+            };
+            let name = tla_string(&e.name);
+            // Without a value it ensures nothing.
+            let holds = match defined(&e.expr, &at) {
+                None => tr(&e.expr, &at),
+                Some(d) => format!("{d} /\\ {}", tr(&e.expr, &at)),
+            };
+            let _ = write!(bad, " \\cup (IF {holds} THEN {{}} ELSE {{{name}}})");
+            hit.push(match &e.expr.kind {
+                ExprKind::Binary(BinaryOp::Implies, when, _) => {
+                    format!("(IF {} THEN {{{name}}} ELSE {{}})", tr(when, &at))
+                }
+                _ => format!("{{{name}}}"),
+            });
+        }
+        let hit = if self.opts.track_changes {
+            hit.join(" \\cup ")
+        } else {
+            String::new()
+        };
+        (bad, hit)
     }
 
     fn is_rw(&self, mutex: &str) -> bool {
@@ -2201,19 +2324,53 @@ impl<'a> Gen<'a> {
                 kind: PropertyKind::Contract(inv.name.clone()),
             });
         }
+        for (a, e) in (self.c.actions.iter()).flat_map(|a| a.ensures.iter().map(move |e| (a, e))) {
+            self.w(format!(
+                "\\* {} ensures {}: {}",
+                a.name,
+                e.name,
+                e.source.replace('\n', " ")
+            ));
+            self.w(format!(
+                "Post_{} == {} \\notin bad",
+                e.name,
+                tla_string(&e.name)
+            ));
+            props.push(Property {
+                tla_name: format!("Post_{}", e.name),
+                kind: PropertyKind::Ensures(e.name.clone()),
+            });
+        }
         if self.opts.track_changes {
             self.w("");
             self.w("\\* Vacuity witnesses: each is expected to be violated.");
             for a in &self.c.actions {
-                self.w(format!(
-                    "Vac_{} == ~(last.ev = \"return\" /\\ last.act = {} /\\ last.chg)",
-                    a.name,
-                    tla_string(&a.name)
-                ));
-                props.push(Property {
-                    tla_name: format!("Vac_{}", a.name),
-                    kind: PropertyKind::Witness(a.name.clone()),
-                });
+                let act = tla_string(&a.name);
+                let returns = format!("last.ev = \"return\" /\\ last.act = {act}");
+                let mut found = Vec::new();
+                // Reading is a purpose too, when something is said about it.
+                if a.ensures.is_empty() {
+                    let name = format!("Vac_{}", a.name);
+                    let e = format!("{returns} /\\ last.chg");
+                    found.push((name, e, Witness::Effective(a.name.clone())));
+                }
+                if a.requires.is_some() {
+                    let name = format!("VacCall_{}", a.name);
+                    let e = format!("last.ev = \"call\" /\\ last.act = {act}");
+                    found.push((name, e, Witness::Called(a.name.clone())));
+                }
+                for e in &a.ensures {
+                    let hit = format!("{returns} /\\ {} \\in last.hit", tla_string(&e.name));
+                    let w = Witness::Relevant(e.name.clone());
+                    found.push((format!("VacPost_{}", e.name), hit, w));
+                }
+                for (tla_name, e, w) in found {
+                    self.w(format!("{tla_name} == ~({e})"));
+                    props.push(Property {
+                        tla_name,
+                        kind: PropertyKind::Witness(w),
+                    });
+                }
             }
         }
         self.w("");
@@ -2279,52 +2436,143 @@ fn init_value(v: &Value, heap: &mut Vec<String>) -> String {
 
 /// Translate a contract expression into TLA+ over the state record `st`.
 pub fn contract_expr(e: &CExpr) -> String {
+    tr(e, &At::NOW)
+}
+
+/// Where the names of a contract expression are, in TLA+.
+struct At<'a> {
+    st: &'a str,
+    hp: &'a str,
+    /// What precedes the name of a parameter.
+    param: &'a str,
+    /// What precedes the position of a result.
+    result: &'a str,
+    /// Positions in the source of the `old` values stored in the frame.
+    olds: &'a [usize],
+}
+
+impl At<'_> {
+    const NOW: At<'static> = At {
+        st: "st",
+        hp: "hp",
+        param: "a_",
+        result: "",
+        olds: &[],
+    };
+}
+
+/// When `e` has a value: every index that is needed, from left to right, is in
+/// range. `None` if it always has one.
+fn defined(e: &CExpr, at: &At) -> Option<String> {
+    let both = |a: Option<String>, b: Option<String>| match (a, b) {
+        (Some(a), Some(b)) => Some(format!("({a} /\\ {b})")),
+        (a, b) => a.or(b),
+    };
+    match &e.kind {
+        ExprKind::Index(b, i) => {
+            let inner = both(defined(b, at), defined(i, at));
+            let n = match &b.ty {
+                Ty::Array(_, n) => n.to_string(),
+                Ty::Slice(_) => format!("{}.n", tr(b, at)),
+                _ => return inner, // a missing key gives the zero value
+            };
+            both(inner, Some(format!("{} \\in 0..({n} - 1)", tr(i, at))))
+        }
+        ExprKind::Binary(op, a, b) => {
+            let right = defined(b, at).map(|d| match op {
+                BinaryOp::And | BinaryOp::Implies => format!("({} => {d})", tr(a, at)),
+                BinaryOp::Or => format!("({} \\/ {d})", tr(a, at)),
+                _ => d,
+            });
+            both(defined(a, at), right)
+        }
+        ExprKind::In(a, b) => both(defined(a, at), defined(b, at)),
+        ExprKind::Unary(_, x) | ExprKind::Member(x, _) | ExprKind::Len(x) | ExprKind::IsNil(x) => {
+            defined(x, at)
+        }
+        ExprKind::Old(_) => Some(format!("{} # <<>>", old(e, at))),
+        ExprKind::Quant {
+            var, lo, hi, body, ..
+        } => {
+            let range = format!("{}..{}", tr(lo, at), tr(hi, at));
+            let inner = defined(body, at).map(|d| format!("(\\A q_{var} \\in {range} : {d})"));
+            both(both(defined(lo, at), defined(hi, at)), inner)
+        }
+        ExprKind::QuantKeys { var, map, body, .. } => {
+            let keys = format!("Keys({}, {})", tr(map, at), at.hp);
+            let inner = defined(body, at).map(|d| format!("(\\A q_{var} \\in {keys} : {d})"));
+            both(defined(map, at), inner)
+        }
+        ExprKind::Int(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Nil
+        | ExprKind::Field(_)
+        | ExprKind::Constant(..)
+        | ExprKind::Var(_)
+        | ExprKind::Param(_)
+        | ExprKind::Result(..) => None,
+    }
+}
+
+/// Where the frame keeps the value of an `old`: `<<v>>`, or `<<>>` if it had
+/// none when the call started.
+fn old(e: &CExpr, at: &At) -> String {
+    let k = at.olds.iter().position(|x| *x == e.span.0);
+    format!("fr[c].o[{}]", k.expect("collected with `olds`") + 1)
+}
+
+fn tr(e: &CExpr, at: &At) -> String {
+    let (st, hp) = (at.st, at.hp);
     match &e.kind {
         ExprKind::Int(i) => int_lit(*i),
         ExprKind::Bool(true) => "TRUE".into(),
         ExprKind::Bool(false) => "FALSE".into(),
         ExprKind::Str(s) => value(&Value::String(s.clone())),
         ExprKind::Nil => "\"nil\"".into(),
-        ExprKind::Member(b, name) => format!("{}.{name}", contract_expr(b)),
-        ExprKind::Field(f) => format!("st.{f}"),
+        ExprKind::Member(b, name) => format!("{}.{name}", tr(b, at)),
+        ExprKind::Field(f) => format!("{st}.{f}"),
         ExprKind::Constant(_, v) => value(v),
         ExprKind::Var(v) => format!("q_{v}"),
+        ExprKind::Param(p) => format!("{}{p}", at.param),
+        ExprKind::Result(_, i) => format!("{}{}", at.result, i + 1),
+        ExprKind::Old(_) => format!("{}[1]", old(e, at)),
         ExprKind::Index(b, i) if matches!(b.ty, Ty::Map(..)) => {
-            let (m, k) = (contract_expr(b), contract_expr(i));
+            let (m, k) = (tr(b, at), tr(i, at));
             let Ty::Map(_, _, zero) = &b.ty else {
                 unreachable!()
             };
             format!(
-                "(IF {k} \\in Keys({m}, hp) THEN hp[{m}.a][1][{k}] ELSE {})",
+                "(IF {k} \\in Keys({m}, {hp}) THEN {hp}[{m}.a][1][{k}] ELSE {})",
                 value(zero)
             )
         }
         ExprKind::Len(m) if matches!(m.ty, Ty::Map(..)) => {
-            format!("Cardinality(Keys({}, hp))", contract_expr(m))
+            format!("Cardinality(Keys({}, {hp}))", tr(m, at))
         }
-        ExprKind::In(k, m) => format!("({} \\in Keys({}, hp))", contract_expr(k), contract_expr(m)),
+        ExprKind::In(k, m) => format!("({} \\in Keys({}, {hp}))", tr(k, at), tr(m, at)),
         ExprKind::QuantKeys {
             forall,
             var,
             map,
             body,
         } => format!(
-            "({} q_{var} \\in Keys({}, hp) : {})",
+            "({} q_{var} \\in Keys({}, {hp}) : {})",
             if *forall { "\\A" } else { "\\E" },
-            contract_expr(map),
-            contract_expr(body)
+            tr(map, at),
+            tr(body, at)
         ),
         ExprKind::Index(b, i) if matches!(b.ty, Ty::Slice(_)) => {
-            let s = contract_expr(b);
-            format!("hp[{s}.a][{s}.o + {} + 1]", contract_expr(i))
+            let s = tr(b, at);
+            format!("{hp}[{s}.a][{s}.o + {} + 1]", tr(i, at))
         }
-        ExprKind::Index(b, i) => format!("{}[{}]", contract_expr(b), contract_expr(i)),
-        ExprKind::Len(x) => format!("{}.n", contract_expr(x)),
-        ExprKind::IsNil(x) => format!("({}.a = 0)", contract_expr(x)),
-        ExprKind::Unary(UnaryOp::Neg, x) => format!("(-{})", contract_expr(x)),
-        ExprKind::Unary(UnaryOp::Not, x) => format!("(~{})", contract_expr(x)),
+        ExprKind::Index(b, i) => format!("{}[{}]", tr(b, at), tr(i, at)),
+        ExprKind::Len(x) => format!("{}.n", tr(x, at)),
+        ExprKind::IsNil(x) => format!("({}.a = 0)", tr(x, at)),
+        ExprKind::Unary(UnaryOp::Neg, x) => format!("(-{})", tr(x, at)),
+        ExprKind::Unary(UnaryOp::Not, x) => format!("(~{})", tr(x, at)),
         ExprKind::Binary(op, l, r) => {
-            let (a, b) = (contract_expr(l), contract_expr(r));
+            let (a, b) = (tr(l, at), tr(r, at));
             match op {
                 BinaryOp::Add => format!("({a} + {b})"),
                 BinaryOp::Sub => format!("({a} - {b})"),
@@ -2351,9 +2599,9 @@ pub fn contract_expr(e: &CExpr) -> String {
         } => format!(
             "({} q_{var} \\in {}..{} : {})",
             if *forall { "\\A" } else { "\\E" },
-            contract_expr(lo),
-            contract_expr(hi),
-            contract_expr(body)
+            tr(lo, at),
+            tr(hi, at),
+            tr(body, at)
         ),
     }
 }
