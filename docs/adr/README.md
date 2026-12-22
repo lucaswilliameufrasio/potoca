@@ -19,3 +19,4 @@ record that supersedes the old one.
 | [0011](0011-static-calls-are-inlined.md) | Static calls are inlined by the frontend, with call stacks | Accepted |
 | [0012](0012-bounded-collections.md) | Slices and maps are references into a bounded heap | Accepted |
 | [0013](0013-strings-structs-and-errors.md) | Strings, structs and wrapped errors as values | Accepted |
+| [0014](0014-action-contracts.md) | Preconditions and postconditions of actions, with vacuity checks | Accepted |
