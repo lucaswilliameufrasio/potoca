@@ -105,6 +105,40 @@ fn inlined_calls_keep_one_shared_access_per_step() {
     assert!(g.tla.contains("chg |-> FALSE, call |-> 1]"));
 }
 
+const VALUES: &str = r#"
+version: 1
+target: { language: go, package: ./values/buggy, type: Desk }
+initial:
+  Status: open
+  Quota: { Tier: "é", Max: 2 }
+actions:
+  - name: Place
+    params: { n: { values: [1] } }
+  - name: SetQuota
+    params: { tier: { values: [basic] }, max: { values: [1] } }
+  - Snapshot
+model: { callers: 2 }
+invariants:
+  - name: KnownTier
+    assert: 'Quota.Tier == "basic" || Quota.Tier == "é"'
+"#;
+
+#[test]
+fn struct_copies_take_one_step_per_field() {
+    let g = model("values", VALUES);
+    insta::assert_snapshot!("values_tla", g.tla);
+    let mut writes = 0;
+    for step in g.tla.split("\n\n").filter(|s| s.starts_with("S_")) {
+        let reads = step.matches(" = st.").count();
+        let w = step.matches("nst == [st EXCEPT").count();
+        let locks = step.matches("locks' = [locks EXCEPT").count();
+        assert!(reads + w + locks <= 1, "{step}");
+        writes += step.matches("nst == [st EXCEPT !.Quota.").count();
+    }
+    // Tier, Max and Used in SetQuota, and Used in Place.
+    assert_eq!(writes, 4);
+}
+
 #[test]
 fn generation_is_deterministic() {
     assert_eq!(model("payment", PAYMENT).tla, model("payment", PAYMENT).tla);

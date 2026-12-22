@@ -1,0 +1,21 @@
+version: 1
+description: "An order desk with a string status, a nested struct and wrapped errors."
+target: { language: go, package: ./values/correct, type: Desk }
+initial:
+  Status: open
+  Quota: { Tier: basic, Max: 2 }
+actions:
+  - name: Place
+    params: { n: { range: [1, 2] } }
+  - name: SetQuota
+    params: { tier: { values: [basic, gold] }, max: { values: [1] } }
+  - Close
+  - Snapshot
+model: { callers: 2 }
+invariants:
+  - name: KnownStatus
+    assert: 'Status == "open" || Status == Closed'
+  - name: WithinQuota
+    assert: "Quota.Used <= Quota.Max"
+  - name: KnownTier
+    assert: 'Quota.Tier == "basic" || Quota.Tier == "gold"'

@@ -63,6 +63,6 @@ examples-tickets: build
 examples-subset: build
 	-./target/release/potoca -C examples/subset verify --conformance > target/examples-subset.txt
 	cat target/examples-subset.txt
-	grep -q '4 contract(s): 1 MODEL_CHECKED, 1 BOUNDED_VERIFIED, 2 VIOLATED' target/examples-subset.txt
+	grep -q '8 contract(s): 2 MODEL_CHECKED, 3 BOUNDED_VERIFIED, 3 VIOLATED' target/examples-subset.txt
 
 check: fmt-check lint go-check rust-examples test

@@ -1,0 +1,22 @@
+version: 1
+description: "Corners of strings, structs and errors, for the differential test (no interesting invariant)."
+target: { language: go, package: ./values/semantics, type: Board }
+initial:
+  Shape: { Name: "é", Trail: [{ X: 1 }, { Y: 2 }] }
+actions:
+  - name: Rename
+    params: { s: { values: ["", "é", "é\n\"\\u{e9}", "nil", "a, b}"] } }
+  - name: Move
+    params: { dx: { range: [0, 1] } }
+  - name: Commit
+    params: { dx: { range: [0, 1] } }
+  - Swap
+  - Reset
+  - ByValue
+  - Grow
+  - Tag
+model: { max_calls: 2 }
+invariants:
+  - name: Small
+    assert: "Shape.At.X <= 2"
+checks: { vacuity: false }

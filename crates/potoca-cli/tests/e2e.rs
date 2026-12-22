@@ -413,14 +413,46 @@ fn a_panic_in_a_callee_names_the_call_stack() {
     assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
 }
 
-#[test]
-fn call_semantics_match_compiled_go() {
+fn semantics_match_compiled_go(contract: &str) {
     if !ready() {
         return;
     }
-    let (code, rs) = json_in(subset(), &["verify", "calls-semantics", "--conformance"]);
+    let (code, rs) = json_in(subset(), &["verify", contract, "--conformance"]);
     assert_eq!(code, 0, "{}", rs[0]);
     assert_eq!(prop(&rs[0], "Conformance")["status"], "PROPERTY_TESTED");
     // Bounded by max_calls: never reported as exhaustive.
     assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED");
+}
+
+#[test]
+fn call_semantics_match_compiled_go() {
+    semantics_match_compiled_go("calls-semantics");
+}
+
+#[test]
+fn value_semantics_match_compiled_go() {
+    semantics_match_compiled_go("values-semantics");
+}
+
+#[test]
+fn error_semantics_match_compiled_go() {
+    semantics_match_compiled_go("values-errors");
+}
+
+#[test]
+fn defects_in_strings_and_structs_are_found() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "values-buggy", "--conformance"]);
+    assert_eq!(code, 1);
+    let r = &rs[0];
+    for name in ["KnownStatus", "UsedIsWhatWasSold"] {
+        let p = prop(r, name);
+        assert_eq!(p["status"], "VIOLATED", "{p}");
+        assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+    }
+    // The unlocked struct copy.
+    assert_eq!(prop(r, "NoDataRace")["status"], "VIOLATED");
+    assert_eq!(prop(r, "Conformance")["status"], "PROPERTY_TESTED");
 }

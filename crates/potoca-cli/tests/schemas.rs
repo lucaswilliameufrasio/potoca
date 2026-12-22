@@ -23,9 +23,10 @@ fn yaml(path: &Path) -> Value {
 #[test]
 fn example_contracts_match_the_schema() {
     let s = schema("contract.schema.json");
-    let dir = root().join("examples/tickets/.potoca/contracts");
     let mut n = 0;
-    for e in std::fs::read_dir(dir).unwrap() {
+    let dirs =
+        ["tickets", "subset"].map(|d| root().join("examples").join(d).join(".potoca/contracts"));
+    for e in dirs.iter().flat_map(|d| std::fs::read_dir(d).unwrap()) {
         let p = e.unwrap().path();
         if p.to_string_lossy().ends_with(".proof.yaml") {
             let v = yaml(&p);
@@ -34,7 +35,7 @@ fn example_contracts_match_the_schema() {
             n += 1;
         }
     }
-    assert!(n >= 10);
+    assert!(n >= 18, "{n}");
 }
 
 #[test]
