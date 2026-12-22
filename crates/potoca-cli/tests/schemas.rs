@@ -35,7 +35,7 @@ fn example_contracts_match_the_schema() {
             n += 1;
         }
     }
-    assert!(n >= 29, "{n}");
+    assert!(n >= 33, "{n}");
 }
 
 #[test]

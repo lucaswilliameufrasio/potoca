@@ -1,0 +1,21 @@
+version: 1
+description: "With two callers, a postcondition can only say what no other call can undo."
+target: { language: go, package: ./ensures/correct, type: Shelf }
+actions:
+  - name: Put
+    params: { bin: { range: [0, 1] }, n: { range: [1, 2] } }
+    ensures:
+      - name: PutReportsAFullBin
+        assert: "result1 == ErrFull => result0 > Room - n"
+  - name: Take
+    params: { bin: { range: [0, 2] } }
+    requires: "bin < NumBins"
+    ensures:
+      - name: TakeReturnsAtMostABin
+        assert: "0 <= result && result <= Room"
+      - name: TakeLeavesNothing
+        assert: "Bins[bin] == 0"
+model: { callers: 2 }
+invariants:
+  - name: TotalIsTheSum
+    assert: "Total == Bins[0] + Bins[1]"

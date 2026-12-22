@@ -198,6 +198,32 @@ fn map_iterations_choose_the_next_key() {
     }
 }
 
+const ENSURES: &str = r#"
+version: 1
+target: { language: go, package: ./ensures/correct, type: Shelf }
+actions:
+  - name: Put
+    params: { bin: { range: [0, 2] }, n: { range: [1, 2] } }
+    ensures:
+      - name: PutAdds
+        assert: "result1 == nil => result0 == old(Bins[bin]) + n"
+  - name: Take
+    params: { bin: { range: [0, 2] } }
+    requires: "bin < NumBins"
+    ensures:
+      - name: TakeReturnsWhatItRemoved
+        assert: "result == old(Bins[bin]) && Bins[bin] == 0"
+"#;
+
+#[test]
+fn conditions_of_actions() {
+    let g = model("ensures", ENSURES);
+    insta::assert_snapshot!("ensures_tla", g.tla);
+    // TLC skips states that are equal under the view, so it must have `bad`.
+    let view = g.tla.lines().find(|l| l.starts_with("View ==")).unwrap();
+    assert!(view.contains(", bad>>"), "{view}");
+}
+
 const SYNC: &str = r#"
 version: 1
 target: { language: go, package: ./sync/buggy, type: Cache }

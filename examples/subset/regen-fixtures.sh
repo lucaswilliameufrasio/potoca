@@ -21,3 +21,4 @@ compact ./maps/semantics SelfCheck $crates/potoca-ir/tests/fixtures/maps-selfche
 extract ./maps/buggy Registry $crates/potoca-tlaplus/tests/fixtures/maps.ir.json Acquire,Expire,Owner
 compact ./sync/semantics Gauge $crates/potoca-ir/tests/fixtures/sync.ir.json
 extract ./sync/buggy Cache $crates/potoca-tlaplus/tests/fixtures/sync.ir.json Set,Get,Enter,Reset
+extract ./ensures/correct Shelf $crates/potoca-tlaplus/tests/fixtures/ensures.ir.json Put,Take

@@ -534,6 +534,59 @@ fn defects_with_reader_locks_and_atomics_are_found() {
     }
 }
 
+#[test]
+fn broken_postconditions_are_found_and_confirmed() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "ensures-buggy", "--conformance"]);
+    assert_eq!(code, 1);
+    for name in [
+        "PutReportsTheBin",
+        "PutRejectsUnknownBins",
+        "TakeReturnsWhatItRemoved",
+        "FreeCountsTheRoom",
+        "SetLimitSwaps",
+    ] {
+        let p = prop(&rs[0], name);
+        assert_eq!(p["status"], "VIOLATED", "{p}");
+        assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+    }
+    // The state between calls is right, which is all an invariant sees.
+    assert_eq!(prop(&rs[0], "TotalIsTheSum")["status"], "MODEL_CHECKED");
+    assert_eq!(prop(&rs[0], "Conformance")["status"], "PROPERTY_TESTED");
+    let text = rs[0]["assumptions"].to_string();
+    assert!(text.contains("Take only when `bin < NumBins`"), "{text}");
+}
+
+#[test]
+fn postconditions_that_check_nothing_are_not_a_pass() {
+    if !ready() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("vacuous.proof.yaml");
+    std::fs::write(
+        &f,
+        "version: 1\ntarget: { language: go, package: ./ensures/correct, type: Shelf }\nactions:\n  - name: Take\n    params: { bin: { range: [0, 1] } }\n    requires: bin > 1\n    ensures:\n      - { name: Never, assert: result == 7 }\n  - name: Free\n    ensures:\n      - { name: Impossible, assert: 'result > 100 => Total == 7' }\n      - { name: Useful, assert: result == 4 }\n",
+    )
+    .unwrap();
+    let (code, rs) = json_in(subset(), &["verify", f.to_str().unwrap()]);
+    assert_eq!(code, 2, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "INCONCLUSIVE");
+    for name in [
+        "ActionCalled(Take)",
+        "PostconditionRelevant(Never)",
+        "PostconditionRelevant(Impossible)",
+    ] {
+        assert_eq!(prop(&rs[0], name)["status"], "INCONCLUSIVE");
+    }
+    let text = rs[0]["properties"].to_string();
+    assert!(!text.contains("PostconditionRelevant(Useful)"), "{text}");
+    // Free never changes state, but there is something to verify about it.
+    assert!(!text.contains("ActionEffective"), "{text}");
+}
+
 /// A property that only holds for one order of a map iteration is violated,
 /// and the replay finds that order in compiled Go.
 #[test]
