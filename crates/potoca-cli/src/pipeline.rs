@@ -181,41 +181,48 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
         "{}.{} ({})",
         parsed.target.package, parsed.target.type_name, parsed.target.language
     );
-    if parsed.target.language != "go" {
+    if parsed.target.language != "go" && parsed.target.language != "rust" {
         return Err(fail(
             Status::Unsupported,
             &name,
             &target,
             format!(
-                "language `{}` has no frontend yet (V0.1 supports go)",
+                "language `{}` has no frontend yet (supported: go, rust)",
                 parsed.target.language
             ),
         ));
     }
-    let frontend = env
-        .frontend
-        .as_ref()
-        .map_err(|e| fail(Status::Error, &name, &target, e.clone()))?;
-    let root = &env.project.root;
-    crate::discover::from_root(root, root, &parsed.target.package)
-        .map_err(|e| invalid(&name, &target, e, vec![]))?;
+    if parsed.target.language != "rust" {
+        let root = &env.project.root;
+        crate::discover::from_root(root, root, &parsed.target.package)
+            .map_err(|e| invalid(&name, &target, e, vec![]))?;
+    }
     let actions: Vec<String> = parsed
         .actions
         .iter()
         .map(|a| a.name().to_string())
         .collect();
-    let module = frontend
-        .extract(
-            &env.project.root,
-            &parsed.target.package,
-            &parsed.target.type_name,
-            &actions,
-            None,
-        )
-        .map_err(|e| match e {
-            potoca_go::GoError::Target(why) => invalid(&name, &target, why, vec![]),
-            e => fail(Status::Error, &name, &target, e.to_string()),
-        })?;
+    let module = if parsed.target.language == "rust" {
+        extract_rust(env, &parsed, &actions)
+            .map_err(|e| fail(Status::Error, &name, &target, e))?
+    } else {
+        let frontend = env
+            .frontend
+            .as_ref()
+            .map_err(|e| fail(Status::Error, &name, &target, e.clone()))?;
+        frontend
+            .extract(
+                &env.project.root,
+                &parsed.target.package,
+                &parsed.target.type_name,
+                &actions,
+                None,
+            )
+            .map_err(|e| match e {
+                potoca_go::GoError::Target(why) => invalid(&name, &target, why, vec![]),
+                e => fail(Status::Error, &name, &target, e.to_string()),
+            })?
+    };
     let diags = module_diagnostics(&module, &actions);
     let unsupported: Vec<String> = module
         .procedures
@@ -226,7 +233,7 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
     if !unsupported.is_empty() {
         let id = result_id(&rel, &text, &module.source_hash, &env.tlc_fingerprint);
         let msg = format!(
-            "action(s) {} use Go constructs outside the supported subset; nothing was verified (see diagnostics)",
+            "action(s) {} use constructs outside the supported subset; nothing was verified (see diagnostics)",
             unsupported.join(", ")
         );
         return Err(PrepareError::Result(Box::new(bare_result(
@@ -299,12 +306,45 @@ fn describe_domain(d: &potoca_contracts::Domain) -> String {
     s
 }
 
+fn extract_rust(env: &Env, parsed: &ContractFile, actions: &[String]) -> Result<Module, String> {
+    let binary =
+        potoca_rust::locate_frontend(env.project.config.rust.frontend.as_deref().map(Path::new))
+            .map_err(|e| e.to_string())?;
+    let profile = env.project.config.rust.profile.clone();
+    if profile != "debug" && profile != "release" {
+        return Err(format!(
+            "rust.profile must be debug or release, not `{profile}`"
+        ));
+    }
+    let fe = potoca_rust::Frontend::new(
+        binary,
+        Duration::from_secs(env.project.config.rust.timeout_seconds),
+        profile,
+        env.allow_exec,
+    );
+    fe.extract(
+        &env.project.root,
+        &parsed.target.package,
+        &parsed.target.type_name,
+        actions,
+    )
+    .map_err(|e| e.to_string())
+}
+
 pub fn assumptions(p: &Prepared) -> Vec<String> {
     let r = &p.resolved;
-    let mut a = vec![format!(
-        "Verdicts are about a model extracted from {}.{} by the Go frontend (IR protocol v{}); they carry over to the implementation for the supported Go subset (docs/go-subset.md).",
-        p.module.package, p.module.state.name, p.module.protocol_version
-    )];
+    let rust = p.parsed.target.language == "rust";
+    let mut a = vec![if rust {
+        format!(
+            "Verdicts are about a model extracted from {}.{} by the Rust frontend (IR protocol v{}); they carry over to the implementation for the supported Rust subset (docs/rust-subset.md).",
+            p.module.package, p.module.state.name, p.module.protocol_version
+        )
+    } else {
+        format!(
+            "Verdicts are about a model extracted from {}.{} by the Go frontend (IR protocol v{}); they carry over to the implementation for the supported Go subset (docs/go-subset.md).",
+            p.module.package, p.module.state.name, p.module.protocol_version
+        )
+    }];
     if r.callers == 1 {
         a.push("Calls never overlap: the value is used by one goroutine at a time (or guarded by the caller). Concurrency was not explored; set model.callers to explore it.".into());
     } else {
@@ -362,16 +402,35 @@ pub fn assumptions(p: &Prepared) -> Vec<String> {
         a.push("Data races were not checked: the contract sets checks.no_data_race to false. If the code has one, Go may do more than the interleavings explored.".into());
     }
     a.push("Contract invariants are checked between calls (no call in progress) and before any crash; built-in properties are checked in every state.".into());
-    a.push("Integers follow Go's fixed-width semantics; a value outside TLC's 32-bit range stops the run with an INCONCLUSIVE verdict.".into());
-    if r.actions.iter().any(|act| {
-        p.module
-            .procedure(&act.name)
-            .is_some_and(|pr| pr.defers_effects)
-    }) {
-        a.push("A panic stops the model at once. Deferred calls that Go would still run while the panic unwinds are not explored.".into());
+    if rust {
+        a.push(
+            "Integers follow Rust's fixed-width semantics for the profile named below; a value outside TLC's 32-bit range stops the run with an INCONCLUSIVE verdict.".into(),
+        );
+        let profile = p
+            .module
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "rust.assumption.profile")
+            .map(|d| d.message.clone())
+            .unwrap_or_else(|| "debug".into());
+        a.push(format!(
+            "Assumed Rust profile: {profile}. Debug panics on overflow, division by zero and out-of-range indexes; release wraps overflow and still panics on division by zero and out-of-range indexes."
+        ));
+    } else {
+        a.push("Integers follow Go's fixed-width semantics; a value outside TLC's 32-bit range stops the run with an INCONCLUSIVE verdict.".into());
+        if r.actions.iter().any(|act| {
+            p.module
+                .procedure(&act.name)
+                .is_some_and(|pr| pr.defers_effects)
+        }) {
+            a.push("A panic stops the model at once. Deferred calls that Go would still run while the panic unwinds are not explored.".into());
+        }
     }
     for d in &p.module.diagnostics {
-        if d.code.starts_with("go.assumption") {
+        if d.code == "rust.assumption.profile" {
+            continue;
+        }
+        if d.code.starts_with("go.assumption") || d.code.starts_with("rust.assumption") {
             a.push(d.message.clone());
         }
     }
@@ -432,7 +491,11 @@ fn trace_state_values(
     m: &Module,
 ) -> Option<BTreeMap<String, potoca_ir::Value>> {
     let last = cx.steps.last().map(|s| &s.state).unwrap_or(&cx.initial);
-    potoca_go::harness::parse_state(&last.fields, m)
+    if m.language == "rust" {
+        potoca_rust::harness::parse_state(&last.fields, m)
+    } else {
+        potoca_go::harness::parse_state(&last.fields, m)
+    }
 }
 
 /// Calls overlap and the contract turned the race check off.
@@ -668,7 +731,7 @@ fn check_properties(
                             }
                         }
                         if let PropertyKind::Builtin(b) = &prop.kind {
-                            message = Some(builtin_message(b, &cx));
+                            message = Some(builtin_message(b, &cx, &p.parsed.target.language));
                         }
                         results.push(prop_result(p, prop, Status::Violated, message, Some(cx)));
                     }
@@ -723,7 +786,7 @@ fn check_properties(
 /// anything. Not an identifier, so no property of a contract has this name.
 const BOUND: &str = "model.max_len";
 
-fn builtin_message(name: &str, cx: &Counterexample) -> String {
+fn builtin_message(name: &str, cx: &Counterexample, language: &str) -> String {
     let last = cx.steps.last();
     match name {
         "NoPanic" => match last.and_then(|s| s.returned.as_ref()).and_then(|r| r.first()) {
@@ -742,6 +805,9 @@ fn builtin_message(name: &str, cx: &Counterexample) -> String {
             }
             None => "a call can panic".into(),
         },
+        "NoOverflow" if language == "rust" => {
+            "an integer operation overflows (the assumed Rust profile is recorded in the result assumptions)".into()
+        }
         "NoOverflow" => "an integer operation overflows (Go wraps silently)".into(),
         "NoDeadlock" => "every running call is blocked on a mutex or a wait group".into(),
         "NoLockLeak" => "a call returned while still holding a mutex".into(),

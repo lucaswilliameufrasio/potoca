@@ -1,6 +1,6 @@
 //! Replay a model counterexample on the real implementation.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use potoca_core::{Counterexample, Replay};
@@ -70,7 +70,11 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
     }
     if property == "NoOverflow" {
         return Replay::NotReplayable {
-            reason: "Go wraps integer overflow silently, so a test cannot observe the overflow itself; the model trace shows the operation".into(),
+            reason: if p.parsed.target.language == "rust" {
+                "overflow is a panic in debug and a silent wrap in release; the model trace shows the operation, and a panic is replayed through NoPanic".into()
+            } else {
+                "Go wraps integer overflow silently, so a test cannot observe the overflow itself; the model trace shows the operation".into()
+            },
         };
     }
     // Go picks the order of a map iteration at random: run the calls often
@@ -81,18 +85,10 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
     });
     let tries = if iterates { MAP_ORDER_TRIES } else { 1 };
     let timeout = Duration::from_secs(env.project.config.execution.timeout_seconds.max(1));
-    let runs = match harness::run(
-        &p.module,
-        &env.project.root,
-        &p.resolved.initial,
-        &vec![calls.clone(); tries],
-        timeout,
-    ) {
+    let runs = match run_implementation(env, p, &vec![calls.clone(); tries], timeout) {
         Ok(r) => r,
         Err(e) => {
-            return Replay::NotRun {
-                reason: e.to_string(),
-            };
+            return Replay::NotRun { reason: e };
         }
     };
     if !iterates {
@@ -129,7 +125,7 @@ fn judge(
     property: &str,
     cx: &Counterexample,
     calls: &[Call],
-    run: &harness::SequenceRun,
+    run: &ImplRun,
 ) -> Replay {
     // Model states after each completed call.
     let model_after: Vec<(&str, Option<&std::collections::BTreeMap<String, String>>)> = cx
@@ -219,7 +215,7 @@ fn judge(
             reason: format!("no replay check for property {property}"),
         };
     };
-    let Some(state) = harness::parse_state(&last.state, &p.module) else {
+    let Some(state) = parse_impl_state(&last.state, p) else {
         return Replay::NotRun {
             reason: "could not read the implementation's final state".into(),
         };
@@ -264,7 +260,7 @@ fn judge_ensures(
     p: &Prepared,
     e: &potoca_contracts::ResolvedInvariant,
     calls: &[Call],
-    run: &harness::SequenceRun,
+    run: &ImplRun,
 ) -> Replay {
     use potoca_contracts::expr;
     let unreadable = || {
@@ -286,8 +282,8 @@ fn judge_ensures(
         let results = proc.results.iter().zip(&obs.ret);
         Some((
             names.zip(call.args.iter().cloned()).collect::<Vec<_>>(),
-            harness::parse_state(before, &p.module)?,
-            harness::parse_state(&obs.state, &p.module)?,
+            parse_impl_state(before, p)?,
+            parse_impl_state(&obs.state, p)?,
             results
                 .map(|(ty, v)| text_value(v, ty, &p.module))
                 .collect::<Option<Vec<_>>>()?,
@@ -338,4 +334,95 @@ fn judge_ensures(
 
 fn show(v: &Value) -> String {
     v.to_string()
+}
+
+struct ImplRun {
+    initial: BTreeMap<String, String>,
+    calls: Vec<ImplObs>,
+}
+
+struct ImplObs {
+    ret: Vec<String>,
+    panic: Option<String>,
+    state: BTreeMap<String, String>,
+}
+
+fn parse_impl_state(
+    obs: &BTreeMap<String, String>,
+    p: &Prepared,
+) -> Option<BTreeMap<String, Value>> {
+    if p.parsed.target.language == "rust" {
+        potoca_rust::harness::parse_state(obs, &p.module)
+    } else {
+        harness::parse_state(obs, &p.module)
+    }
+}
+
+fn run_implementation(
+    env: &Env,
+    p: &Prepared,
+    seqs: &[Vec<Call>],
+    timeout: Duration,
+) -> Result<Vec<ImplRun>, String> {
+    if p.parsed.target.language == "rust" {
+        let rust_seqs: Vec<Vec<potoca_rust::harness::Call>> = seqs
+            .iter()
+            .map(|seq| {
+                seq.iter()
+                    .map(|c| potoca_rust::harness::Call {
+                        method: c.method.clone(),
+                        args: c.args.clone(),
+                    })
+                    .collect()
+            })
+            .collect();
+        let runs = potoca_rust::harness::run(
+            &p.module,
+            &env.project.root,
+            &p.resolved.initial,
+            &rust_seqs,
+            timeout,
+            &env.project.config.rust.profile,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(runs
+            .into_iter()
+            .map(|r| ImplRun {
+                initial: r.initial,
+                calls: r
+                    .calls
+                    .into_iter()
+                    .map(|o| ImplObs {
+                        ret: o.ret,
+                        panic: o.panic,
+                        state: o.state,
+                    })
+                    .collect(),
+            })
+            .collect())
+    } else {
+        let runs = harness::run(
+            &p.module,
+            &env.project.root,
+            &p.resolved.initial,
+            seqs,
+            timeout,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(runs
+            .into_iter()
+            .map(|r| ImplRun {
+                initial: r.initial,
+                calls: r
+                    .calls
+                    .into_iter()
+                    .map(|o| ImplObs {
+                        ret: o.ret,
+                        panic: o.panic,
+                        state: o.state,
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
 }

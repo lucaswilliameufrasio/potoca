@@ -554,9 +554,9 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
         file: file.into(),
         message,
     };
-    if c.target.language != "go" {
+    if c.target.language != "go" && c.target.language != "rust" {
         return Err(invalid(format!(
-            "target language `{}` is not supported yet (supported: go)",
+            "target language `{}` is not supported yet (supported: go, rust)",
             c.target.language
         )));
     }

@@ -19,6 +19,8 @@ pub struct Config {
     pub backends: Backends,
     #[serde(default)]
     pub go: GoConfig,
+    #[serde(default)]
+    pub rust: RustConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,6 +199,33 @@ impl Default for GoConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RustConfig {
+    #[serde(default)]
+    pub frontend: Option<String>,
+    #[serde(default = "default_go_timeout")]
+    pub timeout_seconds: u64,
+    /// `debug` (overflow panics) or `release` (overflow wraps). Recorded in
+    /// every Rust verdict.
+    #[serde(default = "default_rust_profile")]
+    pub profile: String,
+}
+
+fn default_rust_profile() -> String {
+    "debug".into()
+}
+
+impl Default for RustConfig {
+    fn default() -> Self {
+        RustConfig {
+            frontend: None,
+            timeout_seconds: default_go_timeout(),
+            profile: default_rust_profile(),
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -205,6 +234,7 @@ impl Default for Config {
             execution: Execution::default(),
             backends: Backends::default(),
             go: GoConfig::default(),
+            rust: RustConfig::default(),
         }
     }
 }
@@ -213,6 +243,7 @@ impl Default for Config {
 #[derive(Debug, Default)]
 pub struct Programs {
     pub frontend: Option<PathBuf>,
+    pub rust_frontend: Option<PathBuf>,
     pub java: Option<PathBuf>,
     pub jar: Option<PathBuf>,
 }
@@ -236,6 +267,11 @@ impl Project {
                 &self.config.go.frontend,
                 "POTOCA_GO_FRONTEND",
             ),
+            (
+                "rust.frontend",
+                &self.config.rust.frontend,
+                "POTOCA_RUST_FRONTEND",
+            ),
             ("backends.tlc.java", &tlc.java, "JAVA_HOME"),
             ("backends.tlc.jar", &tlc.jar, "POTOCA_TLC_JAR"),
         ];
@@ -247,6 +283,7 @@ impl Project {
         let path = |v: &Option<String>| v.as_ref().map(|v| self.root.join(v));
         Ok(Programs {
             frontend: path(&self.config.go.frontend),
+            rust_frontend: path(&self.config.rust.frontend),
             java: path(&tlc.java),
             jar: path(&tlc.jar),
         })
@@ -388,4 +425,8 @@ sandbox = "auto"
 
 [go]
 timeout_seconds = 180
+
+[rust]
+timeout_seconds = 180
+profile = "debug"
 "#;

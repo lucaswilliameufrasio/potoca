@@ -24,8 +24,8 @@ fn yaml(path: &Path) -> Value {
 fn example_contracts_match_the_schema() {
     let s = schema("contract.schema.json");
     let mut n = 0;
-    let dirs =
-        ["tickets", "subset"].map(|d| root().join("examples").join(d).join(".potoca/contracts"));
+    let dirs = ["tickets", "subset", "tickets-rust"]
+        .map(|d| root().join("examples").join(d).join(".potoca/contracts"));
     for e in dirs.iter().flat_map(|d| std::fs::read_dir(d).unwrap()) {
         let p = e.unwrap().path();
         if p.to_string_lossy().ends_with(".proof.yaml") {
@@ -44,7 +44,7 @@ fn contract_schema_rejects_mistakes() {
     let bad = [
         "version: 2\ntarget: {language: go, package: ., type: T}\nactions: [A]\n",
         "version: 1\ntarget: {language: go, package: ., type: T}\nactions: []\n",
-        "version: 1\ntarget: {language: rust, package: ., type: T}\nactions: [A]\n",
+        "version: 1\ntarget: {language: python, package: ., type: T}\nactions: [A]\n",
         "version: 1\ntarget: {language: go, package: ., type: T}\nactions: [A]\nmodel: {callers: 9}\n",
         "version: 1\ntarget: {language: go, package: ., type: T}\nactions: [{name: A, params: {x: {}}}]\n",
         "version: 1\ntarget: {language: go, package: ., type: T}\nactions: [A]\nextra: 1\n",
@@ -65,6 +65,7 @@ fn configs_match_the_schema() {
     for text in [
         &template[start..end],
         &std::fs::read_to_string(root().join("examples/tickets/potoca.toml")).unwrap(),
+        &std::fs::read_to_string(root().join("examples/tickets-rust/potoca.toml")).unwrap(),
     ] {
         let t: toml::Value = toml::from_str(text).unwrap();
         let v = serde_json::to_value(t).unwrap();

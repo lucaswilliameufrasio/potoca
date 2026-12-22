@@ -27,6 +27,11 @@ pub fn run(env: &Env, file: &Path, max: Option<usize>, min_score: u32) -> Result
             return Err(Failure(r.exit_code() as u8, why));
         }
     };
+    if prep.parsed.target.language != "go" {
+        return Err(tool(
+            "mutation testing currently supports Go contracts only".into(),
+        ));
+    }
     let tlc_cfg = env.tlc.as_ref().map_err(tool)?;
     let frontend = env.frontend.as_ref().map_err(tool)?;
     let actions: Vec<String> = prep

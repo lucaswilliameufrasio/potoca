@@ -297,13 +297,7 @@ pub fn run(
             ),
         );
     }
-    let runs = match harness::run(
-        &p.module,
-        &env.project.root,
-        &p.resolved.initial,
-        &seqs,
-        timeout,
-    ) {
+    let runs = match run_implementation(env, p, &seqs, timeout) {
         Ok(r) => r,
         Err(e) => {
             return mk(
@@ -476,7 +470,7 @@ fn differs(
     call: &Call,
     after: &State,
     outcome: &Outcome,
-    obs: &harness::Observation,
+    obs: &ImplObs,
     data_fields: &[&str],
 ) -> Option<String> {
     match (outcome, &obs.panic) {
@@ -526,6 +520,83 @@ fn differs(
         let same = matches!((a, b), (Some(a), Some(b)) if harness::matches(a, b));
         (!same).then(|| format!("{f} is {a:?} in the model but {b:?} in the implementation"))
     })
+}
+
+struct ImplRun {
+    calls: Vec<ImplObs>,
+}
+
+struct ImplObs {
+    ret: Vec<String>,
+    panic: Option<String>,
+    state: BTreeMap<String, String>,
+}
+
+fn run_implementation(
+    env: &Env,
+    p: &Prepared,
+    seqs: &[Vec<Call>],
+    timeout: std::time::Duration,
+) -> Result<Vec<ImplRun>, String> {
+    if p.parsed.target.language == "rust" {
+        let rust_seqs: Vec<Vec<potoca_rust::harness::Call>> = seqs
+            .iter()
+            .map(|seq| {
+                seq.iter()
+                    .map(|c| potoca_rust::harness::Call {
+                        method: c.method.clone(),
+                        args: c.args.clone(),
+                    })
+                    .collect()
+            })
+            .collect();
+        let runs = potoca_rust::harness::run(
+            &p.module,
+            &env.project.root,
+            &p.resolved.initial,
+            &rust_seqs,
+            timeout,
+            &env.project.config.rust.profile,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(runs
+            .into_iter()
+            .map(|r| ImplRun {
+                calls: r
+                    .calls
+                    .into_iter()
+                    .map(|o| ImplObs {
+                        ret: o.ret,
+                        panic: o.panic,
+                        state: o.state,
+                    })
+                    .collect(),
+            })
+            .collect())
+    } else {
+        let runs = harness::run(
+            &p.module,
+            &env.project.root,
+            &p.resolved.initial,
+            seqs,
+            timeout,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(runs
+            .into_iter()
+            .map(|r| ImplRun {
+                calls: r
+                    .calls
+                    .into_iter()
+                    .map(|o| ImplObs {
+                        ret: o.ret,
+                        panic: o.panic,
+                        state: o.state,
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
 }
 
 #[cfg(test)]

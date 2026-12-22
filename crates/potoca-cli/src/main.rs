@@ -36,8 +36,8 @@ struct Cli {
     /// Run as if started in this directory.
     #[arg(short = 'C', long, global = true, value_name = "DIR")]
     directory: Option<PathBuf>,
-    /// Run the programs named in potoca.toml (go.frontend, backends.tlc.java,
-    /// backends.tlc.jar). Only for repositories you trust.
+    /// Run the programs named in potoca.toml (go.frontend, rust.frontend,
+    /// backends.tlc.java, backends.tlc.jar). Only for repositories you trust.
     #[arg(long, global = true)]
     trust_project_tools: bool,
     #[command(subcommand)]
@@ -393,48 +393,78 @@ fn doctor(cwd: &Path, trust: bool) -> Result<u8, Failure> {
         line(false, "project tools", e);
         Default::default()
     });
-    match potoca_core::process::which("go") {
-        Some(go) => {
-            let mut cmd = potoca_core::process::command(&go);
-            cmd.arg("version");
-            match potoca_core::process::run(cmd, Duration::from_secs(20), None) {
-                Ok(o) if o.success() => line(true, "go", o.stdout.trim().to_string()),
-                Ok(o) => {
-                    let why = if o.timed_out {
-                        "timed out"
-                    } else {
-                        o.stderr.trim()
-                    };
-                    let what = format!("`{} version` failed: {why}", go.display());
-                    line(false, "go", what);
+    let needs_go = project_needs_language(&p, "go");
+    let needs_rust = project_needs_language(&p, "rust");
+    if needs_go || !needs_rust {
+        match potoca_core::process::which("go") {
+            Some(go) => {
+                let mut cmd = potoca_core::process::command(&go);
+                cmd.arg("version");
+                match potoca_core::process::run(cmd, Duration::from_secs(20), None) {
+                    Ok(o) if o.success() => line(true, "go", o.stdout.trim().to_string()),
+                    Ok(o) => {
+                        let why = if o.timed_out {
+                            "timed out"
+                        } else {
+                            o.stderr.trim()
+                        };
+                        let what = format!("`{} version` failed: {why}", go.display());
+                        line(false, "go", what);
+                    }
+                    Err(e) => line(false, "go", e.to_string()),
                 }
-                Err(e) => line(false, "go", e.to_string()),
             }
+            None => line(
+                false,
+                "go",
+                "not found on PATH (needed to analyse Go code)".into(),
+            ),
         }
-        None => line(
-            false,
-            "go",
-            "not found on PATH (needed to analyse Go code)".into(),
-        ),
+        match potoca_go::locate_frontend(programs.frontend.as_deref()) {
+            Ok(f) => {
+                let fe = potoca_go::Frontend::new(f.clone(), Duration::from_secs(10));
+                match fe.version() {
+                    Ok(v) if v == potoca_ir::PROTOCOL_VERSION => line(
+                        true,
+                        "go frontend",
+                        format!("{} (protocol {v})", f.display()),
+                    ),
+                    Ok(v) => line(
+                        false,
+                        "go frontend",
+                        format!("protocol {v}, expected {}", potoca_ir::PROTOCOL_VERSION),
+                    ),
+                    Err(e) => line(false, "go frontend", e.to_string()),
+                }
+            }
+            Err(e) => line(false, "go frontend", e.to_string()),
+        }
     }
-    match potoca_go::locate_frontend(programs.frontend.as_deref()) {
-        Ok(f) => {
-            let fe = potoca_go::Frontend::new(f.clone(), Duration::from_secs(10));
-            match fe.version() {
-                Ok(v) if v == potoca_ir::PROTOCOL_VERSION => line(
-                    true,
-                    "go frontend",
-                    format!("{} (protocol {v})", f.display()),
-                ),
-                Ok(v) => line(
+    if needs_rust {
+        match potoca_rust::locate_frontend(programs.rust_frontend.as_deref()) {
+            Ok(f) => {
+                let fe = potoca_rust::Frontend::new(
+                    f.clone(),
+                    Duration::from_secs(10),
+                    p.config.rust.profile.clone(),
                     false,
-                    "go frontend",
-                    format!("protocol {v}, expected {}", potoca_ir::PROTOCOL_VERSION),
-                ),
-                Err(e) => line(false, "go frontend", e.to_string()),
+                );
+                match fe.version() {
+                    Ok(v) if v == potoca_ir::PROTOCOL_VERSION => line(
+                        true,
+                        "rust frontend",
+                        format!("{} (protocol {v})", f.display()),
+                    ),
+                    Ok(v) => line(
+                        false,
+                        "rust frontend",
+                        format!("protocol {v}, expected {}", potoca_ir::PROTOCOL_VERSION),
+                    ),
+                    Err(e) => line(false, "rust frontend", e.to_string()),
+                }
             }
+            Err(e) => line(false, "rust frontend", e.to_string()),
         }
-        Err(e) => line(false, "go frontend", e.to_string()),
     }
     match tools::locate_java(programs.java.as_deref()) {
         Some(j) => match tools::java_major(&j) {
@@ -522,6 +552,21 @@ fn fingerprint(file: Option<&Path>) -> String {
         .unwrap_or_else(|| "none".into())
 }
 
+fn project_needs_language(p: &Project, language: &str) -> bool {
+    let Ok(files) = p.contract_files() else {
+        return language == "go";
+    };
+    if files.is_empty() {
+        return language == "go";
+    }
+    files.iter().any(|f| {
+        std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| potoca_contracts::parse(&p.relative(f), &t).ok())
+            .is_some_and(|c| c.target.language == language)
+    })
+}
+
 fn make_env(
     p: &Project,
     trust: bool,
@@ -545,8 +590,9 @@ fn make_env(
     // Everything that can change a verdict or what a result contains is part
     // of the cache key used by `--changed`.
     let t = &project.config.backends.tlc;
+    let rust_frontend = potoca_rust::locate_frontend(programs.rust_frontend.as_deref()).ok();
     let fp = format!(
-        "{}|workers={}|heap={}|timeout={}|sandbox={:?}|exec={allow_exec}|exec-timeout={}|conformance={conformance}|samples={}|vacuity={vacuity}|frontend={}|go={}|java={}",
+        "{}|workers={}|heap={}|timeout={}|sandbox={:?}|exec={allow_exec}|exec-timeout={}|conformance={conformance}|samples={}|vacuity={vacuity}|frontend={}|go={}|java={}|rust_frontend={}|rust_nightly={}|rust_profile={}",
         fingerprint(jar.as_deref()),
         t.workers,
         t.heap_mb,
@@ -558,6 +604,9 @@ fn make_env(
         go_fingerprint(&project.root),
         java.as_deref()
             .map_or_else(|| "none".into(), tools::java_fingerprint),
+        fingerprint(rust_frontend.as_deref()),
+        potoca_rust::NIGHTLY,
+        project.config.rust.profile,
     );
     let tlc = match (jar, java) {
         (Some(j), Some(java)) => Ok(pipeline::tlc_config(&project, j, java)),
