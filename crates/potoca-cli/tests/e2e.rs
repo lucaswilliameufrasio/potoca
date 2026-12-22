@@ -440,6 +440,71 @@ fn error_semantics_match_compiled_go() {
 }
 
 #[test]
+fn slice_semantics_match_compiled_go() {
+    semantics_match_compiled_go("slices-semantics");
+}
+
+#[test]
+fn slices_hold_what_the_specification_says_on_both_sides() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "slices-selfcheck", "--conformance"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "AsSpecified")["status"], "MODEL_CHECKED");
+    assert_eq!(prop(&rs[0], "Conformance")["status"], "PROPERTY_TESTED");
+}
+
+#[test]
+fn defects_in_slices_are_found() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "slices-buggy"]);
+    assert_eq!(code, 1);
+    // The checkpoint shares its array with the live queue.
+    let p = prop(&rs[0], "CheckpointIsKept");
+    assert_eq!(p["status"], "VIOLATED", "{p}");
+    assert_eq!(prop(&rs[0], "NoDataRace")["status"], "VIOLATED");
+}
+
+/// A bound that cut something must never read as exhaustive, and without a
+/// bound there is no verdict at all.
+#[test]
+fn length_bounds_are_reported() {
+    if !ready() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let verify = |name: &str, model: &str| {
+        let f = dir.path().join(format!("{name}.proof.yaml"));
+        let text = format!(
+            "version: 1\ntarget: {{ language: go, package: ./slices/semantics, type: Bag }}\nactions:\n  - name: AppendAlias\n    params: {{ x: {{ values: [7] }} }}\n{model}invariants:\n  - {{ name: Short, assert: \"len(Alias) <= 3\" }}\n"
+        );
+        std::fs::write(&f, text).unwrap();
+        json_in(subset(), &["verify", f.to_str().unwrap()])
+    };
+    let (code, rs) = verify("cut", "model: { max_len: 2 }\n");
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED");
+    assert_eq!(rs[0]["exploration"]["max_len"], 2);
+    let p = prop(&rs[0], "Short");
+    assert_eq!(p["status"], "BOUNDED_VERIFIED");
+    assert!(p["message"].as_str().unwrap().contains("max_len = 2"));
+    let text = rs[0]["assumptions"].to_string();
+    assert!(!text.contains("exhaustive over every"), "{text}");
+    // A larger bound reaches the violation.
+    let (code, rs) = verify("reached", "model: { max_len: 4 }\n");
+    assert_eq!(code, 1);
+    let p = prop(&rs[0], "Short");
+    assert_eq!(p["status"], "VIOLATED");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+    let (code, rs) = verify("undeclared", "");
+    assert_eq!(code, 2);
+    assert_eq!(rs[0]["status"], "INCONCLUSIVE");
+}
+
+#[test]
 fn defects_in_strings_and_structs_are_found() {
     if !ready() {
         return;

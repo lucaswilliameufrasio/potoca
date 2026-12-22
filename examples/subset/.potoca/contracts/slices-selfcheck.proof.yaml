@@ -1,0 +1,15 @@
+version: 1
+description: "Slices hold what the Go specification says, checked on the model by TLC and on compiled Go."
+target: { language: go, package: ./slices/semantics, type: SelfCheck }
+actions:
+  - NilAndEmpty
+  - Aliasing
+  - Overlap
+  - Structs
+  - name: Made
+    params: { n: { range: [0, 2] } }
+model: { max_len: 8 }
+invariants:
+  - name: AsSpecified
+    assert: "!Wrong"
+checks: { vacuity: false }

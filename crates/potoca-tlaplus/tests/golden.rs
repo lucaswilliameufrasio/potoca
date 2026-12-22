@@ -139,6 +139,45 @@ fn struct_copies_take_one_step_per_field() {
     assert_eq!(writes, 4);
 }
 
+const SLICES: &str = r#"
+version: 1
+target: { language: go, package: ./slices/buggy, type: Queue }
+initial:
+  Jobs: [{ ID: 1, Owner: me }]
+actions:
+  - name: Push
+    params: { id: { values: [2] } }
+  - Peek
+model: { callers: 2, max_len: 3 }
+invariants:
+  - name: FirstJob
+    assert: 'len(Jobs) > 0 && Jobs != nil && Jobs[0].ID == 1'
+"#;
+
+#[test]
+fn slice_elements_live_in_a_heap() {
+    let g = model("slices", SLICES);
+    insta::assert_snapshot!("slices_tla", g.tla);
+    for step in g.tla.split("\n\n").filter(|s| s.starts_with("S_")) {
+        let reads = step.matches(" = st.").count() + step.matches(" = hp[").count();
+        let writes = step.matches("nst == [st EXCEPT").count()
+            + step.matches("nhp == [hp EXCEPT").count()
+            + step.matches("nhp == IF").count();
+        let locks = step.matches("locks' = [locks EXCEPT").count();
+        assert!(reads + writes + locks <= 1, "{step}");
+    }
+}
+
+#[test]
+fn growing_needs_a_declared_bound() {
+    let m = module("slices");
+    let text = SLICES.replace(", max_len: 3", "");
+    let c = potoca_contracts::parse("c.proof.yaml", &text).unwrap();
+    let r = potoca_contracts::resolve("c.proof.yaml", &c, &m).unwrap();
+    let e = generate(&m, &r, Options::default()).unwrap_err();
+    assert!(e.to_string().contains("model.max_len"), "{e}");
+}
+
 #[test]
 fn generation_is_deterministic() {
     assert_eq!(model("payment", PAYMENT).tla, model("payment", PAYMENT).tla);

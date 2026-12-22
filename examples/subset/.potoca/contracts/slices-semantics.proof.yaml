@@ -1,0 +1,42 @@
+version: 1
+description: "Corners of Go's slices, for the differential test (no interesting invariant)."
+target: { language: go, package: ./slices/semantics, type: Bag }
+initial:
+  Ints: [5, 6]
+  Box: { Parts: [] }
+actions:
+  - name: Append
+    params: { x: { values: [1] }, two: { values: [true, false] } }
+  - name: Share
+    params: { n: { range: [0, 3] } }
+  - name: Tail
+    params: { n: { range: [0, 3] } }
+  - name: Limit
+    params: { n: { values: [1, 2] } }
+  - name: AppendAlias
+    params: { x: { values: [7] } }
+  - name: Set
+    params: { i: { range: [0, 2] }, x: { values: [8] } }
+  - name: Get
+    params: { i: { values: [0, 1] } }
+  - name: Delete
+    params: { i: { values: [0, 1] } }
+  - name: Insert
+    params: { i: { values: [0, 1] }, x: { values: [9] } }
+  - AppendSelf
+  - name: Clear
+    params: { how: { range: [0, 3] } }
+  - name: Make
+    params: { n: { values: [0, 2] }, c: { values: [1, 2] } }
+  - name: AddItem
+    params: { id: { values: [1] } }
+  - name: Repack
+    params: { x: { values: [3] } }
+  - name: Literal
+    params: { x: { values: [4] } }
+  - Copy
+model: { max_calls: 1, max_len: 6 }
+invariants:
+  - name: NameIsKnown
+    assert: 'Box.Name == "" || Box.Name == "box"'
+checks: { vacuity: false, no_panic: false }

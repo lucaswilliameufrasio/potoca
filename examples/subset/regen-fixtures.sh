@@ -13,3 +13,6 @@ extract ./calls/buggy Stock $crates/potoca-tlaplus/tests/fixtures/calls.ir.json 
 compact ./values/semantics Board $crates/potoca-ir/tests/fixtures/values.ir.json
 compact ./values/semantics Failures $crates/potoca-ir/tests/fixtures/errors.ir.json
 extract ./values/buggy Desk $crates/potoca-tlaplus/tests/fixtures/values.ir.json Place,SetQuota,Snapshot
+compact ./slices/semantics Bag $crates/potoca-ir/tests/fixtures/slices.ir.json
+compact ./slices/semantics SelfCheck $crates/potoca-ir/tests/fixtures/slices-selfcheck.ir.json
+extract ./slices/buggy Queue $crates/potoca-tlaplus/tests/fixtures/slices.ir.json Push,Peek

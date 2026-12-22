@@ -1,0 +1,17 @@
+version: 1
+description: "The same queue with seeded defects."
+target: { language: go, package: ./slices/buggy, type: Queue }
+actions:
+  - name: Push
+    params: { id: { values: [1, 2] } }
+  - Pop
+  - Save
+  - Peek
+model: { callers: 2, max_calls: 5, max_len: 3 }
+invariants:
+  - name: Bounded
+    assert: "len(Jobs) <= Limit"
+  - name: EveryJobHasAnOwner
+    assert: 'forall i in 0..len(Jobs) - 1: Jobs[i].Owner == "me"'
+  - name: CheckpointIsKept
+    assert: "SavedID != 0 => len(Saved) > 0 && Saved[0].ID == SavedID"
