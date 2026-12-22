@@ -1,0 +1,15 @@
+version: 1
+description: "Helpers, another package, multiple results, pointer arguments and deferred calls."
+target: { language: go, package: ./calls/correct, type: Stock }
+initial: { Available: 3 }
+actions:
+  - name: Reserve
+    params: { qty: { range: [0, 3] } }
+  - name: Settle
+    params: { qty: { range: [0, 2] } }
+model: { callers: 2 }
+invariants:
+  - name: StockConsistency
+    assert: Available + Held + Sold == 3
+  - name: NonNegative
+    assert: Available >= 0 && Held >= 0 && Sold >= 0

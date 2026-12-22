@@ -31,7 +31,7 @@ confidence it does not have. Read [ARCHITECTURE.md](ARCHITECTURE.md) and
 make check          # fmt-check, clippy -D warnings, go vet/test, unit + e2e tests
 make test-unit      # no Go/Java/TLC needed
 make test-e2e       # needs Go, Java 11+, `potoca tools install tlc`
-make examples       # all ten case-study contracts, checks the expected summary
+make examples       # case-study and subset contracts, checks the expected summaries
 cargo insta review  # after intentional changes to generated TLA+
 ```
 
@@ -40,7 +40,8 @@ End-to-end tests skip with a message when tools are missing. Set
 
 ## Where things are
 
-- New Go construct: `frontends/go/internal/extract/translate.go`, then the
+- New Go construct: `frontends/go/internal/extract/translate.go` (calls and
+  defers: `calls.go`), then the
   IR (`crates/potoca-ir`) if a new operation is needed, then `codegen.rs`,
   the interpreter (`interp.rs`), and a differential test via `--conformance`
   on an example.

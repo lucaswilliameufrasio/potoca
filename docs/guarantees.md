@@ -68,10 +68,14 @@ property's message:
   adjacent step. This is sound because local operations commute with other
   goroutines' steps (Lipton's reduction). Potoca never merges two shared
   accesses into one step.
-- `defer`red unlocks run, in reverse order, when the function returns or
-  panics.
+- A **call** to another function is not a step: the callee's reads, writes and
+  lock operations are steps of the caller, so other goroutines can run
+  between them. Counterexamples show the call stack of every step.
+- `defer`red calls run, in reverse order, when the function that registered
+  them returns.
 - A **panic** stops the program, as an unrecovered panic does: no caller takes
-  another step. `NoPanic` reports it. `recover` is not supported.
+  another step, and calls that were deferred do not run in the model.
+  `NoPanic` reports it. `recover` is not supported.
 - Integer arithmetic follows Go: types of 16 bits or fewer wrap exactly.
   32- and 64-bit values are represented exactly as long as they fit TLC's
   32-bit integers. If a computation leaves that range, TLC stops with an

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Regenerates the IR fixtures used by the Rust unit and golden tests from the
+# example packages. Usage: regen-fixtures.sh <potoca-go-frontend binary>
+set -eu
+cd "$(dirname "$0")"
+fe=$1
+crates=../../crates
+extract() { "$fe" extract -dir . -package "$1" -type "$2" ${4:+-methods "$4"} > "$3"; }
+# Large modules are stored on one line.
+compact() { extract "$1" "$2" /dev/stdout | tr -d '\n' | sed 's/  */ /g' > "$3"; }
+compact ./calls/semantics Log $crates/potoca-ir/tests/fixtures/calls.ir.json
+extract ./calls/buggy Stock $crates/potoca-tlaplus/tests/fixtures/calls.ir.json Reserve,Release

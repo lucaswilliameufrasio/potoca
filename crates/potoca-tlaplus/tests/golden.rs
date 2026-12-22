@@ -75,6 +75,36 @@ fn inventory_two_callers_with_mutex() {
     }
 }
 
+const CALLS: &str = r#"
+version: 1
+target: { language: go, package: ./calls/buggy, type: Stock }
+initial: { Available: 2 }
+actions:
+  - name: Reserve
+    params: { qty: { range: [1, 2] } }
+  - Release
+model: { callers: 2 }
+invariants:
+  - name: StockConsistency
+    assert: Available + Held == 2
+"#;
+
+#[test]
+fn inlined_calls_keep_one_shared_access_per_step() {
+    let g = model("calls", CALLS);
+    insta::assert_snapshot!("calls_tla", g.tla);
+    // ADR 0006 holds inside callees: a step reads or writes `st` once. The
+    // whole-record copy in `nst ==` is the only other mention.
+    for step in g.tla.split("\n\n").filter(|s| s.starts_with("S_")) {
+        let reads = step.matches(" = st.").count();
+        let writes = step.matches("nst == [st EXCEPT").count();
+        let locks = step.matches("locks' = [locks EXCEPT").count();
+        assert!(reads + writes + locks <= 1, "{step}");
+    }
+    // The trace says which call each step is in.
+    assert!(g.tla.contains("chg |-> FALSE, call |-> 1]"));
+}
+
 #[test]
 fn generation_is_deterministic() {
     assert_eq!(model("payment", PAYMENT).tla, model("payment", PAYMENT).tla);

@@ -8,6 +8,15 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Go: static calls to methods, functions and closures of the main module are
+  inlined, in any package, with call stacks in counterexamples and
+  diagnostics; `defer` of any supported call; pointer arguments to fields,
+  elements, mutexes and locals (ADR 0011). Recursion is an explicit
+  diagnostic. `potoca mutate` also mutates called functions.
+- IR protocol 2 (additive; version 1 is still accepted), documented in
+  `docs/ir.md`. Result steps gain an optional `call_stack`.
+- The source fingerprint covers the main-module packages the target imports,
+  so `--changed` notices edits there.
 - First version of Potoca: Rust CLI, Go frontend, typed IR, TLA+ generation,
   official TLC backend, YAML contracts with JSON Schemas, counterexamples in
   text, JSON and SARIF, replay on the real implementation, differential and

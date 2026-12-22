@@ -13,6 +13,11 @@ fn examples() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/tickets")
 }
 
+/// Examples of the constructs in docs/go-subset.md.
+fn subset() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/subset")
+}
+
 fn ready() -> bool {
     let ok = cargo_bin_cmd!("potoca")
         .arg("-C")
@@ -31,9 +36,13 @@ fn ready() -> bool {
 }
 
 fn potoca(args: &[&str]) -> (i32, String, String) {
+    potoca_in(examples(), args)
+}
+
+fn potoca_in(dir: PathBuf, args: &[&str]) -> (i32, String, String) {
     let out = cargo_bin_cmd!("potoca")
         .arg("-C")
-        .arg(examples())
+        .arg(dir)
         .args(args)
         .output()
         .unwrap();
@@ -45,9 +54,13 @@ fn potoca(args: &[&str]) -> (i32, String, String) {
 }
 
 fn json(args: &[&str]) -> (i32, Vec<Value>) {
+    json_in(examples(), args)
+}
+
+fn json_in(dir: PathBuf, args: &[&str]) -> (i32, Vec<Value>) {
     let mut a = args.to_vec();
     a.extend(["--format", "json"]);
-    let (code, out, err) = potoca(&a);
+    let (code, out, err) = potoca_in(dir, &a);
     let v: Vec<Value> =
         serde_json::from_str(&out).unwrap_or_else(|e| panic!("bad JSON ({e}): {out}\n{err}"));
     (code, v)
@@ -349,4 +362,65 @@ fn values_tlc_cannot_represent_give_no_verdict() {
     for p in rs[0]["properties"].as_array().unwrap() {
         assert_eq!(p["status"], "INCONCLUSIVE", "{p}");
     }
+}
+
+#[test]
+fn calls_defects_are_found_with_their_call_stack() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "calls-buggy", "--conformance"]);
+    assert_eq!(code, 1);
+    let r = &rs[0];
+    // Check and take are two critical sections in two helpers: overselling
+    // needs another caller between them, and there is no data race.
+    let p = prop(r, "NeverOversold");
+    assert_eq!(p["status"], "VIOLATED");
+    let write = p["counterexample"]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["changes"]["Available"][1] == "-1")
+        .expect("the step that oversells");
+    assert_eq!(write["call_stack"][0]["function"], "(*Stock).take");
+    assert_eq!(
+        write["call_stack"][0]["called_at"]["file"],
+        "calls/buggy/stock.go"
+    );
+    assert_ne!(prop(r, "NoDataRace")["status"], "VIOLATED");
+    // Deferred calls in the wrong order: sequential, so replayed on real Go.
+    let p = prop(r, "StockConsistency");
+    assert_eq!(p["status"], "VIOLATED");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+    assert_eq!(prop(r, "Conformance")["status"], "PROPERTY_TESTED");
+}
+
+#[test]
+fn a_panic_in_a_callee_names_the_call_stack() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "calls-panic"]);
+    assert_eq!(code, 1);
+    let p = prop(&rs[0], "NoPanic");
+    assert_eq!(p["status"], "VIOLATED");
+    assert_eq!(p["location"]["file"], "limits/limits.go");
+    let msg = p["message"].as_str().unwrap();
+    assert!(
+        msg.contains("limits.Check, called at calls/correct/stock.go:"),
+        "{msg}"
+    );
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+}
+
+#[test]
+fn call_semantics_match_compiled_go() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "calls-semantics", "--conformance"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "Conformance")["status"], "PROPERTY_TESTED");
+    // Bounded by max_calls: never reported as exhaustive.
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED");
 }

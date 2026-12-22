@@ -24,7 +24,7 @@ honest documentation of its limits.
 
 ## V0.2: wider Go, discovery, Rust frontend
 
-- Calls to other methods and functions (inlining with call stacks)
+- [x] Calls to other methods and functions (inlining with call stacks)
 - Slices and maps with bounded models; strings as opaque values
 - `sync.RWMutex`, `sync/atomic`, `sync.WaitGroup`
 - Postconditions on return values (`ensures`) and per-action preconditions

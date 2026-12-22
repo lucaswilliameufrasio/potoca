@@ -1,0 +1,1068 @@
+{
+  "protocol_version": 2,
+  "language": "go",
+  "package": "github.com/lucaswilliameufrasio/potoca/examples/subset/calls/buggy",
+  "package_name": "stock",
+  "package_dir": "calls/buggy",
+  "source_hash": "sha256:cd2eeffe25e569963dc82f34176a637e34c9bdcdf8831f53942bcdfd9b49fc3a",
+  "state": {
+    "name": "Stock",
+    "fields": [
+      {
+        "name": "mu",
+        "field_kind": "mutex",
+        "span": {
+          "file": "calls/buggy/stock.go",
+          "line": 12,
+          "column": 2
+        }
+      },
+      {
+        "name": "Available",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "calls/buggy/stock.go",
+          "line": 13,
+          "column": 2
+        }
+      },
+      {
+        "name": "Held",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "calls/buggy/stock.go",
+          "line": 14,
+          "column": 2
+        }
+      }
+    ],
+    "span": {
+      "file": "calls/buggy/stock.go",
+      "line": 11,
+      "column": 6
+    }
+  },
+  "procedures": [
+    {
+      "name": "Reserve",
+      "params": [
+        {
+          "name": "qty",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "results": [
+        {
+          "kind": "error"
+        }
+      ],
+      "locals": [
+        {
+          "id": "l0",
+          "name": "",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "registers": [
+        {
+          "id": "t0",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t1",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t2",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "c1_t5",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c1_t6",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c2_t4",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c2_t5",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c2_t8",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c2_t9",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 28,
+                "column": 24,
+                "call": 1
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "0"
+                }
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 29,
+                "column": 11,
+                "call": 1
+              }
+            },
+            {
+              "dst": "c1_t5",
+              "op": "load",
+              "place": {
+                "field": "Available",
+                "place": "field"
+              },
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 31,
+                "column": 11,
+                "call": 1
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 31,
+                "column": 2,
+                "call": 1
+              },
+              "value": {
+                "expr": "reg",
+                "id": "c1_t5"
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "unlock",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 30,
+                "column": 2,
+                "call": 1
+              }
+            },
+            {
+              "dst": "c1_t6",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 31,
+                "column": 2,
+                "call": 1
+              }
+            },
+            {
+              "dst": "t0",
+              "op": "let",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 31,
+                "column": 2,
+                "call": 1
+              },
+              "value": {
+                "expr": "reg",
+                "id": "c1_t6"
+              }
+            },
+            {
+              "dst": "t1",
+              "op": "let",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 21,
+                "column": 14
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t0"
+                },
+                "op": "lt",
+                "rhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t1"
+            },
+            "else_target": {
+              "block": 2,
+              "moves": []
+            },
+            "span": {
+              "file": "calls/buggy/stock.go",
+              "line": 21,
+              "column": 14
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 1,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [
+            {
+              "dst": "t2",
+              "op": "let",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 22,
+                "column": 10
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": "ErrSoldOut"
+                }
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "calls/buggy/stock.go",
+              "line": 22,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t2"
+              }
+            ]
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 35,
+                "column": 11,
+                "call": 2
+              }
+            },
+            {
+              "dst": "c2_t4",
+              "op": "load",
+              "place": {
+                "field": "Available",
+                "place": "field"
+              },
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 37,
+                "column": 4,
+                "call": 2
+              }
+            },
+            {
+              "dst": "c2_t5",
+              "op": "let",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 37,
+                "column": 2,
+                "call": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "c2_t4"
+                },
+                "op": "sub",
+                "rhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Available",
+                "place": "field"
+              },
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 37,
+                "column": 4,
+                "call": 2
+              },
+              "value": {
+                "expr": "reg",
+                "id": "c2_t5"
+              }
+            },
+            {
+              "dst": "c2_t8",
+              "op": "load",
+              "place": {
+                "field": "Held",
+                "place": "field"
+              },
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 38,
+                "column": 4,
+                "call": 2
+              }
+            },
+            {
+              "dst": "c2_t9",
+              "op": "let",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 38,
+                "column": 2,
+                "call": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "c2_t8"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "param",
+                  "name": "qty"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Held",
+                "place": "field"
+              },
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 38,
+                "column": 4,
+                "call": 2
+              },
+              "value": {
+                "expr": "reg",
+                "id": "c2_t9"
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "unlock",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 36,
+                "column": 2,
+                "call": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "calls/buggy/stock.go",
+              "line": 25,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": null
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "span": {
+        "file": "calls/buggy/stock.go",
+        "line": 20,
+        "column": 17
+      },
+      "supported": true,
+      "calls": [
+        {
+          "id": 1,
+          "function": "(*Stock).free",
+          "site": {
+            "file": "calls/buggy/stock.go",
+            "line": 21,
+            "column": 11
+          }
+        },
+        {
+          "id": 2,
+          "function": "(*Stock).take",
+          "site": {
+            "file": "calls/buggy/stock.go",
+            "line": 24,
+            "column": 8
+          }
+        }
+      ]
+    },
+    {
+      "name": "Release",
+      "params": [],
+      "results": [],
+      "locals": [
+        {
+          "id": "l0",
+          "name": "defer registered",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "l1",
+          "name": "defer registered",
+          "ty": {
+            "kind": "bool"
+          }
+        }
+      ],
+      "registers": [
+        {
+          "id": "t4",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t5",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "dl1",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "dl0",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "c2_t1",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c2_t3",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c2_t4",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 47,
+                "column": 3
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": false
+                }
+              }
+            },
+            {
+              "local": "l1",
+              "op": "store_local",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 48,
+                "column": 3
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": false
+                }
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 44,
+                "column": 11
+              }
+            },
+            {
+              "dst": "t4",
+              "op": "load",
+              "place": {
+                "field": "Held",
+                "place": "field"
+              },
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 46,
+                "column": 7
+              }
+            },
+            {
+              "dst": "t5",
+              "op": "let",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 46,
+                "column": 12
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t4"
+                },
+                "op": "gt",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "0"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t5"
+            },
+            "else_target": {
+              "block": 3,
+              "moves": []
+            },
+            "span": {
+              "file": "calls/buggy/stock.go",
+              "line": 46,
+              "column": 12
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 2,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "calls/buggy/stock.go",
+              "line": 46,
+              "column": 12
+            },
+            "term": "return",
+            "values": []
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 47,
+                "column": 3
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": true
+                }
+              }
+            },
+            {
+              "local": "l1",
+              "op": "store_local",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 48,
+                "column": 3
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "calls/buggy/stock.go",
+              "line": 48,
+              "column": 3
+            },
+            "target": {
+              "block": 3,
+              "moves": []
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 3,
+          "instrs": [
+            {
+              "dst": "dl1",
+              "local": "l1",
+              "op": "load_local",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 48,
+                "column": 3
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "dl1"
+            },
+            "else_target": {
+              "block": 5,
+              "moves": []
+            },
+            "span": {
+              "file": "calls/buggy/stock.go",
+              "line": 48,
+              "column": 3
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 4,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 4,
+          "instrs": [
+            {
+              "op": "store",
+              "place": {
+                "field": "Held",
+                "place": "field"
+              },
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 53,
+                "column": 31,
+                "call": 1
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "0"
+                }
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "calls/buggy/stock.go",
+              "line": 48,
+              "column": 3
+            },
+            "target": {
+              "block": 5,
+              "moves": []
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 5,
+          "instrs": [
+            {
+              "dst": "dl0",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 47,
+                "column": 3
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "dl0"
+            },
+            "else_target": {
+              "block": 7,
+              "moves": []
+            },
+            "span": {
+              "file": "calls/buggy/stock.go",
+              "line": 47,
+              "column": 3
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 6,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 6,
+          "instrs": [
+            {
+              "dst": "c2_t1",
+              "op": "load",
+              "place": {
+                "field": "Held",
+                "place": "field"
+              },
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 52,
+                "column": 46,
+                "call": 2
+              }
+            },
+            {
+              "dst": "c2_t3",
+              "op": "load",
+              "place": {
+                "field": "Available",
+                "place": "field"
+              },
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 52,
+                "column": 31,
+                "call": 2
+              }
+            },
+            {
+              "dst": "c2_t4",
+              "op": "let",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 52,
+                "column": 29,
+                "call": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "c2_t3"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "reg",
+                  "id": "c2_t1"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Available",
+                "place": "field"
+              },
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 52,
+                "column": 31,
+                "call": 2
+              },
+              "value": {
+                "expr": "reg",
+                "id": "c2_t4"
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "calls/buggy/stock.go",
+              "line": 47,
+              "column": 3
+            },
+            "target": {
+              "block": 7,
+              "moves": []
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 7,
+          "instrs": [
+            {
+              "mutex": "mu",
+              "op": "unlock",
+              "span": {
+                "file": "calls/buggy/stock.go",
+                "line": 45,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "calls/buggy/stock.go",
+              "line": 48,
+              "column": 3
+            },
+            "term": "return",
+            "values": []
+          }
+        }
+      ],
+      "span": {
+        "file": "calls/buggy/stock.go",
+        "line": 43,
+        "column": 17
+      },
+      "supported": true,
+      "calls": [
+        {
+          "id": 1,
+          "function": "(*Stock).clear",
+          "site": {
+            "file": "calls/buggy/stock.go",
+            "line": 48,
+            "column": 3
+          },
+          "deferred": true
+        },
+        {
+          "id": 2,
+          "function": "(*Stock).restore",
+          "site": {
+            "file": "calls/buggy/stock.go",
+            "line": 47,
+            "column": 3
+          },
+          "deferred": true
+        }
+      ],
+      "defers_effects": true
+    }
+  ],
+  "constants": [],
+  "errors": [
+    {
+      "id": "ErrSoldOut",
+      "message": "sold out",
+      "span": {
+        "file": "calls/buggy/stock.go",
+        "line": 9,
+        "column": 5
+      }
+    }
+  ],
+  "diagnostics": [
+    {
+      "code": "go.assumption.sentinel",
+      "severity": "note",
+      "message": "assumes exported error variable ErrSoldOut is never reassigned by other packages",
+      "span": {
+        "file": "calls/buggy/stock.go",
+        "line": 9,
+        "column": 5
+      }
+    }
+  ]
+}
