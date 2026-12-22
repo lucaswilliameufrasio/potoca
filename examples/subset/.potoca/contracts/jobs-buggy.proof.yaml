@@ -1,0 +1,8 @@
+version: 1
+description: "The same jobs with seeded defects around the wait group."
+target: { language: go, package: ./sync/buggy, type: Jobs }
+actions: [Start, Finish, Close]
+model: { callers: 2, max_calls: 4 }
+invariants:
+  - name: StoppedMeansDone
+    assert: "Stopped => Running == 0"

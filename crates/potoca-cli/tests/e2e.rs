@@ -535,6 +535,25 @@ fn defects_with_reader_locks_and_atomics_are_found() {
 }
 
 #[test]
+fn defects_with_wait_groups_are_found() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "jobs-buggy"]);
+    assert_eq!(code, 1);
+    for name in [
+        "NoDataRace", // Add after Wait may have started
+        "NoDeadlock", // waiting with the mutex that Finish needs
+        "NoPanic",    // Done without Add
+    ] {
+        let p = prop(&rs[0], name);
+        assert_eq!(p["status"], "VIOLATED", "{p}");
+    }
+    let p = prop(&rs[0], "NoPanic");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+}
+
+#[test]
 fn broken_postconditions_are_found_and_confirmed() {
     if !ready() {
         return;

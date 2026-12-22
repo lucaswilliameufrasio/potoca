@@ -4,7 +4,7 @@
   "package": "github.com/lucaswilliameufrasio/potoca/examples/subset/sync/buggy",
   "package_name": "buggy",
   "package_dir": "sync/buggy",
-  "source_hash": "sha256:1704264055e257bff31797a9ecc6c98d0fa280af2e8f3ebae7b8ad2fc8be178d",
+  "source_hash": "sha256:73544a0578b21b621e87df37c8245d7e8f748ea4819c2e613cbb39e7110c4a73",
   "state": {
     "name": "Cache",
     "fields": [

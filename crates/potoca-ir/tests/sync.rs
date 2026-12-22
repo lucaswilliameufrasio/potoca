@@ -41,6 +41,25 @@ fn readers_share_and_writers_do_not() {
 }
 
 #[test]
+fn wait_groups_count() {
+    let (m, mut st) = gauge();
+    assert_eq!(call(&m, &mut st, "Group", &[2]), Outcome::Returned(vec![]));
+    assert_eq!(st.groups["wg"], 1);
+    assert_eq!(call(&m, &mut st, "Group", &[0]), Outcome::Returned(vec![]));
+    assert!(st.groups.is_empty());
+    let Outcome::Panicked { message, .. } = call(&m, &mut st, "Group", &[-1]) else {
+        panic!("the counter cannot be negative");
+    };
+    assert_eq!(message, "sync: negative WaitGroup counter");
+    // Nobody is left to end this wait.
+    st.groups.insert("wg".into(), 1);
+    assert!(matches!(
+        call(&m, &mut st, "Group", &[0]),
+        Outcome::Deadlock { .. }
+    ));
+}
+
+#[test]
 fn compare_and_swap_writes_only_on_a_match() {
     let (m, mut st) = gauge();
     let miss = call(&m, &mut st, "Exchange", &[5, 9]);

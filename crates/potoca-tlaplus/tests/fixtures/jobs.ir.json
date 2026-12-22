@@ -1,0 +1,628 @@
+{
+  "protocol_version": 2,
+  "language": "go",
+  "package": "github.com/lucaswilliameufrasio/potoca/examples/subset/sync/buggy",
+  "package_name": "buggy",
+  "package_dir": "sync/buggy",
+  "source_hash": "sha256:73544a0578b21b621e87df37c8245d7e8f748ea4819c2e613cbb39e7110c4a73",
+  "state": {
+    "name": "Jobs",
+    "fields": [
+      {
+        "name": "mu",
+        "field_kind": "mutex",
+        "span": {
+          "file": "sync/buggy/jobs.go",
+          "line": 7,
+          "column": 2
+        }
+      },
+      {
+        "name": "wg",
+        "field_kind": "wait_group",
+        "span": {
+          "file": "sync/buggy/jobs.go",
+          "line": 8,
+          "column": 2
+        }
+      },
+      {
+        "name": "Running",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "sync/buggy/jobs.go",
+          "line": 9,
+          "column": 2
+        }
+      },
+      {
+        "name": "Closing",
+        "field_kind": "data",
+        "ty": {
+          "kind": "bool"
+        },
+        "span": {
+          "file": "sync/buggy/jobs.go",
+          "line": 10,
+          "column": 2
+        }
+      },
+      {
+        "name": "Stopped",
+        "field_kind": "data",
+        "ty": {
+          "kind": "bool"
+        },
+        "span": {
+          "file": "sync/buggy/jobs.go",
+          "line": 11,
+          "column": 2
+        }
+      }
+    ],
+    "span": {
+      "file": "sync/buggy/jobs.go",
+      "line": 6,
+      "column": 6
+    }
+  },
+  "procedures": [
+    {
+      "name": "Close",
+      "params": [],
+      "results": [],
+      "locals": [],
+      "registers": [],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 35,
+                "column": 11
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "defer_unlock",
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 36,
+                "column": 2
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Closing",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 37,
+                "column": 4
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": true
+                }
+              }
+            },
+            {
+              "group": "wg",
+              "op": "group_wait",
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 38,
+                "column": 11
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Stopped",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 39,
+                "column": 4
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": true
+                }
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 39,
+                "column": 4
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "sync/buggy/jobs.go",
+              "line": 39,
+              "column": 4
+            },
+            "term": "return",
+            "values": []
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "sync/buggy/jobs.go",
+              "line": 39,
+              "column": 4
+            },
+            "term": "return",
+            "values": []
+          }
+        }
+      ],
+      "span": {
+        "file": "sync/buggy/jobs.go",
+        "line": 34,
+        "column": 16
+      },
+      "supported": true
+    },
+    {
+      "name": "Finish",
+      "params": [],
+      "results": [],
+      "locals": [],
+      "registers": [
+        {
+          "id": "t4",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t5",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 27,
+                "column": 11
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "defer_unlock",
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 28,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t4",
+              "op": "load",
+              "place": {
+                "field": "Running",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 30,
+                "column": 4
+              }
+            },
+            {
+              "dst": "t5",
+              "op": "let",
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 30,
+                "column": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t4"
+                },
+                "op": "sub",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Running",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 30,
+                "column": 4
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t5"
+              }
+            },
+            {
+              "delta": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "-1"
+                }
+              },
+              "group": "wg",
+              "op": "group_add",
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 31,
+                "column": 11
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 31,
+                "column": 11
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "sync/buggy/jobs.go",
+              "line": 31,
+              "column": 11
+            },
+            "term": "return",
+            "values": []
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "sync/buggy/jobs.go",
+              "line": 31,
+              "column": 11
+            },
+            "term": "return",
+            "values": []
+          }
+        }
+      ],
+      "span": {
+        "file": "sync/buggy/jobs.go",
+        "line": 26,
+        "column": 16
+      },
+      "supported": true
+    },
+    {
+      "name": "Start",
+      "params": [],
+      "results": [
+        {
+          "kind": "bool"
+        }
+      ],
+      "locals": [],
+      "registers": [
+        {
+          "id": "t3",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t7",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t8",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 15,
+                "column": 11
+              }
+            },
+            {
+              "dst": "t3",
+              "op": "load",
+              "place": {
+                "field": "Closing",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 16,
+                "column": 7
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t3"
+            },
+            "else_target": {
+              "block": 2,
+              "moves": []
+            },
+            "span": {
+              "file": "sync/buggy/jobs.go",
+              "line": 16,
+              "column": 7
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 1,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [
+            {
+              "mutex": "mu",
+              "op": "unlock",
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 17,
+                "column": 14
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "sync/buggy/jobs.go",
+              "line": 18,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": false
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "dst": "t7",
+              "op": "load",
+              "place": {
+                "field": "Running",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 20,
+                "column": 4
+              }
+            },
+            {
+              "dst": "t8",
+              "op": "let",
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 20,
+                "column": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t7"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Running",
+                "place": "field"
+              },
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 20,
+                "column": 4
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t8"
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "unlock",
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 21,
+                "column": 13
+              }
+            },
+            {
+              "delta": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "1"
+                }
+              },
+              "group": "wg",
+              "op": "group_add",
+              "span": {
+                "file": "sync/buggy/jobs.go",
+                "line": 22,
+                "column": 10
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "sync/buggy/jobs.go",
+              "line": 23,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": true
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "span": {
+        "file": "sync/buggy/jobs.go",
+        "line": 14,
+        "column": 16
+      },
+      "supported": true
+    }
+  ],
+  "constants": [
+    {
+      "name": "Limit",
+      "ty": {
+        "bits": 64,
+        "kind": "int",
+        "signed": true
+      },
+      "value": {
+        "kind": "int",
+        "value": "1"
+      },
+      "span": {
+        "file": "sync/buggy/cache.go",
+        "line": 9,
+        "column": 7
+      }
+    }
+  ],
+  "errors": [],
+  "diagnostics": []
+}

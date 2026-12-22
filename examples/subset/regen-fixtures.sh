@@ -22,3 +22,4 @@ extract ./maps/buggy Registry $crates/potoca-tlaplus/tests/fixtures/maps.ir.json
 compact ./sync/semantics Gauge $crates/potoca-ir/tests/fixtures/sync.ir.json
 extract ./sync/buggy Cache $crates/potoca-tlaplus/tests/fixtures/sync.ir.json Set,Get,Enter,Reset
 extract ./ensures/correct Shelf $crates/potoca-tlaplus/tests/fixtures/ensures.ir.json Put,Take
+extract ./sync/buggy Jobs $crates/potoca-tlaplus/tests/fixtures/jobs.ir.json

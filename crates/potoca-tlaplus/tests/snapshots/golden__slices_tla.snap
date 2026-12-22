@@ -534,7 +534,7 @@ Blocked(c) ==
 \* Built-in properties.
 NoPanic == pnc.c = 0
 NoOverflow == ovf.c = 0
-NoDeadlock == (\E c \in Callers : Busy(c)) => (\E c \in Callers : Busy(c) /\ ~Blocked(c))
+NoDeadlock == (pnc.c = 0 /\ \E c \in Callers : Busy(c)) => (\E c \in Callers : Busy(c) /\ ~Blocked(c))
 NoLockLeak == (Quiescent /\ Healthy) => (\A m \in DOMAIN locks : locks[m] = 0)
 HeapAt(c) == CASE fr[c].proc = "Push" /\ fr[c].pc = "b6s0" -> LET r0 == fr[c].r rs == r0 IN <<rs.x3.a, rs.x3.o + (rs.x1 + 0), ".ID">>
     [] fr[c].proc = "Push" /\ fr[c].pc = "b6s1" -> LET r0 == fr[c].r rs == r0 IN <<rs.x3.a, rs.x3.o + (rs.x1 + 0), ".Owner">>

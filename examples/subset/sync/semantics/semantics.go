@@ -15,6 +15,8 @@ type Gauge struct {
 	On    atomic.Bool
 	Plain int32
 	Slots [2]int64
+	Added int
+	wg    sync.WaitGroup
 }
 
 func (g *Gauge) Read() int {
@@ -67,3 +69,15 @@ func (g *Gauge) Functions(i int, d int32) (int32, int64) {
 }
 
 func bump(p *int32) { atomic.AddInt32(p, 1) }
+
+func (g *Gauge) Group(n int) {
+	g.wg.Add(n) // panics if the counter gets negative
+	g.Added += n
+	if g.Added > 0 {
+		g.wg.Done()
+		g.Added--
+	}
+	if g.Added == 0 {
+		g.wg.Wait()
+	}
+}

@@ -198,6 +198,22 @@ fn map_iterations_choose_the_next_key() {
     }
 }
 
+const JOBS: &str = r#"
+version: 1
+target: { language: go, package: ./sync/buggy, type: Jobs }
+actions: [Start, Finish, Close]
+model: { callers: 2 }
+"#;
+
+#[test]
+fn wait_groups() {
+    let g = model("jobs", JOBS);
+    insta::assert_snapshot!("jobs_tla", g.tla);
+    // A counter above zero between calls is not a leaked lock.
+    let leak = g.tla.lines().find(|l| l.starts_with("NoLockLeak"));
+    assert!(!leak.unwrap().contains("wg"));
+}
+
 const ENSURES: &str = r#"
 version: 1
 target: { language: go, package: ./ensures/correct, type: Shelf }
