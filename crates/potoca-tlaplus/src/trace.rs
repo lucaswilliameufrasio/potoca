@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use potoca_core::{Counterexample, SourceLocation, TraceState, TraceStep};
-use potoca_ir::Module;
+use potoca_core::{CallFrame, Counterexample, SourceLocation, TraceState, TraceStep};
+use potoca_ir::{Module, Span};
 use serde_json::Value as J;
 
 #[derive(Debug, thiserror::Error)]
@@ -163,18 +163,38 @@ pub fn convert(
             line,
             column: 0,
         });
+        let action = last.get("act").and_then(J::as_str).unwrap_or("");
+        let call = last.get("call").and_then(J::as_u64).unwrap_or(0) as u32;
+        let call_stack = module
+            .procedure(action)
+            .map(|p| {
+                let at = Span {
+                    call,
+                    ..Span::default()
+                };
+                p.call_stack(&at)
+                    .into_iter()
+                    .map(|c| CallFrame {
+                        function: c.function.clone(),
+                        called_at: SourceLocation {
+                            file: c.site.file.clone(),
+                            line: c.site.line,
+                            column: c.site.column,
+                        },
+                        deferred: c.deferred,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut step = TraceStep {
             index: i,
             caller: last.get("c").and_then(J::as_u64).unwrap_or(0) as u32,
             event: event.clone(),
-            action: last
-                .get("act")
-                .and_then(J::as_str)
-                .unwrap_or("")
-                .to_string(),
+            action: action.to_string(),
             args,
             returned,
             location,
+            call_stack,
             changes,
             state: st.clone(),
         };

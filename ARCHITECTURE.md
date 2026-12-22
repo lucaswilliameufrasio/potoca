@@ -12,7 +12,7 @@ others.
  *.proof.yaml ──────▶│  parse · resolve  ──▶    codegen ─▶ TLC ─▶     results · SARIF  │──▶ human / JSON / SARIF
                      │  expr · weaken            trace ◀── JSON        process sandbox  │
                      │        ▲                                                         │
-                     │        │ IR (JSON, protocol v1)                                  │
+                     │        │ IR (JSON, protocol v2)                                  │
                      │  potoca-go ── spawn ──▶ potoca-go-frontend (Go: packages + SSA)  │
                      │        │                                                         │
                      │        └── go test -overlay (replay, conformance, mutants)       │
@@ -29,8 +29,9 @@ others.
 | `crates/potoca-go` | Rust | Drives the Go frontend (locating or building it), applies mutants through overlays, and generates and runs the replay harness (`harness`). |
 | `crates/potoca-core` | Rust | Language-neutral results: statuses, counterexamples, replay outcomes, aggregation, exit codes, SARIF, and the process runner (scrubbed environment, timeouts). |
 | `crates/potoca-cli` | Rust | The `potoca` binary: configuration, pipeline orchestration, rendering, conformance sampling, mutation testing, tool installation. |
-| `frontends/go` | Go | `potoca-go-frontend`: loads one package with `go/packages`, builds SSA with `golang.org/x/tools/go/ssa`, translates the target type's methods to IR and emits JSON; also lists mutants. |
+| `frontends/go` | Go | `potoca-go-frontend`: loads one package and the main-module packages it imports with `go/packages`, builds SSA with `golang.org/x/tools/go/ssa`, translates the target type's methods to IR, inlining static calls (`calls.go`, ADR 0011), and emits JSON; also lists mutants. |
 | `examples/tickets` | Go | The case study: correct, buggy and racy implementations and their contracts. |
+| `examples/subset` | Go | One example per construct of the Go subset, with seeded defects and differential tests. |
 
 The Rust workspace has six crates because each boundary carries a stable
 format (IR, results) or isolates a backend. The crates are not split any
@@ -103,8 +104,9 @@ operands are guarded by the division-by-zero panic emitted by the frontend.
 
 ## Interfaces and versioning
 
-- **IR protocol** (`potoca_ir::PROTOCOL_VERSION`, now 1): JSON over stdout
-  from the frontend. The Rust side rejects other versions. A new frontend
+- **IR protocol** (`potoca_ir::PROTOCOL_VERSION`, now 2): JSON over stdout
+  from the frontend, described in [docs/ir.md](docs/ir.md). The Rust side
+  also accepts version 1 and rejects anything else. A new frontend
   (Rust, in V0.2) emits the same IR.
 - **Result format** (`RESULT_FORMAT_VERSION`, now 1): the JSON written to
   `.potoca/out/results/` and printed by `--format json`.
@@ -116,7 +118,7 @@ operands are guarded by the division-by-zero panic emitted by the frontend.
 
 A result id is the SHA-256 (truncated) of the Potoca version, the contract
 text, the source hash reported by the frontend (overlay-aware, over the
-package's compiled files), and the TLC fingerprint (jar digest and
+compiled files of the package and of the main-module packages it imports), and the TLC fingerprint (jar digest and
 settings). TLC runs with `-fp 0 -seed 0 -workers 1`. `--changed` reuses a
 stored result when the id matches. Conformance sampling uses a seed derived
 from the contract name.
@@ -142,7 +144,7 @@ The analysed repository is untrusted input ([SECURITY.md](SECURITY.md)):
 
 ## Adding a backend or a frontend
 
-- **Frontend**: emit IR protocol v1 for a target type. The rest of the
+- **Frontend**: emit the IR protocol for a target type. The rest of the
   pipeline is language-neutral, apart from the replay harness, which needs a
   per-language generator.
 - **Backend**: consume IR + `Resolved` contract, produce `PropertyResult`s

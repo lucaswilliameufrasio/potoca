@@ -600,8 +600,15 @@ impl<'a> Gen<'a> {
         span: &Span,
         chg: &str,
     ) -> String {
+        // The inlined call a step is in, only when there is one: `last` is
+        // trace-only, and code without calls keeps its model unchanged.
+        let call = if span.call == 0 {
+            String::new()
+        } else {
+            format!(", call |-> {}", span.call)
+        };
         format!(
-            "[c |-> c, ev |-> {}, act |-> {}, args |-> {args}, ret |-> {ret}, file |-> {}, line |-> {}, chg |-> {chg}]",
+            "[c |-> c, ev |-> {}, act |-> {}, args |-> {args}, ret |-> {ret}, file |-> {}, line |-> {}, chg |-> {chg}{call}]",
             tla_string(ev),
             tla_string(act),
             tla_string(&span.file),

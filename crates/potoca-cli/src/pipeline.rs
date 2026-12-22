@@ -245,9 +245,7 @@ pub fn assumptions(p: &Prepared) -> Vec<String> {
     let r = &p.resolved;
     let mut a = vec![format!(
         "Verdicts are about a model extracted from {}.{} by the Go frontend (IR protocol v{}); they carry over to the implementation for the supported Go subset (docs/go-subset.md).",
-        p.module.package,
-        p.module.state.name,
-        potoca_ir::PROTOCOL_VERSION
+        p.module.package, p.module.state.name, p.module.protocol_version
     )];
     if r.callers == 1 {
         a.push("Calls never overlap: the value is used by one goroutine at a time (or guarded by the caller). Concurrency was not explored; set model.callers to explore it.".into());
@@ -287,6 +285,13 @@ pub fn assumptions(p: &Prepared) -> Vec<String> {
     }
     a.push("Contract invariants are checked between calls (no call in progress) and before any crash; built-in properties are checked in every state.".into());
     a.push("Integers follow Go's fixed-width semantics; a value outside TLC's 32-bit range stops the run with an INCONCLUSIVE verdict.".into());
+    if r.actions.iter().any(|act| {
+        p.module
+            .procedure(&act.name)
+            .is_some_and(|pr| pr.defers_effects)
+    }) {
+        a.push("A panic stops the model at once. Deferred calls that Go would still run while the panic unwinds are not explored.".into());
+    }
     for d in &p.module.diagnostics {
         if d.code.starts_with("go.assumption") {
             a.push(d.message.clone());
@@ -551,7 +556,19 @@ fn builtin_message(name: &str, cx: &Counterexample) -> String {
     let last = cx.steps.last();
     match name {
         "NoPanic" => match last.and_then(|s| s.returned.as_ref()).and_then(|r| r.first()) {
-            Some(m) => format!("the implementation can {m}"),
+            Some(m) => {
+                let mut msg = format!("the implementation can {m}");
+                for f in last.map(|s| s.call_stack.as_slice()).unwrap_or_default() {
+                    msg.push_str(&format!(
+                        "\n  in {}, {} at {}:{}",
+                        f.function,
+                        if f.deferred { "deferred" } else { "called" },
+                        f.called_at.file,
+                        f.called_at.line
+                    ));
+                }
+                msg
+            }
             None => "the implementation can panic".into(),
         },
         "NoOverflow" => "an integer operation overflows (Go wraps silently)".into(),

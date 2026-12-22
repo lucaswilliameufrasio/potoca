@@ -35,7 +35,7 @@
 
 | Format | Version |
 |---|---|
-| IR protocol | 1 |
+| IR protocol | 2 (1 is still accepted) |
 | Result JSON | 1 |
 | Contract `version` | 1 |
 | `potoca.toml` `version` | 1 |

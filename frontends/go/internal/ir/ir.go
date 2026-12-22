@@ -4,12 +4,24 @@
 package ir
 
 // ProtocolVersion must equal potoca_ir::PROTOCOL_VERSION.
-const ProtocolVersion = 1
+const ProtocolVersion = 2
 
 type Span struct {
 	File   string `json:"file"`
 	Line   int    `json:"line"`
 	Column int    `json:"column"`
+	// Call is the inlined call (Procedure.Calls) this location belongs to;
+	// 0 is the procedure itself.
+	Call int `json:"call,omitempty"`
+}
+
+// CallSite is one inlined call. Site.Call is the call it was made from.
+type CallSite struct {
+	ID       int    `json:"id"`
+	Function string `json:"function"`
+	Site     Span   `json:"site"`
+	// Deferred calls run when the function that contains Site returns.
+	Deferred bool `json:"deferred,omitempty"`
 }
 
 // Obj is a tagged JSON object (types, values, expressions, instructions).
@@ -64,6 +76,11 @@ type Procedure struct {
 	Blocks    []*Block   `json:"blocks"`
 	Span      Span       `json:"span"`
 	Supported bool       `json:"supported"`
+	// Calls lists the inlined calls, in translation order.
+	Calls []CallSite `json:"calls,omitempty"`
+	// DefersEffects is set when deferred calls do more than unlock a mutex:
+	// Go runs them during a panic, the IR stops at the panic.
+	DefersEffects bool `json:"defers_effects,omitempty"`
 }
 
 type Param struct {

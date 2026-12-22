@@ -20,8 +20,13 @@ use serde::{Deserialize, Serialize};
 
 pub mod interp;
 
-/// Version of the JSON protocol between frontends and the core.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Version of the JSON protocol between frontends and the core. The history
+/// is in `docs/ir.md`.
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// Oldest version the core still accepts. Version 2 only added optional
+/// fields, so a version 1 module means the same thing.
+pub const MIN_PROTOCOL_VERSION: u32 = 1;
 
 /// A position in an original source file. Lines and columns are 1-based.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -29,6 +34,14 @@ pub struct Span {
     pub file: String,
     pub line: u32,
     pub column: u32,
+    /// The inlined call this location belongs to: an id in
+    /// [`Procedure::calls`]. 0 is the procedure itself.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub call: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl std::fmt::Display for Span {
@@ -251,6 +264,45 @@ pub struct Procedure {
     pub span: Span,
     /// True when the procedure was translated completely.
     pub supported: bool,
+    /// Calls the frontend inlined; `calls[i].id == i + 1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<CallSite>,
+    /// Deferred calls do more than unlock a mutex. The source language runs
+    /// them during a panic but the IR stops at the panic, so the state a
+    /// panic leaves behind is not modelled for this procedure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub defers_effects: bool,
+}
+
+impl Procedure {
+    /// The stack of inlined calls a location is in, innermost first.
+    pub fn call_stack(&self, span: &Span) -> Vec<&CallSite> {
+        let mut out = Vec::new();
+        let mut id = span.call;
+        // `validate` guarantees ids decrease towards the root.
+        while id != 0 {
+            let Some(c) = self.calls.get(id as usize - 1) else {
+                break;
+            };
+            out.push(c);
+            id = c.site.call;
+        }
+        out
+    }
+}
+
+/// One call whose body the frontend copied into the procedure.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CallSite {
+    pub id: u32,
+    /// Source-level name of the callee, for example `(*Inventory).take`.
+    pub function: String,
+    /// Where the call (or `defer` statement) is. `site.call` is the inlined
+    /// call that contains it.
+    pub site: Span,
+    /// The call was deferred: it runs when the function containing it returns.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deferred: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -499,6 +551,8 @@ pub enum ValidationError {
     UnknownField { proc: String, field: String },
     #[error("procedure {proc}: {field} is not a mutex")]
     NotAMutex { proc: String, field: String },
+    #[error("procedure {proc}: the call table is inconsistent at call {id}")]
+    CallTable { proc: String, id: u32 },
     #[error("procedure {proc}: block ids must be 0..n in order")]
     BlockOrder { proc: String },
 }
@@ -507,7 +561,7 @@ impl Module {
     /// Check internal references. Frontends are separate processes, so the core
     /// never trusts their output blindly.
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.protocol_version != PROTOCOL_VERSION {
+        if !(MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(&self.protocol_version) {
             return Err(ValidationError::Protocol {
                 found: self.protocol_version,
                 expected: PROTOCOL_VERSION,
@@ -522,6 +576,24 @@ impl Module {
 
 fn validate_procedure(m: &Module, p: &Procedure) -> Result<(), ValidationError> {
     let n = p.blocks.len() as u32;
+    for (i, c) in p.calls.iter().enumerate() {
+        // A call's parent must come before it, so stacks are finite.
+        if c.id != i as u32 + 1 || c.site.call >= c.id {
+            return Err(ValidationError::CallTable {
+                proc: p.name.clone(),
+                id: c.id,
+            });
+        }
+    }
+    let check_span = |s: &Span| -> Result<(), ValidationError> {
+        if s.call as usize > p.calls.len() {
+            return Err(ValidationError::CallTable {
+                proc: p.name.clone(),
+                id: s.call,
+            });
+        }
+        Ok(())
+    };
     for (i, b) in p.blocks.iter().enumerate() {
         if b.id != i as u32 {
             return Err(ValidationError::BlockOrder {
@@ -544,7 +616,9 @@ fn validate_procedure(m: &Module, p: &Procedure) -> Result<(), ValidationError> 
         Ok(())
     };
     for b in &p.blocks {
+        check_span(b.term.span())?;
         for ins in &b.instrs {
+            check_span(&ins.span)?;
             match &ins.kind {
                 InstrKind::Let { dst, value } => {
                     check_reg(p, dst)?;

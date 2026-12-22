@@ -251,6 +251,15 @@ pub fn run(env: &Env, p: &Prepared) -> PropertyResult {
                     ),
                 );
             }
+            // Go ran deferred calls while panicking; the model stopped before
+            // them, so there is nothing to compare (ADR 0011).
+            if exp.panic.is_some()
+                && p.module
+                    .procedure(&call.method)
+                    .is_some_and(|pr| pr.defers_effects)
+            {
+                continue;
+            }
             for f in &data_fields {
                 if exp.state.get(*f) != obs.state.get(*f) {
                     return mk(

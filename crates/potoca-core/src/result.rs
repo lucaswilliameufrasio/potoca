@@ -94,6 +94,16 @@ pub struct SourceLocation {
     pub column: u32,
 }
 
+/// A function that was active when a step happened, and where it was called.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CallFrame {
+    pub function: String,
+    pub called_at: SourceLocation,
+    /// Called by a `defer`, when the function containing it returned.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deferred: bool,
+}
+
 /// One state of a counterexample: shared fields plus, for concurrent models,
 /// what each caller is doing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -117,6 +127,10 @@ pub struct TraceStep {
     pub returned: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<SourceLocation>,
+    /// Functions between the action and `location`, innermost first. Empty
+    /// when the location is in the action itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call_stack: Vec<CallFrame>,
     /// Field changes caused by this step: name -> (before, after).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub changes: BTreeMap<String, (String, String)>,
