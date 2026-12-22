@@ -1,0 +1,265 @@
+{
+  "format_version": 1,
+  "packages": [
+    "./testdata/corpus"
+  ],
+  "candidates": [
+    {
+      "language": "go",
+      "package": "./testdata/corpus",
+      "pkg_path": "github.com/lucaswilliameufrasio/potoca/frontends/go/internal/discover/testdata/corpus",
+      "type": "RetryWorker",
+      "location": {
+        "file": "testdata/corpus/corpus.go",
+        "line": 32,
+        "column": 6
+      },
+      "category": "state_machine",
+      "reason": "state transitions on State (corpus.JobState with 4 enum constants) in Fail, Start",
+      "matches": [
+        {
+          "category": "state_machine",
+          "reason": "state transitions on State (corpus.JobState with 4 enum constants) in Fail, Start",
+          "fields": [
+            "State"
+          ],
+          "methods": [
+            "Fail",
+            "Start"
+          ]
+        },
+        {
+          "category": "retry",
+          "reason": "retry/attempt tracking on Attempts in Fail",
+          "fields": [
+            "Attempts"
+          ],
+          "methods": [
+            "Fail"
+          ]
+        }
+      ],
+      "support": "supported",
+      "supported_methods": [
+        "Fail",
+        "Start"
+      ],
+      "unsupported_methods": [],
+      "support_notes": []
+    },
+    {
+      "language": "go",
+      "package": "./testdata/corpus",
+      "pkg_path": "github.com/lucaswilliameufrasio/potoca/frontends/go/internal/discover/testdata/corpus",
+      "type": "Wallet",
+      "location": {
+        "file": "testdata/corpus/corpus.go",
+        "line": 60,
+        "column": 6
+      },
+      "category": "mutex",
+      "reason": "synchronisation field mu (sync.Mutex) used in Hold, Release",
+      "matches": [
+        {
+          "category": "mutex",
+          "reason": "synchronisation field mu (sync.Mutex) used in Hold, Release",
+          "fields": [
+            "mu"
+          ],
+          "methods": [
+            "Hold",
+            "Release"
+          ]
+        },
+        {
+          "category": "counter_stock",
+          "reason": "stock transfer and counter fields (Balance, Held) mutated in Hold, Release",
+          "fields": [
+            "Balance",
+            "Held"
+          ],
+          "methods": [
+            "Hold",
+            "Release"
+          ]
+        },
+        {
+          "category": "money",
+          "reason": "money-like arithmetic on Balance in Hold, Release",
+          "fields": [
+            "Balance"
+          ],
+          "methods": [
+            "Hold",
+            "Release"
+          ]
+        }
+      ],
+      "support": "supported",
+      "supported_methods": [
+        "Hold",
+        "Release"
+      ],
+      "unsupported_methods": [],
+      "support_notes": []
+    },
+    {
+      "language": "go",
+      "package": "./testdata/corpus",
+      "pkg_path": "github.com/lucaswilliameufrasio/potoca/frontends/go/internal/discover/testdata/corpus",
+      "type": "LeaseCache",
+      "location": {
+        "file": "testdata/corpus/corpus.go",
+        "line": 89,
+        "column": 6
+      },
+      "category": "time_expiry",
+      "reason": "time/expiry checks on ExpiresAt in Touch",
+      "matches": [
+        {
+          "category": "time_expiry",
+          "reason": "time/expiry checks on ExpiresAt in Touch",
+          "fields": [
+            "ExpiresAt"
+          ],
+          "methods": [
+            "Touch"
+          ]
+        }
+      ],
+      "support": "unsupported",
+      "supported_methods": [],
+      "unsupported_methods": [
+        {
+          "name": "Touch",
+          "reasons": [
+            "call to (time.Time).Before is not supported (calls are not inlined yet; supported: sync.Mutex Lock/Unlock, errors.New with a constant message)",
+            "field ExpiresAt is not modelled: type time.Time is not supported (only integers, bool, error and arrays of them)",
+            "parameter now: type time.Time is not supported (only integers, bool, error and arrays of them)"
+          ]
+        }
+      ],
+      "support_notes": [
+        "field ExpiresAt is not modelled: type time.Time is not supported (only integers, bool, error and arrays of them); any action that touches it is unsupported"
+      ]
+    },
+    {
+      "language": "go",
+      "package": "./testdata/corpus",
+      "pkg_path": "github.com/lucaswilliameufrasio/potoca/frontends/go/internal/discover/testdata/corpus",
+      "type": "DedupStore",
+      "location": {
+        "file": "testdata/corpus/corpus.go",
+        "line": 103,
+        "column": 6
+      },
+      "category": "idempotency",
+      "reason": "duplicate/stale guard and update on Seen in Apply",
+      "matches": [
+        {
+          "category": "idempotency",
+          "reason": "duplicate/stale guard and update on Seen in Apply",
+          "fields": [
+            "Seen"
+          ],
+          "methods": [
+            "Apply"
+          ]
+        }
+      ],
+      "support": "unsupported",
+      "supported_methods": [],
+      "unsupported_methods": [
+        {
+          "name": "Apply",
+          "reasons": [
+            "field Seen is not modelled: type map[string]bool is not supported (only integers, bool, error and arrays of them)",
+            "instruction \"t1[key]\" (*ssa.Lookup) is not supported",
+            "instruction \"t5[key] = true:bool\" (*ssa.MapUpdate) is not supported",
+            "parameter key: type string is not supported (only integers, bool, error and arrays of them)"
+          ]
+        }
+      ],
+      "support_notes": [
+        "field Seen is not modelled: type map[string]bool is not supported (only integers, bool, error and arrays of them); any action that touches it is unsupported"
+      ]
+    },
+    {
+      "language": "go",
+      "package": "./testdata/corpus",
+      "pkg_path": "github.com/lucaswilliameufrasio/potoca/frontends/go/internal/discover/testdata/corpus",
+      "type": "PartialCounter",
+      "location": {
+        "file": "testdata/corpus/corpus.go",
+        "line": 116,
+        "column": 6
+      },
+      "category": "counter_stock",
+      "reason": "guarded counter/stock fields (Count, Limit) mutated in Inc",
+      "matches": [
+        {
+          "category": "counter_stock",
+          "reason": "guarded counter/stock fields (Count, Limit) mutated in Inc",
+          "fields": [
+            "Count",
+            "Limit"
+          ],
+          "methods": [
+            "Inc"
+          ]
+        }
+      ],
+      "support": "partial",
+      "supported_methods": [
+        "Inc"
+      ],
+      "unsupported_methods": [
+        {
+          "name": "BumpViaHelper",
+          "reasons": [
+            "call to github.com/lucaswilliameufrasio/potoca/frontends/go/internal/discover/testdata/corpus.helperBump is not supported (calls are not inlined yet; supported: sync.Mutex Lock/Unlock, errors.New with a constant message)"
+          ]
+        }
+      ],
+      "support_notes": []
+    },
+    {
+      "language": "go",
+      "package": "./testdata/corpus",
+      "pkg_path": "github.com/lucaswilliameufrasio/potoca/frontends/go/internal/discover/testdata/corpus",
+      "type": "AtomicFlag",
+      "location": {
+        "file": "testdata/corpus/corpus.go",
+        "line": 136,
+        "column": 6
+      },
+      "category": "mutex",
+      "reason": "synchronisation field ready (atomic.Bool) used in Mark",
+      "matches": [
+        {
+          "category": "mutex",
+          "reason": "synchronisation field ready (atomic.Bool) used in Mark",
+          "fields": [
+            "ready"
+          ],
+          "methods": [
+            "Mark"
+          ]
+        }
+      ],
+      "support": "unsupported",
+      "supported_methods": [],
+      "unsupported_methods": [
+        {
+          "name": "Mark",
+          "reasons": [
+            "call to (*sync/atomic.Bool).Store is not supported (calls are not inlined yet; supported: sync.Mutex Lock/Unlock, errors.New with a constant message)"
+          ]
+        }
+      ],
+      "support_notes": [
+        "field ready is not modelled: type sync/atomic.Bool is not supported (only integers, bool, error and arrays of them); any action that touches it is unsupported"
+      ]
+    }
+  ]
+}
