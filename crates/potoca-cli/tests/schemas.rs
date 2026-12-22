@@ -75,3 +75,63 @@ fn configs_match_the_schema() {
         toml::from_str("version = 1\n[backends.tlc]\nsandbox = \"maybe\"\n").unwrap();
     assert!(!s.is_valid(&serde_json::to_value(bad).unwrap()));
 }
+
+#[test]
+fn discover_goldens_match_the_schema() {
+    let s = schema("discover.schema.json");
+    for rel in [
+        "frontends/go/internal/discover/testdata/corpus.golden.json",
+        "frontends/go/internal/discover/testdata/tickets.golden.json",
+    ] {
+        let raw = std::fs::read_to_string(root().join(rel)).unwrap();
+        let v: Value = serde_json::from_str(&raw).unwrap();
+        let errors: Vec<String> = s.iter_errors(&v).map(|e| e.to_string()).collect();
+        assert!(errors.is_empty(), "{rel}: {errors:?}");
+    }
+    let bad = serde_json::json!({
+        "format_version": 2,
+        "packages": ["./..."],
+        "candidates": []
+    });
+    assert!(!s.is_valid(&bad));
+}
+
+#[test]
+fn suggest_schema_accepts_valid_and_rejects_non_draft() {
+    let s = schema("suggest.schema.json");
+    let valid = serde_json::json!({
+        "format_version": 1,
+        "draft": true,
+        "language": "go",
+        "package": "./correct/inventory",
+        "type": "Inventory",
+        "proposer": "deterministic",
+        "support": "supported",
+        "draft_path": ".potoca/suggestions/correct-inventory-inventory.draft.yaml",
+        "supported_methods": ["Confirm", "Expire", "Refund", "Reserve"],
+        "unsupported_methods": [],
+        "effective_actions": ["Confirm", "Expire", "Refund", "Reserve"],
+        "ineffective_actions": [],
+        "candidates": [
+            {
+                "name": "StockConservation",
+                "assert": "Available + Refunded + Reserved + Sold == Capacity",
+                "kind": "conservation",
+                "rationale": "Paired updates move stock between fields.",
+                "verdict": "confirmed",
+                "status": "MODEL_CHECKED",
+                "detail": "confirmed exhaustively by TLC"
+            }
+        ],
+        "builtin_findings": [],
+        "notes": [],
+        "diagnostics": []
+    });
+    let errors: Vec<String> = s.iter_errors(&valid).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "{errors:?}");
+
+    // `draft: false` must be rejected by the schema.
+    let mut non_draft = valid.clone();
+    non_draft["draft"] = Value::Bool(false);
+    assert!(!s.is_valid(&non_draft));
+}

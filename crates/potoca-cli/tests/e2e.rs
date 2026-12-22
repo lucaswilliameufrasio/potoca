@@ -1337,3 +1337,306 @@ fn a_cached_result_does_not_stand_for_a_replay() {
     assert!(started(&first).is_number());
     assert_eq!(started(&first), started(&second), "verified again");
 }
+
+fn load_schema(name: &str) -> jsonschema::Validator {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../schemas")
+        .join(name);
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    jsonschema::validator_for(&v).unwrap()
+}
+
+#[test]
+fn discover_finds_tickets_candidates_deterministically() {
+    if !ready() {
+        return;
+    }
+    let (c1, out1, err1) = potoca(&["discover", "--format", "json"]);
+    assert_eq!(c1, 0, "{out1}{err1}");
+    let (c2, out2, err2) = potoca(&["discover", "--format", "json"]);
+    assert_eq!(c2, 0, "{out2}{err2}");
+    assert_eq!(
+        out1, out2,
+        "discover JSON must be deterministic across runs"
+    );
+
+    let v: Value = serde_json::from_str(&out1).unwrap();
+    let schema = load_schema("discover.schema.json");
+    let errs: Vec<String> = schema.iter_errors(&v).map(|e| e.to_string()).collect();
+    assert!(errs.is_empty(), "schema errors: {errs:?}");
+
+    let cands = v["candidates"].as_array().unwrap();
+    for want in [
+        ("./correct/inventory", "Inventory"),
+        ("./buggy/inventory", "Inventory"),
+        ("./racy/inventory", "Inventory"),
+        ("./correct/payment", "Payment"),
+        ("./buggy/payment", "Payment"),
+        ("./correct/reservation", "Reservation"),
+        ("./buggy/reservation", "Reservation"),
+        ("./correct/seats", "Map"),
+        ("./racy/seats", "Map"),
+    ] {
+        let found = cands
+            .iter()
+            .find(|c| c["package"] == want.0 && c["type"] == want.1)
+            .unwrap_or_else(|| panic!("missing candidate {}.{} in {out1}", want.0, want.1));
+        assert_eq!(found["support"], "supported");
+        assert!(found["location"]["line"].as_u64().unwrap() > 0);
+        assert!(!found["reason"].as_str().unwrap().is_empty());
+    }
+
+    // Text output also works and includes file:line and summary.
+    let (ct, text, errt) = potoca(&["discover", "--format", "text"]);
+    assert_eq!(ct, 0, "{text}{errt}");
+    assert!(text.contains("correct/inventory/inventory.go:"), "{text}");
+    assert!(text.contains("candidate(s):"), "{text}");
+}
+
+#[test]
+fn suggest_correct_inventory_confirms_invariants_and_protects_drafts() {
+    if !ready() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let draft = dir.path().join("inventory.draft.yaml");
+
+    let (code, out, err) = potoca(&[
+        "suggest",
+        "./correct/inventory.Inventory",
+        "-o",
+        draft.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let schema = load_schema("suggest.schema.json");
+    let errs: Vec<String> = schema.iter_errors(&v).map(|e| e.to_string()).collect();
+    assert!(errs.is_empty(), "schema errors: {errs:?}");
+    assert_eq!(v["draft"], true);
+    assert_eq!(v["support"], "supported");
+
+    // Non-trivial conservation and bound invariants are confirmed by TLC.
+    let cands = v["candidates"].as_array().unwrap();
+    assert!(
+        cands.iter().any(|c| {
+            c["assert"] == "Available + Refunded + Reserved + Sold == Capacity"
+                && c["verdict"] == "confirmed"
+                && c["status"] == "MODEL_CHECKED"
+        }),
+        "expected confirmed conservation invariant: {out}"
+    );
+    assert!(
+        cands
+            .iter()
+            .any(|c| { c["assert"] == "Sold <= Capacity" && c["verdict"] == "confirmed" }),
+        "expected confirmed Sold <= Capacity: {out}"
+    );
+    // All four actions are effective (non-vacuous).
+    let eff = v["effective_actions"].as_array().unwrap();
+    assert_eq!(eff.len(), 4, "expected all 4 actions effective: {out}");
+
+    // Draft file is clearly marked as unreviewed.
+    let yaml = std::fs::read_to_string(&draft).unwrap();
+    assert!(yaml.contains("UNREVIEWED DRAFT"), "{yaml}");
+    assert!(yaml.contains("draft: true"), "{yaml}");
+
+    // Never overwrite an existing file (exit 3).
+    let (code2, _, err2) = potoca(&[
+        "suggest",
+        "./correct/inventory.Inventory",
+        "-o",
+        draft.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        code2, 3,
+        "expected exit 3 when draft already exists: {err2}"
+    );
+
+    // `verify` refuses to treat an unreviewed draft as an approved contract (exit 3).
+    let (code3, _, err3) = potoca(&["verify", draft.to_str().unwrap()]);
+    assert_eq!(code3, 3, "expected exit 3 when verifying a draft: {err3}");
+    assert!(err3.contains("unreviewed draft"), "{err3}");
+
+    // Deterministic output across repeated runs (`--no-write`).
+    let (da, outa, erra) = potoca(&[
+        "suggest",
+        "./correct/inventory.Inventory",
+        "--no-write",
+        "--format",
+        "json",
+    ]);
+    let (db, outb, errb) = potoca(&[
+        "suggest",
+        "./correct/inventory.Inventory",
+        "--no-write",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(da, 0, "{outa}{erra}");
+    assert_eq!(db, 0, "{outb}{errb}");
+    assert_eq!(outa, outb, "suggest JSON must be deterministic across runs");
+}
+
+#[test]
+fn suggest_buggy_inventory_never_presents_false_invariants_as_holding() {
+    if !ready() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let draft = dir.path().join("buggy-inventory.draft.yaml");
+
+    let (code, out, err) = potoca(&[
+        "suggest",
+        "./buggy/inventory.Inventory",
+        "-o",
+        draft.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let schema = load_schema("suggest.schema.json");
+    let errs: Vec<String> = schema.iter_errors(&v).map(|e| e.to_string()).collect();
+    assert!(errs.is_empty(), "schema errors: {errs:?}");
+
+    let cands = v["candidates"].as_array().unwrap();
+    for false_expr in [
+        "Available + Refunded + Reserved + Sold == Capacity",
+        "Sold <= Capacity",
+        "Available >= 0",
+    ] {
+        let c = cands
+            .iter()
+            .find(|c| c["assert"] == false_expr)
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected failing candidate `{false_expr}` to be reported, not dropped: {out}"
+                )
+            });
+        assert_eq!(
+            c["verdict"], "does_not_hold",
+            "false invariant `{false_expr}` must be reported as does_not_hold: {c}"
+        );
+        assert!(
+            !c["counterexample_summary"]
+                .as_str()
+                .unwrap_or("")
+                .is_empty(),
+            "missing counterexample summary for {false_expr}: {c}"
+        );
+    }
+
+    // False invariants must not appear in the draft's `invariants:` block.
+    let yaml = std::fs::read_to_string(&draft).unwrap();
+    let before_findings = yaml.split("# --- Findings").next().unwrap_or(&yaml);
+    assert!(
+        !before_findings.contains("StockConservation"),
+        "false invariant leaked into draft invariants:\n{yaml}"
+    );
+    assert!(
+        yaml.contains("# DOES NOT HOLD: StockConservation"),
+        "expected DOES NOT HOLD finding comment in draft:\n{yaml}"
+    );
+}
+
+#[test]
+fn suggest_guardrails_and_no_code_execution() {
+    if !ready() {
+        return;
+    }
+    // Ambiguous bare type name exits 3 with suggestions.
+    let (code, _, err) = potoca(&["suggest", "Inventory", "--no-write"]);
+    assert_eq!(code, 3, "{err}");
+    assert!(err.contains("./correct/inventory.Inventory"), "{err}");
+
+    // Refuses writing into .potoca/contracts/ or *.proof.yaml.
+    let (code2, _, err2) = potoca(&[
+        "suggest",
+        "./correct/inventory.Inventory",
+        "-o",
+        ".potoca/contracts/bad.proof.yaml",
+    ]);
+    assert_eq!(code2, 3, "{err2}");
+
+    // Analysed project code must NEVER execute during discover or suggest,
+    // even when potoca.toml sets execution.allow = true.
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("executed.marker");
+    std::fs::write(
+        dir.path().join("potoca.toml"),
+        "version = 1\n[execution]\nallow = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("go.mod"),
+        "module example.com/noexec\n\ngo 1.22\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("counter.go"),
+        format!(
+            r#"package noexec
+
+import "os"
+
+func init() {{
+	_ = os.WriteFile({:?}, []byte("boom"), 0o644)
+}}
+
+type Stock struct {{
+	Capacity  int
+	Available int
+	Sold      int
+}}
+
+func (s *Stock) Buy(n int) {{
+	if n <= 0 || s.Available < n {{
+		return
+	}}
+	s.Available -= n
+	s.Sold += n
+}}
+"#,
+            marker.to_string_lossy()
+        ),
+    )
+    .unwrap();
+
+    let disc = cargo_bin_cmd!("potoca")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["discover", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        disc.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&disc.stdout),
+        String::from_utf8_lossy(&disc.stderr)
+    );
+    assert!(!marker.exists(), "discover executed analysed Go code!");
+
+    let sugg = cargo_bin_cmd!("potoca")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["suggest", "--package", ".", "Stock", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        sugg.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&sugg.stdout),
+        String::from_utf8_lossy(&sugg.stderr)
+    );
+    assert!(!marker.exists(), "suggest executed analysed Go code!");
+    assert!(
+        dir.path()
+            .join(".potoca/suggestions/stock.draft.yaml")
+            .is_file(),
+        "expected default draft file under .potoca/suggestions/"
+    );
+}
