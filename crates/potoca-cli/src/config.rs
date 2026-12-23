@@ -49,6 +49,10 @@ impl Default for Paths {
     }
 }
 
+/// Most that potoca.toml may ask for: it belongs to the analysed repository.
+const MAX_SAMPLES: u64 = 10_000;
+const MAX_EXEC_SECONDS: u64 = 3_600;
+
 /// Limits for running the analysed code (counterexample replay and
 /// differential conformance testing). Whether it runs is not a setting: this
 /// file belongs to the analysed repository (ADR 0016).
@@ -61,12 +65,12 @@ pub struct Execution {
     /// Random call sequences compared between the extracted model and the
     /// implementation by `--conformance`.
     #[serde(default = "default_samples")]
-    pub conformance_samples: u32,
+    pub conformance_samples: u64,
     #[serde(default = "default_exec_timeout")]
     pub timeout_seconds: u64,
 }
 
-fn default_samples() -> u32 {
+fn default_samples() -> u64 {
     200
 }
 
@@ -278,6 +282,18 @@ pub fn load(root: &Path) -> Result<Project, String> {
     }
     crate::output::check_setting(&config.paths.output)
         .map_err(|e| format!("{}: {e}", path.display()))?;
+    let e = &config.execution;
+    for (key, value, most) in [
+        ("conformance_samples", e.conformance_samples, MAX_SAMPLES),
+        ("timeout_seconds", e.timeout_seconds, MAX_EXEC_SECONDS),
+    ] {
+        if value > most {
+            return Err(format!(
+                "{}: execution.{key} = {value} is too high: at most {most}",
+                path.display()
+            ));
+        }
+    }
     if config.execution.allow {
         eprintln!(
             "warning: {CONFIG_FILE}: execution.allow = true is ignored: pass --exec to run this project's code"

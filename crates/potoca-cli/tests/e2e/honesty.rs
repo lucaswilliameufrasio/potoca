@@ -164,3 +164,27 @@ fn bad_flags_are_usage_errors() {
         assert!(!out.is_empty(), "{args:?}");
     }
 }
+
+#[test]
+fn a_repository_cannot_ask_for_unlimited_execution() {
+    let dir = project(COUNTER, COUNTER_CONTRACT);
+    let load = |setting: &str| {
+        let text = format!("version = 1\n[execution]\n{setting}\n");
+        std::fs::write(dir.path().join("potoca.toml"), text).unwrap();
+        // Loads the configuration and finds no result.
+        potoca_in(dir.path().into(), &["report"])
+    };
+    for (key, most) in [
+        ("conformance_samples", 10_000u64),
+        ("timeout_seconds", 3_600),
+    ] {
+        assert!(load(&format!("{key} = {most}")).2.contains("no result"));
+        for v in [most + 1, u32::MAX.into(), i64::MAX as u64] {
+            let (code, _, err) = load(&format!("{key} = {v}"));
+            assert_eq!(code, 3, "{err}");
+            assert!(err.contains(key), "{key} = {v}: {err}");
+        }
+        let (_, _, err) = load(&format!("{key} = {}", most + 1));
+        assert!(err.contains(&format!("at most {most}")), "{err}");
+    }
+}

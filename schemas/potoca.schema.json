@@ -21,8 +21,8 @@
       "additionalProperties": false,
       "properties": {
         "allow": { "type": "boolean", "default": false, "deprecated": true, "description": "Ignored: running project code takes `potoca verify --exec` or `potoca reproduce`." },
-        "conformance_samples": { "type": "integer", "minimum": 0, "default": 200 },
-        "timeout_seconds": { "type": "integer", "minimum": 1, "default": 120 }
+        "conformance_samples": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 200 },
+        "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 120 }
       }
     },
     "backends": {

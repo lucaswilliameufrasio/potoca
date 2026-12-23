@@ -166,8 +166,8 @@ With several contracts, the most severe code wins.
 | TLC heap | 1024 MiB | `backends.tlc.heap_mb` |
 | TLC workers | 1 (deterministic) | `backends.tlc.workers` |
 | Go frontend timeout | 180 s | `go.timeout_seconds` |
-| Execution (replay, conformance) timeout | 120 s | `execution.timeout_seconds` |
-| Conformance samples | 200 sequences | `execution.conformance_samples` |
+| Execution (replay, conformance) timeout | 120 s, at most 3600 s | `execution.timeout_seconds` |
+| Conformance samples | 200 sequences, at most 10,000 | `execution.conformance_samples` |
 | Contract file size | 1 MiB | fixed |
 | Expression length / nesting | 4096 bytes / 64 levels | fixed |
 | Values per parameter domain | 256 | fixed |
