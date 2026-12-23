@@ -148,10 +148,15 @@ spans are dropped or `RUSTC_BOOTSTRAP` is used.
   that same selected impl. The derive check is the compiler's record
   that a builtin derive produced the impl, not a trait or type name.
 - The workspace root, and the effective `overflow-checks` and
-  `debug-assertions` flags, are the ones Cargo resolves. A repository
+  `debug-assertions` flags, are the ones Cargo resolves from `Cargo.toml`
+  and allow-listed repository rustflags. A repository
   `-C overflow-checks` or `-C debug-assertions` overrides the profile,
-  and extraction and the harness use that value. A build target other
-  than the host is refused.
+  and extraction and the harness use that value. A `-C debug-assertions`
+  flag without `-C overflow-checks` is refused. A build target other
+  than the host string or a one-element host list is refused, and so are
+  Cargo configuration profiles, package profile overrides, `build.profile`
+  and the rustflags, profile, compiler, wrapper, linker and runner
+  environment variables listed in docs/rust-subset.md.
 - Arrays are modelled only when the element type is an integer or a
   boolean. An array of enums is refused: starting every element at 0 is
   not the compiled value when the enum has no zero discriminant.

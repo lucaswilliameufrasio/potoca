@@ -37,11 +37,53 @@ model follows `[profile.dev]`, not `[profile.test]`. A workspace member
 uses the workspace root profile; a crate that declares its own
 `[workspace]` is its own root. The workspace root is the one
 `cargo metadata --offline --no-deps` reports, so a package excluded from a
-parent workspace keeps its own profile. A `[build] target` or
-`CARGO_BUILD_TARGET` that is not the host is refused. Every Rust verdict
-records the profile and the `overflow-checks` and `debug-assertions` flags
-that Cargo resolved, including a repository `-C overflow-checks` or
-`-C debug-assertions`. Extraction and the harness use that same value.
+parent workspace keeps its own profile. Profiles are read from `Cargo.toml`
+only. Every Rust verdict records the profile and the `overflow-checks` and
+`debug-assertions` flags that Cargo resolved, including a repository
+`-C overflow-checks` or `-C debug-assertions`. Extraction and the harness
+use that same value. A repository `-C debug-assertions` is accepted only
+when `-C overflow-checks` is in the same rustflags: Cargo otherwise lets
+overflow checks follow debug assertions, and Potoca does not model that
+coupling.
+
+Cargo settings that change the compiled crate and that Potoca does not
+model are refused. The diagnostic names the setting and the file or
+environment variable it came from. The list follows the Cargo
+configuration and environment reference for 1.100.1, plus `build.profile`
+and `CARGO_BUILD_PROFILE`, which Cargo 1.102 honours:
+
+- `[build] target`, unless it is the host triple as a string or as a
+  one-element list, and `CARGO_BUILD_TARGET` when it is set and is not the
+  host;
+- any `[profile]` table in `.cargo/config.toml`, `.cargo/config`, an
+  included configuration file, or `$CARGO_HOME`;
+- `[profile.<name>.package.<name>]` in `Cargo.toml`;
+- `[build] profile` and `CARGO_BUILD_PROFILE`;
+- `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`,
+  `CARGO_TARGET_<triple>_RUSTFLAGS` and `CARGO_PROFILE_*`, when set and
+  not empty;
+- `RUSTC`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`,
+  `CARGO_BUILD_RUSTC`, `CARGO_BUILD_RUSTC_WRAPPER`,
+  `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`, `CARGO_TARGET_<triple>_LINKER`
+  and `CARGO_TARGET_<triple>_RUNNER`, when set and not empty.
+
+These Cargo settings do not change the compiled crate Potoca extracts, and
+they are not refused for that reason: `build.jobs`, `build.warnings`,
+`build.target-dir`, `build.build-dir`, `build.incremental`,
+`build.dep-info-basedir`, `build.rustdoc`, `build.rustdocflags`,
+`build.pipelining`, `alias`, `doc`, `env` (a crate that reads the
+environment with `env!` is already refused), `future-incompat-report`,
+`cache`, `cargo-new`, `http`, `install`, `net`, `registries`, `registry`,
+`resolver`, `source`, `patch`, `paths`, `term`, `target.*.rustdocflags`
+and the matching environment variables. The same compiler, wrapper, runner
+and linker names in a Cargo configuration file (`build.rustc`,
+`build.rustc-wrapper`, `build.rustc-workspace-wrapper`, `target.*.runner`
+and `target.*.linker`) and `include` stay refused unless
+`--trust-project-tools` is set. Repository `rustflags` stay on the
+allow-list below. `[profile]` keys in `Cargo.toml` other than
+`overflow-checks` and `debug-assertions` do not change those two flags;
+`panic`, optimisation and debug-info settings are not modelled, and an
+unrecovered panic still stops the model.
 
 `wrapping_*` always wraps, in both profiles, and is not reported as
 `NoOverflow`. The programmer asked for wrapping.
@@ -117,7 +159,9 @@ spellings. Any other flag is refused, including with `--exec` and
 `rustc`. A matching target table replaces `[build] rustflags`, as Cargo
 does. A `cfg(…)` expression other than `unix` or `windows` is refused.
 The effective `overflow-checks` and `debug-assertions` values are the ones
-Cargo uses: the profile first, then the last matching repository flag.
+Cargo uses: the `Cargo.toml` profile first, then the last matching
+repository flag. A `-C debug-assertions` flag without `-C overflow-checks`
+is refused.
 
 These inputs are refused:
 
@@ -205,6 +249,8 @@ panics or loops in const evaluation can still deny a verdict.
 | proc-macro and dylib crate types | refused |
 | dependencies | refused unless `--exec` is passed |
 | repository `rustflags` other than rebuilt `--cfg`, overflow-checks and debug-assertions | refused |
+| `-C debug-assertions` without `-C overflow-checks` | refused |
+| `[build] target` other than the host string or a one-element host list, `[profile]` in a Cargo configuration file, `[build] profile`, `Cargo.toml` `profile.*.package`, and the environment variables listed above | refused |
 | `include!`, `include_str!`, `include_bytes!`, `env!`, `option_env!` | refused |
 | A bare enum variant name declared by two state enums | `rust.ambiguous.constant` |
 | An omitted `initial` for an enum field whose discriminants do not include 0, or whose `Default` is not a single constant | contract error: `initial` is required |
