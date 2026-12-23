@@ -49,12 +49,13 @@ impl Default for Paths {
     }
 }
 
-/// Whether Potoca may execute the analysed code (counterexample replay and
-/// differential conformance testing). Off by default: the analysed repository
-/// is treated as untrusted.
+/// Limits for running the analysed code (counterexample replay and
+/// differential conformance testing). Whether it runs is not a setting: this
+/// file belongs to the analysed repository (ADR 0016).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Execution {
+    /// Ignored; parsed so that files written for older versions load.
     #[serde(default)]
     pub allow: bool,
     /// Random call sequences compared between the extracted model and the
@@ -277,6 +278,11 @@ pub fn load(root: &Path) -> Result<Project, String> {
     }
     crate::output::check_setting(&config.paths.output)
         .map_err(|e| format!("{}: {e}", path.display()))?;
+    if config.execution.allow {
+        eprintln!(
+            "warning: {CONFIG_FILE}: execution.allow = true is ignored: pass --exec to run this project's code"
+        );
+    }
     Ok(Project {
         root: root.to_path_buf(),
         config,
@@ -293,10 +299,8 @@ contracts = [".potoca/contracts"]
 output = ".potoca/out"
 
 [execution]
-# Allow Potoca to run this project's code to replay counterexamples and to
-# compare the extracted model with the implementation. Keep false for
-# repositories you do not trust.
-allow = false
+# Limits for `potoca verify --exec` and `potoca reproduce`, the only commands
+# that run this project's code.
 conformance_samples = 200
 timeout_seconds = 120
 

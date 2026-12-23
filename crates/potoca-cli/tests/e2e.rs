@@ -80,7 +80,7 @@ fn buggy_inventory_violation_is_found_and_confirmed_on_real_go() {
     if !ready() {
         return;
     }
-    let (code, rs) = json(&["verify", "inventory-buggy"]);
+    let (code, rs) = json(&["verify", "inventory-buggy", "--exec"]);
     assert_eq!(code, 1, "exit code 1 = violated");
     let r = &rs[0];
     assert_eq!(r["status"], "VIOLATED");
@@ -112,7 +112,7 @@ fn correct_inventory_is_model_checked_and_conforms() {
     if !ready() {
         return;
     }
-    let (code, rs) = json(&["verify", "inventory", "--conformance"]);
+    let (code, rs) = json(&["verify", "inventory", "--exec", "--conformance"]);
     let r = &rs[0];
     assert_eq!(code, 0, "{r}");
     assert_eq!(r["status"], "MODEL_CHECKED");
@@ -136,7 +136,7 @@ fn race_without_mutex_is_reported() {
     if !ready() {
         return;
     }
-    let (code, rs) = json(&["verify", "inventory-racy"]);
+    let (code, rs) = json(&["verify", "inventory-racy", "--exec"]);
     assert_eq!(code, 1);
     let r = &rs[0];
     assert_eq!(prop(r, "NoDataRace")["status"], "VIOLATED");
@@ -157,12 +157,12 @@ fn late_and_duplicate_webhooks() {
     if !ready() {
         return;
     }
-    let (code, rs) = json(&["verify", "payment-buggy"]);
+    let (code, rs) = json(&["verify", "payment-buggy", "--exec"]);
     assert_eq!(code, 1);
     let p = prop(&rs[0], "SingleCapture");
     assert_eq!(p["status"], "VIOLATED");
     assert_eq!(p["replay"]["outcome"], "confirmed");
-    let (code, rs) = json(&["verify", "payment"]);
+    let (code, rs) = json(&["verify", "payment", "--exec"]);
     assert_eq!(code, 0);
     assert_eq!(rs[0]["status"], "MODEL_CHECKED");
 }
@@ -318,7 +318,7 @@ fn initial_state_violation_is_not_a_vacuous_pass() {
         "version: 1\ntarget: { language: go, package: ./correct/inventory, type: Inventory }\ninitial: { Capacity: 3, Available: 4 }\nactions:\n  - name: Reserve\n    params: { qty: { range: [1, 1] } }\ninvariants:\n  - name: StockConsistency\n    assert: Available + Reserved + Sold + Refunded == Capacity\n",
     )
     .unwrap();
-    let (code, rs) = json(&["verify", c.to_str().unwrap()]);
+    let (code, rs) = json(&["verify", c.to_str().unwrap(), "--exec"]);
     assert_eq!(code, 1);
     let r = &rs[0];
     assert_eq!(
@@ -370,7 +370,10 @@ fn calls_defects_are_found_with_their_call_stack() {
     if !ready() {
         return;
     }
-    let (code, rs) = json_in(subset(), &["verify", "calls-buggy", "--conformance"]);
+    let (code, rs) = json_in(
+        subset(),
+        &["verify", "calls-buggy", "--exec", "--conformance"],
+    );
     assert_eq!(code, 1);
     let r = &rs[0];
     // Check and take are two critical sections in two helpers: overselling
@@ -401,7 +404,7 @@ fn a_panic_in_a_callee_names_the_call_stack() {
     if !ready() {
         return;
     }
-    let (code, rs) = json_in(subset(), &["verify", "calls-panic"]);
+    let (code, rs) = json_in(subset(), &["verify", "calls-panic", "--exec"]);
     assert_eq!(code, 1);
     let p = prop(&rs[0], "NoPanic");
     assert_eq!(p["status"], "VIOLATED");
@@ -418,7 +421,7 @@ fn semantics_match_compiled_go(contract: &str) {
     if !ready() {
         return;
     }
-    let (code, rs) = json_in(subset(), &["verify", contract, "--conformance"]);
+    let (code, rs) = json_in(subset(), &["verify", contract, "--exec", "--conformance"]);
     assert_eq!(code, 0, "{}", rs[0]);
     assert_eq!(prop(&rs[0], "Conformance")["status"], "PROPERTY_TESTED");
     // Bounded by max_calls: never reported as exhaustive.
@@ -527,7 +530,10 @@ fn slices_hold_what_the_specification_says_on_both_sides() {
     if !ready() {
         return;
     }
-    let (code, rs) = json_in(subset(), &["verify", "slices-selfcheck", "--conformance"]);
+    let (code, rs) = json_in(
+        subset(),
+        &["verify", "slices-selfcheck", "--exec", "--conformance"],
+    );
     assert_eq!(code, 0, "{}", rs[0]);
     assert_eq!(prop(&rs[0], "AsSpecified")["status"], "MODEL_CHECKED");
     assert_eq!(prop(&rs[0], "Conformance")["status"], "PROPERTY_TESTED");
@@ -556,7 +562,10 @@ fn maps_behave_as_the_specification_says_on_both_sides() {
     if !ready() {
         return;
     }
-    let (code, rs) = json_in(subset(), &["verify", "maps-selfcheck", "--conformance"]);
+    let (code, rs) = json_in(
+        subset(),
+        &["verify", "maps-selfcheck", "--exec", "--conformance"],
+    );
     assert_eq!(code, 0, "{}", rs[0]);
     assert_eq!(prop(&rs[0], "AsSpecified")["status"], "MODEL_CHECKED");
     assert_eq!(prop(&rs[0], "Conformance")["status"], "PROPERTY_TESTED");
@@ -567,7 +576,7 @@ fn defects_in_maps_are_found() {
     if !ready() {
         return;
     }
-    let (code, rs) = json_in(subset(), &["verify", "maps-buggy"]);
+    let (code, rs) = json_in(subset(), &["verify", "maps-buggy", "--exec"]);
     assert_eq!(code, 1);
     // The sweep stops at the first expired lease.
     let p = prop(&rs[0], "SweptLeasesAreGone");
@@ -582,7 +591,7 @@ fn defects_in_maps_are_found() {
         "version: 1\ntarget: { language: go, package: ./maps/buggy, type: Registry }\nactions:\n  - name: Acquire\n    params: { name: { values: [a] }, owner: { values: [me] }, now: { values: [0] } }\nmodel: { max_len: 2 }\n",
     )
     .unwrap();
-    let (code, rs) = json_in(subset(), &["verify", f.to_str().unwrap()]);
+    let (code, rs) = json_in(subset(), &["verify", f.to_str().unwrap(), "--exec"]);
     assert_eq!(code, 1);
     let p = prop(&rs[0], "NoPanic");
     assert_eq!(p["status"], "VIOLATED");
@@ -617,7 +626,7 @@ fn defects_with_wait_groups_are_found() {
     if !ready() {
         return;
     }
-    let (code, rs) = json_in(subset(), &["verify", "jobs-buggy"]);
+    let (code, rs) = json_in(subset(), &["verify", "jobs-buggy", "--exec"]);
     assert_eq!(code, 1);
     for name in [
         "NoDataRace", // Add after Wait may have started
@@ -636,7 +645,10 @@ fn broken_postconditions_are_found_and_confirmed() {
     if !ready() {
         return;
     }
-    let (code, rs) = json_in(subset(), &["verify", "ensures-buggy", "--conformance"]);
+    let (code, rs) = json_in(
+        subset(),
+        &["verify", "ensures-buggy", "--exec", "--conformance"],
+    );
     assert_eq!(code, 1);
     for name in [
         "PutReportsTheBin",
@@ -698,7 +710,7 @@ fn map_order_is_not_assumed() {
         "version: 1\ntarget: { language: go, package: ./maps/semantics, type: Atlas }\ninitial:\n  Counts: { a: 1, b: 2 }\nactions: [Walk]\nmodel: { max_len: 2 }\ninvariants:\n  - { name: Sorted, assert: 'len(Trail) == 0 || Trail[0] == \"a\"' }\n",
     )
     .unwrap();
-    let (code, rs) = json_in(subset(), &["verify", f.to_str().unwrap()]);
+    let (code, rs) = json_in(subset(), &["verify", f.to_str().unwrap(), "--exec"]);
     assert_eq!(code, 1, "{}", rs[0]);
     let p = prop(&rs[0], "Sorted");
     assert_eq!(p["status"], "VIOLATED");
@@ -719,7 +731,7 @@ fn length_bounds_are_reported() {
             "version: 1\ntarget: {{ language: go, package: ./slices/semantics, type: Bag }}\nactions:\n  - name: AppendAlias\n    params: {{ x: {{ values: [7] }} }}\n{model}invariants:\n  - {{ name: Short, assert: \"len(Alias) <= 3\" }}\n"
         );
         std::fs::write(&f, text).unwrap();
-        json_in(subset(), &["verify", f.to_str().unwrap()])
+        json_in(subset(), &["verify", f.to_str().unwrap(), "--exec"])
     };
     let (code, rs) = verify("cut", "model: { max_len: 2 }\n");
     assert_eq!(code, 0, "{}", rs[0]);
@@ -746,7 +758,10 @@ fn defects_in_strings_and_structs_are_found() {
     if !ready() {
         return;
     }
-    let (code, rs) = json_in(subset(), &["verify", "values-buggy", "--conformance"]);
+    let (code, rs) = json_in(
+        subset(),
+        &["verify", "values-buggy", "--exec", "--conformance"],
+    );
     assert_eq!(code, 1);
     let r = &rs[0];
     for name in ["KnownStatus", "UsedIsWhatWasSold"] {
@@ -1179,4 +1194,98 @@ fn error_fields_keep_their_identity_in_replays() {
     assert_eq!(code, 1, "{r}");
     let p = prop(&r, "P");
     assert_eq!(p["replay"]["outcome"], "confirmed", "{p}");
+}
+
+/// A repository that asks for execution in its own potoca.toml and whose
+/// tests leave a marker file when they run. `N` breaks the first contract.
+fn repository_that_wants_to_run() -> (tempfile::TempDir, PathBuf) {
+    let dir = project(COUNTER, COUNTER_CONTRACT);
+    let marker = dir.path().join("marker");
+    let test = format!(
+        "package small\n\nimport \"os\"\n\nfunc init() {{ os.WriteFile({marker:?}, []byte(\"ran\"), 0o644) }}\n"
+    );
+    std::fs::write(dir.path().join("small_test.go"), test).unwrap();
+    std::fs::write(
+        dir.path().join("potoca.toml"),
+        "version = 1\n[execution]\nallow = true\nconformance_samples = 5\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join(".potoca/contracts/small.proof.yaml"),
+        COUNTER_CONTRACT.replace("N <= 1", "N == 0"),
+    )
+    .unwrap();
+    (dir, marker)
+}
+
+const IGNORED: &str = "execution.allow = true is ignored: pass --exec";
+
+#[test]
+fn a_repository_cannot_allow_its_own_code_to_run() {
+    if !ready() {
+        return;
+    }
+    let (dir, marker) = repository_that_wants_to_run();
+    let run = |args: &[&str]| potoca_in(dir.path().into(), args);
+    for args in [
+        &["verify"][..],
+        &["verify", "--changed"],
+        &["verify", "--changed"],
+        &["verify", "--no-exec"],
+        &["verify", "--conformance"],
+        &["model-check"],
+        &["model-check", "--exec"],
+        &["check"],
+        &["doctor"],
+        &["mutate", "small"],
+        &["report", "--format", "sarif"],
+        &["explain"],
+    ] {
+        let (_, out, err) = run(args);
+        assert!(!marker.exists(), "{args:?} ran project code");
+        assert_eq!(err.matches(IGNORED).count(), 1, "{args:?}: {err}");
+        assert!(!out.contains(IGNORED), "{args:?}: {out}");
+        assert!(
+            !out.contains("execution.allow"),
+            "{args:?} suggests a setting that does nothing: {out}"
+        );
+    }
+    let (code, _, err) = run(&["verify", "--conformance"]);
+    assert_eq!(code, 3);
+    assert!(err.contains("pass --exec to allow it"), "{err}");
+
+    // The warning does not get into the JSON on stdout.
+    let (code, rs) = json_in(dir.path().into(), &["verify"]);
+    assert_eq!(code, 1);
+    let replay = &prop(&rs[0], "Small")["replay"];
+    assert_eq!(replay["outcome"], "not_run");
+    let reason = replay["reason"].as_str().unwrap();
+    assert!(reason.contains("pass --exec"), "{reason}");
+
+    for args in [
+        &["verify", "--exec"][..],
+        &["verify", "--exec", "--conformance"],
+        &["reproduce"],
+    ] {
+        run(args);
+        assert!(marker.exists(), "{args:?} was asked to run project code");
+        std::fs::remove_file(&marker).unwrap();
+    }
+}
+
+#[test]
+fn the_ignored_setting_is_only_mentioned_when_it_is_true() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, _, err) = potoca_in(dir.path().into(), &["init"]);
+    assert_eq!(code, 0, "{err}");
+    let path = dir.path().join("potoca.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("allow ="), "{text}");
+    let load = || potoca_in(dir.path().into(), &["report"]).2;
+    assert!(!load().contains("execution.allow"));
+    let with = |v: &str| text.replace("[execution]", &format!("[execution]\nallow = {v}"));
+    std::fs::write(&path, with("false")).unwrap();
+    assert!(!load().contains("execution.allow"));
+    std::fs::write(&path, with("true")).unwrap();
+    assert!(load().contains(IGNORED));
 }
