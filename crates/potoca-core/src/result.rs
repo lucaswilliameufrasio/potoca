@@ -14,7 +14,9 @@ pub enum Status {
     /// Every reachable state of the finite model was explored and satisfies
     /// the property.
     ModelChecked,
-    /// The property holds for every behaviour up to the stated bound.
+    /// The property holds for every behaviour up to the stated bound, or for
+    /// every sequentially consistent one if the code has, or may have, a
+    /// data race.
     BoundedVerified,
     /// The property held on sampled executions only.
     PropertyTested,
@@ -200,7 +202,8 @@ pub struct Exploration {
     pub states_generated: Option<u64>,
     pub distinct_states: Option<u64>,
     pub depth: Option<u64>,
-    /// Bound on the number of calls, when the run was bounded.
+    /// Bound on the number of calls, when the run was bounded by the contract
+    /// or by Potoca after a violation.
     pub max_calls: Option<u32>,
     /// Longest slice explored, when some behaviour needed a longer one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -239,9 +242,30 @@ pub struct ContractResult {
     pub reproduce: String,
     /// Fingerprints of every input that influenced the result.
     pub inputs: BTreeMap<String, String>,
+    /// The `ERROR` is in the contract, not in a tool.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invalid_contract: bool,
 }
 
 impl ContractResult {
+    /// Whether verdicts cover sequentially consistent interleavings only:
+    /// calls overlap, and nothing shows that the code has no data race.
+    pub fn may_race(&self) -> bool {
+        let check =
+            (self.properties.iter()).find(|p| p.origin == "builtin" && p.name == "NoDataRace");
+        self.exploration.callers > 1
+            && check.is_none_or(|p| !matches!(p.status, Status::Proven | Status::ModelChecked))
+    }
+
+    /// Exit code of the CLI for this result: that of the status, except that
+    /// an invalid contract is a usage error (3).
+    pub fn exit_code(&self) -> i32 {
+        match self.status {
+            Status::Error if self.invalid_contract => 3,
+            status => status.exit_code(),
+        }
+    }
+
     /// Aggregate status: the worst property status, where an error beats a
     /// timeout, which beats an unsupported construct, which beats a violation...
     pub fn aggregate(properties: &[PropertyResult]) -> Status {
@@ -343,5 +367,48 @@ mod tests {
             serde_json::to_string(&Status::BoundedVerified).unwrap(),
             "\"BOUNDED_VERIFIED\""
         );
+    }
+
+    #[test]
+    fn only_a_race_check_that_holds_rules_a_race_out() {
+        let mut r = ContractResult {
+            format_version: 1,
+            id: "r-0".into(),
+            contract: "c".into(),
+            contract_file: "c".into(),
+            target: "t".into(),
+            backend: "tlc".into(),
+            backend_version: None,
+            status: Status::Inconclusive,
+            properties: vec![],
+            exploration: Exploration {
+                callers: 2,
+                ..Default::default()
+            },
+            assumptions: vec![],
+            diagnostics: vec![],
+            reproduce: String::new(),
+            inputs: BTreeMap::new(),
+            invalid_contract: false,
+        };
+        assert!(r.may_race(), "nobody looked");
+        for (status, may_race) in [
+            (Status::ModelChecked, false),
+            (Status::BoundedVerified, true),
+            (Status::Violated, true),
+            (Status::Inconclusive, true),
+            (Status::Unsupported, true),
+            (Status::Timeout, true),
+            (Status::Error, true),
+        ] {
+            r.properties = vec![PropertyResult {
+                name: "NoDataRace".into(),
+                origin: "builtin".into(),
+                ..prop(status)
+            }];
+            assert_eq!(r.may_race(), may_race, "{status}");
+        }
+        r.exploration.callers = 1;
+        assert!(!r.may_race(), "calls do not overlap");
     }
 }

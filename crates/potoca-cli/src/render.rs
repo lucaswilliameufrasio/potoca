@@ -3,7 +3,9 @@
 use std::fmt::Write as _;
 use std::io::IsTerminal;
 
-use potoca_core::{ContractResult, Counterexample, PropertyResult, Replay, Status, TraceStep};
+use potoca_core::{
+    ContractResult, Counterexample, Diagnostic, PropertyResult, Replay, Status, TraceStep,
+};
 
 pub struct Style {
     color: bool,
@@ -274,6 +276,20 @@ pub fn property(
     }
 }
 
+/// A note that must not be missed: part of the type is not in the model.
+pub fn is_unmodelled(d: &Diagnostic) -> bool {
+    d.code.ends_with(".unmodelled.field")
+}
+
+pub fn diagnostic(d: &Diagnostic) -> String {
+    let loc = d
+        .location
+        .as_ref()
+        .map(|l| format!("{}:{}:{}: ", l.file, l.line, l.column))
+        .unwrap_or_default();
+    format!("  {} {loc}{} [{}]", d.severity, d.message, d.code)
+}
+
 pub fn contract(r: &ContractResult, st: &Style, verbose: bool, detailed: bool) -> String {
     let mut out = String::new();
     let _ = writeln!(
@@ -307,12 +323,7 @@ pub fn contract(r: &ContractResult, st: &Style, verbose: bool, detailed: bool) -
     } else {
         errors
     } {
-        let loc = d
-            .location
-            .as_ref()
-            .map(|l| format!("{}:{}:{}: ", l.file, l.line, l.column))
-            .unwrap_or_default();
-        let _ = writeln!(out, "  {} {loc}{} [{}]", d.severity, d.message, d.code);
+        let _ = writeln!(out, "{}", diagnostic(d));
     }
     let e = &r.exploration;
     if e.distinct_states.is_some() {
@@ -331,6 +342,9 @@ pub fn contract(r: &ContractResult, st: &Style, verbose: bool, detailed: bool) -
                 (None, Some(m)) => format!("bounded to slices and maps of {m} elements"),
                 (Some(n), Some(m)) => {
                     format!("bounded to {n} calls and to slices and maps of {m} elements")
+                }
+                (None, None) if r.may_race() => {
+                    "every sequentially consistent interleaving".into()
                 }
                 (None, None) => "exhaustive".into(),
             },

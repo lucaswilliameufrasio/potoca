@@ -76,6 +76,18 @@ pub fn java_major(java: &Path) -> Option<u32> {
     }
 }
 
+/// What identifies a Java for the cache: the launcher and what it says about
+/// itself.
+pub fn java_fingerprint(java: &Path) -> String {
+    let mut cmd = process::command(java);
+    cmd.arg("-version");
+    let version = process::run(cmd, Duration::from_secs(20), None)
+        .map(|o| format!("{:?}{}{}", o.status, o.stdout, o.stderr))
+        .unwrap_or_default();
+    let launcher = sha256_file(java).unwrap_or_default();
+    sha256(format!("{launcher}{version}").as_bytes())
+}
+
 /// Download the pinned TLC release and verify its SHA-256 digest.
 pub fn install_tlc() -> Result<PathBuf, String> {
     let dest = default_jar_path();
@@ -89,7 +101,13 @@ pub fn install_tlc() -> Result<PathBuf, String> {
     let curl = process::which("curl").ok_or("`curl` is required to download TLC")?;
     let dir = dest.parent().expect("has parent");
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let partial = dir.join("tla2tools.jar.partial");
+    // Installs may run at the same time. The file is deleted unless it is
+    // what was asked for.
+    let partial = tempfile::Builder::new()
+        .prefix("tla2tools.jar.")
+        .suffix(".partial")
+        .tempfile_in(dir)
+        .map_err(|e| e.to_string())?;
     let mut cmd = process::command(curl);
     cmd.args([
         "--fail",
@@ -100,22 +118,26 @@ pub fn install_tlc() -> Result<PathBuf, String> {
         "=https",
         "--output",
     ])
-    .arg(&partial)
+    .arg(partial.path())
     .arg(tlc::TLC_URL);
     let out = process::run(cmd, Duration::from_secs(600), None).map_err(|e| e.to_string())?;
     if !out.success() {
-        let _ = std::fs::remove_file(&partial);
         return Err(format!("download failed: {}", out.stderr.trim()));
     }
-    let digest = sha256_file(&partial).map_err(|e| e.to_string())?;
+    let digest = sha256_file(partial.path()).map_err(|e| e.to_string())?;
     if digest != tlc::TLC_SHA256 {
-        let _ = std::fs::remove_file(&partial);
         return Err(format!(
             "digest mismatch for {}: expected {}, got {digest}; the file was discarded",
             tlc::TLC_URL,
             tlc::TLC_SHA256
         ));
     }
-    std::fs::rename(&partial, &dest).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    std::fs::set_permissions(
+        partial.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o644),
+    )
+    .map_err(|e| e.to_string())?;
+    partial.persist(&dest).map_err(|e| e.to_string())?;
     Ok(dest)
 }

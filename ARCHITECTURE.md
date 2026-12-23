@@ -137,7 +137,8 @@ The analysed repository is untrusted input ([SECURITY.md](SECURITY.md)):
   `potoca reproduce` on the command line; nothing in the analysed repository
   can turn it on (ADR 0016). It always goes through `go test` in a temporary
   overlay. Nothing is written into the repository.
-- Every subprocess gets a scrubbed environment and a timeout. TLC runs
+- Every subprocess gets a scrubbed environment, a timeout and a process group
+  that is killed at the end. TLC runs
   without network access when user namespaces are available
   (`sandbox = "required"` makes that mandatory).
 - No network access except `potoca tools install`, which verifies a pinned

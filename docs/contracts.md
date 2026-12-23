@@ -73,7 +73,7 @@ assumptions:                         # recorded in every result, not checked
 | `model.max_calls` | no | Bound on the total number of calls. Results become `BOUNDED_VERIFIED`. |
 | `model.max_len` | when a slice or map can grow | Longest slice or map explored, 1 to 32. A behaviour that needs a longer one is cut there. If that happens, results become `BOUNDED_VERIFIED`; if it never does, the bound changes nothing. |
 | `invariants[]` | no | `name` (an identifier other than a built-in property such as `NoPanic`), `assert` (an expression), optional `description`. |
-| `checks` | no | Turn built-in properties off. Turning one off counts as weakening the contract. |
+| `checks` | no | Turn built-in properties off. Turning one off counts as weakening the contract. With several callers and `no_data_race: false`, results are at most `BOUNDED_VERIFIED` and list that data races were not checked. |
 | `assumptions` | no | Facts about the environment the verification relies on. They are listed in results. |
 
 Every parameter must have a finite domain of at most 256 values. Every

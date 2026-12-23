@@ -56,7 +56,7 @@ fn loc(span: &potoca_ir::Span) -> Option<SourceLocation> {
     })
 }
 
-fn module_diagnostics(m: &Module, actions: &[String]) -> Vec<Diagnostic> {
+pub fn module_diagnostics(m: &Module, actions: &[String]) -> Vec<Diagnostic> {
     m.diagnostics
         .iter()
         .filter(|d| d.procedure.as_ref().is_none_or(|p| actions.contains(p)))
@@ -87,6 +87,10 @@ pub fn unordered_reads(m: &Module, actions: &[String]) -> Vec<Diagnostic> {
             location: loc(&r.span),
         })
         .collect()
+}
+
+pub fn contract_hash(text: &str) -> String {
+    format!("sha256:{}", hex::encode(Sha256::digest(text.as_bytes())))
 }
 
 /// Two files with the same text are two contracts.
@@ -142,7 +146,14 @@ fn bare_result(
         assumptions: vec![],
         diagnostics: diags,
         inputs: BTreeMap::new(),
+        invalid_contract: false,
     }
+}
+
+/// The text of a contract, which belongs to the analysed repository.
+pub fn read_contract(file: &Path) -> Result<String, String> {
+    potoca_core::files::read_text(file, potoca_contracts::MAX_FILE)
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))
 }
 
 /// Load a contract, extract its target and resolve every reference.
@@ -151,15 +162,20 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
     let fail =
         |status: Status, name: &str, target: &str, message: String, diags: Vec<Diagnostic>| {
             let id = result_id(&rel, &message, "", &env.tlc_fingerprint);
-            PrepareError::Result(Box::new(bare_result(
-                &rel, name, target, id, status, message, diags,
-            )))
+            Box::new(bare_result(&rel, name, target, id, status, message, diags))
         };
+    let invalid = |name: &str, target: &str, message: String, diags: Vec<Diagnostic>| {
+        let mut r = fail(Status::Error, name, target, message, diags);
+        r.invalid_contract = true;
+        PrepareError::Result(r)
+    };
+    let fail = |status: Status, name: &str, target: &str, message: String| {
+        PrepareError::Result(fail(status, name, target, message, vec![]))
+    };
     let default_name = potoca_contracts::default_name(&rel);
-    let text = std::fs::read_to_string(file)
-        .map_err(|e| fail(Status::Error, &default_name, "", e.to_string(), vec![]))?;
+    let text = read_contract(file).map_err(|e| invalid(&default_name, "", e, vec![]))?;
     let parsed = potoca_contracts::parse(&rel, &text)
-        .map_err(|e| fail(Status::Error, &default_name, "", e.to_string(), vec![]))?;
+        .map_err(|e| invalid(&default_name, "", e.to_string(), vec![]))?;
     let name = parsed.name.clone().unwrap_or(default_name);
     let target = format!(
         "{}.{} ({})",
@@ -174,13 +190,15 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
                 "language `{}` has no frontend yet (V0.1 supports go)",
                 parsed.target.language
             ),
-            vec![],
         ));
     }
     let frontend = env
         .frontend
         .as_ref()
-        .map_err(|e| fail(Status::Error, &name, &target, e.clone(), vec![]))?;
+        .map_err(|e| fail(Status::Error, &name, &target, e.clone()))?;
+    let root = &env.project.root;
+    crate::discover::from_root(root, root, &parsed.target.package)
+        .map_err(|e| invalid(&name, &target, e, vec![]))?;
     let actions: Vec<String> = parsed
         .actions
         .iter()
@@ -194,7 +212,10 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
             &actions,
             None,
         )
-        .map_err(|e| fail(Status::Error, &name, &target, e.to_string(), vec![]))?;
+        .map_err(|e| match e {
+            potoca_go::GoError::Target(why) => invalid(&name, &target, why, vec![]),
+            e => fail(Status::Error, &name, &target, e.to_string()),
+        })?;
     let diags = module_diagnostics(&module, &actions);
     let unsupported: Vec<String> = module
         .procedures
@@ -232,7 +253,7 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
             ),
             _ => e.to_string(),
         };
-        fail(Status::Error, &name, &target, msg, diags.clone())
+        invalid(&name, &target, msg, diags.clone())
     })?;
     if resolved.callers > 1 {
         let unordered = unordered_reads(&module, &actions);
@@ -337,6 +358,9 @@ pub fn assumptions(p: &Prepared) -> Vec<String> {
                 .into(),
         ),
     }
+    if races_unchecked(r) {
+        a.push("Data races were not checked: the contract sets checks.no_data_race to false. If the code has one, Go may do more than the interleavings explored.".into());
+    }
     a.push("Contract invariants are checked between calls (no call in progress) and before any crash; built-in properties are checked in every state.".into());
     a.push("Integers follow Go's fixed-width semantics; a value outside TLC's 32-bit range stops the run with an INCONCLUSIVE verdict.".into());
     if r.actions.iter().any(|act| {
@@ -411,6 +435,11 @@ fn trace_state_values(
     potoca_go::harness::parse_state(&last.fields, m)
 }
 
+/// Calls overlap and the contract turned the race check off.
+fn races_unchecked(r: &Resolved) -> bool {
+    r.callers > 1 && !r.checks.no_data_race
+}
+
 struct TlcSummary {
     version: Option<String>,
     exploration: Exploration,
@@ -432,7 +461,8 @@ fn check_properties(
 ) {
     let _ = env;
     let r = &p.resolved;
-    let mut success = if r.max_calls.is_some() {
+    let unchecked = races_unchecked(r);
+    let mut success = if r.max_calls.is_some() || unchecked {
         Status::BoundedVerified
     } else {
         Status::ModelChecked
@@ -468,6 +498,7 @@ fn check_properties(
                 current = m;
                 auto_bound = Some(bound);
                 summary.auto_bound = auto_bound;
+                summary.exploration.max_calls = auto_bound;
                 success = Status::BoundedVerified;
             }
         }
@@ -476,7 +507,7 @@ fn check_properties(
         let prune: Vec<&str> = pruned.iter().map(String::as_str).collect();
         let cfg = model.cfg_pruned(&names, &prune);
         let cut = summary.exploration.max_len;
-        let conditional = (!pruned_labels.is_empty() || raced || cut.is_some()).then(|| {
+        let conditional = (!pruned_labels.is_empty() || raced || unchecked || cut.is_some()).then(|| {
             let mut parts = Vec::new();
             if let Some(n) = cut {
                 parts.push(format!(
@@ -489,13 +520,18 @@ fn check_properties(
                     pruned_labels.join(", ")
                 );
                 if let Some(b) = auto_bound {
-                    m.push_str(&format!("; bounded to {b} calls after that violation"));
+                    m.push_str(&format!("; bounded to {b} calls in total"));
                 }
                 parts.push(m);
             }
             if raced {
                 parts.push(
                     "the code has a data race, so this covers sequentially consistent interleavings only; Go may produce other results".to_string(),
+                );
+            }
+            if unchecked {
+                parts.push(
+                    "data races were not checked (checks.no_data_race is false), so this covers sequentially consistent interleavings only".to_string(),
                 );
             }
             format!("conditional: {}", parts.join("; "))
@@ -587,6 +623,8 @@ fn check_properties(
                 // exploring racy behaviours so their consequences show up.
                 if prop.tla_name == "NoDataRace" {
                     raced = true;
+                    // What Go does beyond those interleavings is unknown.
+                    success = Status::BoundedVerified;
                 } else {
                     pruned.push(prop.tla_name.clone());
                     pruned_labels.push(match &prop.kind {
@@ -690,7 +728,7 @@ fn builtin_message(name: &str, cx: &Counterexample) -> String {
     match name {
         "NoPanic" => match last.and_then(|s| s.returned.as_ref()).and_then(|r| r.first()) {
             Some(m) => {
-                let mut msg = format!("the implementation can {m}");
+                let mut msg = format!("a call can {m}");
                 for f in last.map(|s| s.call_stack.as_slice()).unwrap_or_default() {
                     msg.push_str(&format!(
                         "\n  in {}, {} at {}:{}",
@@ -702,7 +740,7 @@ fn builtin_message(name: &str, cx: &Counterexample) -> String {
                 }
                 msg
             }
-            None => "the implementation can panic".into(),
+            None => "a call can panic".into(),
         },
         "NoOverflow" => "an integer operation overflows (Go wraps silently)".into(),
         "NoDeadlock" => "every running call is blocked on a mutex or a wait group".into(),
@@ -889,13 +927,14 @@ pub fn trivial_invariants(r: &Resolved, m: &Module) -> Vec<Diagnostic> {
 fn collect_literals(e: &expr::Expr, out: &mut Vec<i128>) {
     use expr::ExprKind::*;
     match &e.kind {
-        Int(i) => out.extend([*i - 1, *i, *i + 1]),
-        Constant(_, potoca_ir::Value::Int(i)) => out.extend([*i - 1, *i, *i + 1]),
+        Int(i) | Constant(_, potoca_ir::Value::Int(i)) => {
+            out.extend([i.saturating_sub(1), *i, i.saturating_add(1)]);
+        }
         Index(a, b) | Binary(_, a, b) => {
             collect_literals(a, out);
             collect_literals(b, out);
         }
-        Unary(_, x) | Member(x, _) | Len(x) | IsNil(x) => collect_literals(x, out),
+        Unary(_, x) | Member(x, _) | Len(x) | IsNil(x) | Old(x) => collect_literals(x, out),
         Quant { lo, hi, body, .. } => {
             collect_literals(lo, out);
             collect_literals(hi, out);
@@ -913,7 +952,7 @@ fn collect_strings(e: &expr::Expr, out: &mut Vec<String>) {
             collect_strings(a, out);
             collect_strings(b, out);
         }
-        Unary(_, x) | Member(x, _) | Len(x) | IsNil(x) => collect_strings(x, out),
+        Unary(_, x) | Member(x, _) | Len(x) | IsNil(x) | Old(x) => collect_strings(x, out),
         Quant { body, .. } => collect_strings(body, out),
         _ => {}
     }
@@ -932,10 +971,7 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
     let mut diagnostics = module_diagnostics(&p.module, &actions);
     diagnostics.extend(trivial_invariants(r, &p.module));
     let mut inputs = BTreeMap::new();
-    inputs.insert(
-        "contract".into(),
-        format!("sha256:{}", hex::encode(Sha256::digest(p.text.as_bytes()))),
-    );
+    inputs.insert("contract".into(), contract_hash(&p.text));
     inputs.insert("source".into(), p.module.source_hash.clone());
     inputs.insert("tlc".into(), env.tlc_fingerprint.clone());
     inputs.insert("potoca".into(), env!("CARGO_PKG_VERSION").into());
@@ -1052,7 +1088,8 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
         Some(Ok((from, to))) => {
             // Messages written during the run name the private directory.
             let (from, to) = (from.display().to_string(), to.display().to_string());
-            for m in properties.iter_mut().filter_map(|x| x.message.as_mut()) {
+            let messages = properties.iter_mut().filter_map(|x| x.message.as_mut());
+            for m in messages.chain(&mut summary.notes) {
                 *m = m.replace(&from, &to);
             }
         }
@@ -1076,7 +1113,7 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
     assumptions.extend(summary.notes);
     summary.exploration.duration_ms = started.elapsed().as_millis();
     let status = ContractResult::aggregate(&properties);
-    ContractResult {
+    let mut result = ContractResult {
         format_version: RESULT_FORMAT_VERSION,
         reproduce: reproduce_cmd(&id),
         id,
@@ -1091,7 +1128,16 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
         assumptions,
         diagnostics,
         inputs,
+        invalid_contract: false,
+    };
+    if result.may_race() {
+        for a in &mut result.assumptions {
+            if a.starts_with("Exploration is exhaustive over") {
+                *a = "Exploration covers every sequentially consistent interleaving (no call bound).".into();
+            }
+        }
     }
+    result
 }
 
 fn backend_error(message: String) -> PropertyResult {

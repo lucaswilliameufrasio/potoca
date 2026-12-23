@@ -23,6 +23,8 @@ pub const MAX_DOMAIN: usize = 256;
 /// Upper bound on concurrent callers.
 pub const MAX_CALLERS: u32 = 8;
 const MAX_LEN: u32 = 32;
+/// Largest contract file, in bytes.
+pub const MAX_FILE: u64 = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -293,7 +295,7 @@ pub enum ContractError {
 
 /// Parse a contract file. Does not consult the code.
 pub fn parse(file: &str, text: &str) -> Result<ContractFile, ContractError> {
-    if text.len() > 1 << 20 {
+    if text.len() as u64 > MAX_FILE {
         return Err(ContractError::Invalid {
             file: file.into(),
             message: "contract is larger than 1 MiB".into(),

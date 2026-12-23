@@ -15,6 +15,7 @@ use crate::{
 /// Fatal errors of Go's `sync.RWMutex`.
 pub const UNLOCK_OF_UNLOCKED_RW: &str = "sync: Unlock of unlocked RWMutex";
 pub const RUNLOCK_OF_UNLOCKED: &str = "sync: RUnlock of unlocked RWMutex";
+pub const UNLOCK_OF_UNLOCKED: &str = "sync: unlock of unlocked mutex";
 /// Panic of Go's `sync.WaitGroup`.
 pub const NEGATIVE_GROUP: &str = "sync: negative WaitGroup counter";
 
@@ -593,7 +594,7 @@ fn unlock(state: &mut State, mutex: &str, span: &crate::Span) -> Option<Outcome>
     let held = state.mutexes.entry(mutex.to_string()).or_insert(false);
     if !*held {
         return Some(Outcome::Panicked {
-            message: "sync: unlock of unlocked mutex".into(),
+            message: UNLOCK_OF_UNLOCKED.into(),
             span: span.clone(),
         });
     }

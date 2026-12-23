@@ -21,8 +21,8 @@
       "additionalProperties": false,
       "properties": {
         "allow": { "type": "boolean", "default": false, "deprecated": true, "description": "Ignored: running project code takes `potoca verify --exec` or `potoca reproduce`." },
-        "conformance_samples": { "type": "integer", "minimum": 0, "default": 200 },
-        "timeout_seconds": { "type": "integer", "minimum": 1, "default": 120 }
+        "conformance_samples": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 200 },
+        "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 120 }
       }
     },
     "backends": {
@@ -33,9 +33,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "timeout_seconds": { "type": "integer", "minimum": 1, "default": 300 },
-            "workers": { "type": "integer", "minimum": 1, "default": 1 },
-            "heap_mb": { "type": "integer", "minimum": 64, "default": 1024 },
+            "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 300 },
+            "workers": { "type": "integer", "minimum": 1, "maximum": 64, "default": 1 },
+            "heap_mb": { "type": "integer", "minimum": 64, "maximum": 16384, "default": 1024 },
             "sandbox": { "enum": ["auto", "off", "required"], "default": "auto" },
             "jar": { "type": "string", "description": "Used only with --trust-project-tools; prefer POTOCA_TLC_JAR." },
             "java": { "type": "string", "description": "Used only with --trust-project-tools; prefer JAVA_HOME." }
@@ -48,7 +48,7 @@
       "additionalProperties": false,
       "properties": {
         "frontend": { "type": "string", "description": "Used only with --trust-project-tools; prefer POTOCA_GO_FRONTEND." },
-        "timeout_seconds": { "type": "integer", "minimum": 1, "default": 180 }
+        "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 180 }
       }
     }
   }

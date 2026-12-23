@@ -90,6 +90,49 @@ pub struct Candidate {
     pub support_notes: Vec<String>,
 }
 
+/// The package pattern `pattern`, given in `dir`, as one of the project's
+/// root. A path that only exists from the root is one already; import paths
+/// are not touched.
+pub fn from_root(root: &Path, dir: &Path, pattern: &str) -> Result<String, String> {
+    if !matches!(pattern.split('/').next(), Some("." | "..")) {
+        return Ok(pattern.into());
+    }
+    let fixed = pattern.split("...").next().unwrap_or_default();
+    // `./a...` matches directories that start with `a`.
+    let fixed = match fixed.rsplit_once('/') {
+        Some((parent, _)) if fixed != pattern => parent,
+        _ => fixed,
+    };
+    if !dir.join(fixed).is_dir() {
+        return if root.join(fixed).is_dir() {
+            Ok(pattern.into())
+        } else {
+            Err(format!("no package directory at {pattern}"))
+        };
+    }
+    let Some(prefix) = dir.strip_prefix(root).ok().and_then(Path::to_str) else {
+        return Ok(pattern.into());
+    };
+    if prefix.is_empty() {
+        return Ok(pattern.into());
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in prefix.split('/').chain(pattern.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|p| *p != "..") => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    Ok(match parts.first() {
+        None => ".".into(),
+        Some(&"..") => parts.join("/"),
+        Some(_) => format!("./{}", parts.join("/")),
+    })
+}
+
 /// Run the Go frontend's `discover` subcommand in `dir` for `packages`.
 pub fn run_go_discover(
     frontend: &Frontend,

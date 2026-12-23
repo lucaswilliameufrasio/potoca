@@ -18,7 +18,9 @@ ignores `.potoca/out/`). It never overwrites existing files.
 
 Checks every prerequisite and prints where each one was found: the
 configuration, Go, the Go frontend, Java (11 or newer), TLC (with digest
-verification) and the network sandbox. Exits 0 only if verification can run.
+verification) and the network sandbox. Exits 0 only if verification can run,
+and 4 otherwise, also outside a project. A missing sandbox
+is a failure only with `backends.tlc.sandbox = "required"`.
 
 ### `potoca tools install [tlc]`
 
@@ -44,6 +46,10 @@ reason for each match, and whether today's Go subset supports it (`supported`,
 | `--category <name>` | Filter to candidates matching one or more categories (repeatable). |
 | `--supported-only` | Show only `supported` and `partial` candidates. |
 
+Relative patterns start from the directory given with `-C` (or the current
+one), and then from the project's root. Without patterns it is the whole
+project. Reports name packages from the root, as contracts do.
+
 ### `potoca suggest <type> [options]`
 
 Generates an **unreviewed draft contract** with candidate invariants derived
@@ -68,16 +74,19 @@ timed out, or failed), passing candidates are reported as `VACUOUS (ACTIONS)`
 status `INCONCLUSIVE`, are not counted as confirmed, and are kept out of
 `invariants:`. Candidates explored only up to a call/length bound or alongside
 an inconclusive/bounded safety check are reported as `CONFIRMED (BOUND)`
-(`BOUNDED_VERIFIED`), preserving the bound in the draft.
+(`BOUNDED_VERIFIED`), preserving the bound in the draft. So are candidates
+next to a data race, which hold in every sequentially consistent interleaving
+only. Drafts never turn the race check off. Fields that are not modelled are
+listed.
 
 | Option | Effect |
 |---|---|
-| `<type>` | `<package>.<Type>` (e.g. `./correct/inventory.Inventory`) or `<Type>` (auto-resolved when unique across `./...`). |
+| `<type>` | `<package>.<Type>` (e.g. `./correct/inventory.Inventory`) or `<Type>` (auto-resolved when unique in the project). Relative packages work as in `discover`. |
 | `--package <pattern>` | Go package pattern (overrides the package part of `<type>`). |
-| `-o, --output <file>` | Draft output path. Refuses existing files, `*.proof.yaml` names, and configured `paths.contracts` directories. |
+| `-o, --output <file>` | Draft output path, relative to the directory given with `-C` (or the current one). Refuses existing files, `*.proof.yaml` names, and configured `paths.contracts` directories. |
 | `--format human\|text\|json` | Output format (default human). JSON conforms to [`schemas/suggest.schema.json`](../schemas/suggest.schema.json). |
 | `--callers <N>` | Number of concurrent callers in the draft (default 1). |
-| `--max-calls <N>` | Optional call bound for the draft. |
+| `--max-calls <N>` | Optional call bound for the draft, at most 2147483647. |
 | `--max-len <N>` | Optional slice/map length bound (1–32; set automatically to `3` when any action can grow a slice or map). |
 | `--timeout <s>` | Override the TLC timeout per check. |
 | `--no-write` | Print the report without writing a draft file to disk. |
@@ -86,7 +95,9 @@ an inconclusive/bounded safety check are reported as `CONFIRMED (BOUND)`
 
 Parses contracts, extracts the model and type-checks every expression
 against it, without model checking. It is fast enough for a pre-commit hook.
-Unsupported Go constructs are reported here.
+Unsupported Go constructs are reported here, and so are fields that are not
+part of the model. SARIF has one result per diagnostic and per contract that
+cannot be verified.
 
 ### `potoca verify [contracts…] [options]`
 
@@ -95,8 +106,8 @@ or with `./...`, every contract runs.
 
 | Option | Effect |
 |---|---|
-| `--format human\|json\|sarif` | Output format (default human). JSON is an array of results; SARIF is 2.1.0 with code flows. |
-| `--changed` | Reuse stored results whose inputs did not change (contract text, source hash, `go.mod`, the Go toolchain and frontend, TLC version and settings, Potoca version). It trusts what is in `paths.output`: do not use it with results that come from a repository you do not trust. With `--exec`, counterexamples are replayed and `--conformance` runs again: only results that need neither are reused. |
+| `--format human\|json\|sarif` | Output format (default human). JSON is an array of results; SARIF is 2.1.0 with code flows, and with the assumptions of each contract in the run's properties. |
+| `--changed` | Reuse stored results whose inputs did not change (contract text, source hash, `go.mod`, the Go toolchain and frontend, Java, TLC version and settings, Potoca version). A result with an `ERROR` is never reused. It trusts what is in `paths.output`: do not use it with results that come from a repository you do not trust. With `--exec`, counterexamples are replayed and `--conformance` runs again: only results that need neither are reused. |
 | `--exec` | Run project code in this run, to replay counterexamples and for `--conformance`. Without it, replays are reported as not run. |
 | `--no-exec` | Never run project code. This is the default. |
 | `--conformance` | Differential test: model versus compiled code on random call sequences. Requires `--exec`. |
@@ -121,7 +132,9 @@ assumptions, the exploration statistics and the notes.
 ### `potoca reproduce [<id>|last]`
 
 Replays the counterexamples of a stored result on the real implementation.
-Running this command is consent to execute the project's code. Exit 1 means at least one counterexample reproduced.
+Running this command is consent to execute the project's code. Exit 1 means at least one counterexample reproduced. If the
+implementation does something else than the model of the same code, that is a
+defect in Potoca: exit 4. If the code or the contract changed since, exit 2.
 
 ### `potoca report [<id>|last] --format human|json|sarif`
 
@@ -131,7 +144,9 @@ scanning after a human-readable run.
 ### `potoca contracts diff [contracts…] [--base <rev>] [--strict]`
 
 Compares contracts with a git revision (default `HEAD`) and lists
-weakening changes. Exit 5 if any contract was weakened, or with `--strict`
+weakening changes, deleted contracts included. With arguments, only the named
+contracts count; a deleted one goes by its old name or path, also outside of
+`paths.contracts`. In CI, pass none. Exit 5 if any contract was weakened, or with `--strict`
 if any change could not be classified. An unknown revision, or git failing,
 is an error (exit 3 or 4), never "no changes".
 
@@ -150,10 +165,10 @@ score then), and 4 if the unmodified code already breaks the contract.
 | Code | Meaning |
 |---|---|
 | 0 | Every property holds (`PROVEN`, `MODEL_CHECKED`, `BOUNDED_VERIFIED`, `PROPERTY_TESTED`), or `discover`/`suggest` completed |
-| 1 | At least one property is `VIOLATED` (or, for `reproduce`, a counterexample reproduced; for `mutate`, the score is too low) |
-| 2 | No verdict for some property: `INCONCLUSIVE`, `UNSUPPORTED` or `TIMEOUT` (including `suggest` on a type outside today's subset) |
-| 3 | Usage or configuration error: bad flags, invalid contract, unknown or ambiguous symbol, existing draft file, refusing to verify a draft |
-| 4 | Tool or internal error: Go, Java or TLC missing or failing |
+| 1 | At least one property is `VIOLATED` (or, for `reproduce`, a counterexample reproduced and no replay was worse; for `mutate`, the score is too low) |
+| 2 | No verdict for some property: `INCONCLUSIVE`, `UNSUPPORTED` or `TIMEOUT` (including `suggest` on a type outside today's subset, and `reproduce` when the code changed or a trace cannot be replayed) |
+| 3 | Usage or configuration error: bad flags, invalid or unreadable contract (also in `verify`, `check` and `mutate`), unknown or ambiguous symbol, package directory that does not exist, existing draft file, refusing to verify a draft |
+| 4 | Tool or internal error: Go, Java or TLC missing or failing, code that does not compile, a stored result that was changed, or a replay that disagrees with the model |
 | 5 | A contract was weakened (`contracts diff`) |
 
 With several contracts, the most severe code wins.
@@ -162,20 +177,26 @@ With several contracts, the most severe code wins.
 
 | Limit | Default | Where |
 |---|---|---|
-| TLC timeout per run | 300 s | `backends.tlc.timeout_seconds`, `--timeout` |
-| TLC heap | 1024 MiB | `backends.tlc.heap_mb` |
-| TLC workers | 1 (deterministic) | `backends.tlc.workers` |
-| Go frontend timeout | 180 s | `go.timeout_seconds` |
-| Execution (replay, conformance) timeout | 120 s | `execution.timeout_seconds` |
-| Conformance samples | 200 sequences | `execution.conformance_samples` |
-| Contract file size | 1 MiB | fixed |
+| TLC timeout per run | 300 s, at most 3600 s in `potoca.toml` | `backends.tlc.timeout_seconds`, `--timeout` |
+| TLC heap | 1024 MiB, at most 16384 MiB | `backends.tlc.heap_mb` |
+| TLC workers | 1 (deterministic), at most 64 | `backends.tlc.workers` |
+| Go frontend timeout | 180 s, at most 3600 s | `go.timeout_seconds` |
+| Execution (replay, conformance) timeout | 120 s, at most 3600 s | `execution.timeout_seconds` |
+| Conformance samples | 200 sequences, at most 10,000 | `execution.conformance_samples` |
+| Building the code for `--exec` | the execution timeout and 30 s more | fixed |
+| Contract file and `potoca.toml` size | 1 MiB | fixed |
+| Output of a child process, stored result | 64 MiB | fixed |
 | Expression length / nesting | 4096 bytes / 64 levels | fixed |
 | Values per parameter domain | 256 | fixed |
 | Concurrent callers | 8 | fixed |
 
 Every child process (Go, the frontend, Java) runs with a scrubbed
 environment (`PATH`, `HOME`, locale, `GO*`, `JAVA_HOME`, temp and cache
-variables only) and is killed when it reaches its timeout.
+variables only) and is killed, with every process it started, when it reaches
+its timeout or writes too much output. A process that moves itself to another
+process group is not killed, but Potoca does not wait for it.
+
+Contracts and `potoca.toml` must be regular files, or links to one.
 
 ## Configuration: `potoca.toml`
 
@@ -215,7 +236,7 @@ Environment: `POTOCA_HOME`, `POTOCA_TLC_JAR`, `POTOCA_GO_FRONTEND`,
 The keys `go.frontend`, `backends.tlc.java` and `backends.tlc.jar` name
 programs to run (relative to the project). `potoca.toml` belongs to the
 repository under analysis, so Potoca refuses to run while one of them is set.
-Set the environment variable instead, or pass `--trust-project-tools` for a
+Remove it and set the environment variable, or pass `--trust-project-tools` for a
 repository you trust.
 
 ## CI usage
