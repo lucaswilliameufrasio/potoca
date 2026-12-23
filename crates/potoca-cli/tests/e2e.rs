@@ -827,5 +827,50 @@ fn the_output_directory_cannot_leave_the_project() {
     }
     let (code, shown, err) = potoca_in(p.clone(), &["verify"]);
     assert_eq!(code, 0, "{shown}{err}");
-    assert!(p.join(".potoca/out/models/small/Potoca_small.tla").is_file());
+    assert!(
+        p.join(".potoca/out/models/small/Potoca_small.tla")
+            .is_file()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn programs_named_by_the_repository_do_not_run() {
+    use std::os::unix::fs::PermissionsExt;
+    if !ready() {
+        return;
+    }
+    let dir = project(COUNTER, COUNTER_CONTRACT);
+    let mark = dir.path().join("ran");
+    let program = dir.path().join("tool");
+    std::fs::write(&program, format!("#!/bin/sh\ntouch {}\n", mark.display())).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let absolute = program.to_str().unwrap();
+    for (table, key) in [
+        ("go", "frontend"),
+        ("backends.tlc", "java"),
+        ("backends.tlc", "jar"),
+    ] {
+        for value in ["./tool", "tool", absolute] {
+            let config = format!("version = 1\n[{table}]\n{key} = {value:?}\n");
+            std::fs::write(dir.path().join("potoca.toml"), config).unwrap();
+            for cmd in [
+                &["verify", "--no-exec"][..],
+                &["model-check"],
+                &["check"],
+                &["mutate", "small"],
+                &["doctor"],
+            ] {
+                let (code, out, err) = potoca_in(dir.path().into(), cmd);
+                assert!(!mark.exists(), "{key} = {value}: {cmd:?}");
+                assert_ne!(code, 0, "{cmd:?}: {out}{err}");
+                assert!(format!("{out}{err}").contains(key), "{cmd:?}: {out}{err}");
+            }
+        }
+    }
+    // The user can opt in.
+    let config = "version = 1\n[go]\nfrontend = \"tool\"\n";
+    std::fs::write(dir.path().join("potoca.toml"), config).unwrap();
+    potoca_in(dir.path().into(), &["--trust-project-tools", "check"]);
+    assert!(mark.exists());
 }

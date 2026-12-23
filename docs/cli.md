@@ -138,12 +138,9 @@ timeout_seconds = 300
 workers = 1
 heap_mb = 1024
 sandbox = "auto"           # auto | off | required (Linux: unshare -rn)
-# jar = "/path/to/tla2tools.jar"
-# java = "/path/to/java"
 
 [go]
 timeout_seconds = 180
-# frontend = "/path/to/potoca-go-frontend"
 ```
 
 `paths.output` must be a directory inside the project. Potoca writes and
@@ -151,8 +148,14 @@ deletes only there, does not follow symbolic links on the way, and replaces
 only models it generated itself.
 
 Schema: [`schemas/potoca.schema.json`](../schemas/potoca.schema.json).
-Environment overrides: `POTOCA_HOME`, `POTOCA_TLC_JAR`, `POTOCA_GO_FRONTEND`,
-`NO_COLOR`.
+Environment: `POTOCA_HOME`, `POTOCA_TLC_JAR`, `POTOCA_GO_FRONTEND`,
+`JAVA_HOME`, `NO_COLOR`.
+
+The keys `go.frontend`, `backends.tlc.java` and `backends.tlc.jar` name
+programs to run (relative to the project). `potoca.toml` belongs to the
+repository under analysis, so Potoca refuses to run while one of them is set.
+Set the environment variable instead, or pass `--trust-project-tools` for a
+repository you trust.
 
 ## CI usage
 

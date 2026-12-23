@@ -171,6 +171,14 @@ impl Default for Config {
     }
 }
 
+/// Programs from the project's configuration, which the user trusts.
+#[derive(Debug, Default)]
+pub struct Programs {
+    pub frontend: Option<PathBuf>,
+    pub java: Option<PathBuf>,
+    pub jar: Option<PathBuf>,
+}
+
 /// A loaded project: its root directory and configuration.
 #[derive(Debug, Clone)]
 pub struct Project {
@@ -179,6 +187,33 @@ pub struct Project {
 }
 
 impl Project {
+    /// Programs that potoca.toml names, resolved against the project. The
+    /// file belongs to the analysed repository, so running them takes the
+    /// user's consent.
+    pub fn programs(&self, trusted: bool) -> Result<Programs, String> {
+        let tlc = &self.config.backends.tlc;
+        let named = [
+            (
+                "go.frontend",
+                &self.config.go.frontend,
+                "POTOCA_GO_FRONTEND",
+            ),
+            ("backends.tlc.java", &tlc.java, "JAVA_HOME"),
+            ("backends.tlc.jar", &tlc.jar, "POTOCA_TLC_JAR"),
+        ];
+        if let Some((key, _, var)) = named.iter().find(|(_, v, _)| v.is_some() && !trusted) {
+            return Err(format!(
+                "{CONFIG_FILE} sets {key}, a program that comes from the analysed repository: set {var} in your environment instead, or pass --trust-project-tools if you trust this repository"
+            ));
+        }
+        let path = |v: &Option<String>| v.as_ref().map(|v| self.root.join(v));
+        Ok(Programs {
+            frontend: path(&self.config.go.frontend),
+            java: path(&tlc.java),
+            jar: path(&tlc.jar),
+        })
+    }
+
     pub fn output_dir(&self) -> PathBuf {
         self.root.join(&self.config.paths.output)
     }

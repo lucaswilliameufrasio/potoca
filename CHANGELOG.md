@@ -8,6 +8,10 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- Programs named in `potoca.toml` (`go.frontend`, `backends.tlc.java`,
+  `backends.tlc.jar`) are refused unless `--trust-project-tools` is passed:
+  the file belongs to the analysed repository. Use `POTOCA_GO_FRONTEND`,
+  `JAVA_HOME` and `POTOCA_TLC_JAR`. Relative entries of `PATH` are skipped.
 - Contract names and `paths.output` are checked before anything is written
   or deleted: names must be identifiers (or plain file names, when derived),
   the output directory must be inside the project, symbolic links are not

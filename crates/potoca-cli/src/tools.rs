@@ -31,11 +31,10 @@ pub fn sha256_file(p: &Path) -> std::io::Result<String> {
     Ok(hex::encode(Sha256::digest(&data)))
 }
 
-/// Resolve the TLC jar: configured path, `POTOCA_TLC_JAR`, or the managed copy.
-pub fn locate_jar(configured: Option<&str>, root: &Path) -> Option<PathBuf> {
-    if let Some(c) = configured {
-        let p = root.join(c);
-        return p.is_file().then_some(p);
+/// Resolve the TLC jar: trusted project setting, `POTOCA_TLC_JAR`, or the managed copy.
+pub fn locate_jar(configured: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = configured {
+        return p.is_file().then(|| p.to_path_buf());
     }
     if let Some(p) = std::env::var_os("POTOCA_TLC_JAR") {
         let p = PathBuf::from(p);
@@ -45,14 +44,9 @@ pub fn locate_jar(configured: Option<&str>, root: &Path) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-pub fn locate_java(configured: Option<&str>) -> Option<PathBuf> {
-    if let Some(c) = configured {
-        let p = PathBuf::from(c);
-        return if p.is_file() {
-            Some(p)
-        } else {
-            process::which(c)
-        };
+pub fn locate_java(configured: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = configured {
+        return p.is_file().then(|| p.to_path_buf());
     }
     if let Some(home) = std::env::var_os("JAVA_HOME") {
         let p = PathBuf::from(home).join("bin/java");

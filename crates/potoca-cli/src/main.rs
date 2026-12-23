@@ -34,6 +34,10 @@ struct Cli {
     /// Run as if started in this directory.
     #[arg(short = 'C', long, global = true, value_name = "DIR")]
     directory: Option<PathBuf>,
+    /// Run the programs named in potoca.toml (go.frontend, backends.tlc.java,
+    /// backends.tlc.jar). Only for repositories you trust.
+    #[arg(long, global = true)]
+    trust_project_tools: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -167,7 +171,7 @@ fn main() -> ExitCode {
         Some(d) => d.clone(),
         None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
     };
-    match run(cli.command, &cwd) {
+    match run(cli.command, &cwd, cli.trust_project_tools) {
         Ok(code) => ExitCode::from(code),
         Err(Failure(code, msg)) => {
             eprintln!("error: {msg}");
@@ -193,10 +197,10 @@ fn project(cwd: &Path) -> Result<Project, Failure> {
     config::load(&root).map_err(usage)
 }
 
-fn run(cmd: Command, cwd: &Path) -> Result<u8, Failure> {
+fn run(cmd: Command, cwd: &Path, trust: bool) -> Result<u8, Failure> {
     match cmd {
         Command::Init => init(cwd),
-        Command::Doctor => doctor(cwd),
+        Command::Doctor => doctor(cwd, trust),
         Command::Tools {
             cmd: ToolsCmd::Install { tool: t },
         } => {
@@ -212,11 +216,11 @@ fn run(cmd: Command, cwd: &Path) -> Result<u8, Failure> {
             );
             Ok(0)
         }
-        Command::Check { contracts, format } => check(cwd, &contracts, format),
-        Command::Verify(args) => verify(cwd, args, false),
-        Command::ModelCheck(args) => verify(cwd, args, true),
+        Command::Check { contracts, format } => check(cwd, trust, &contracts, format),
+        Command::Verify(args) => verify(cwd, trust, args, false),
+        Command::ModelCheck(args) => verify(cwd, trust, args, true),
         Command::Explain { result, property } => explain(cwd, &result, property.as_deref()),
-        Command::Reproduce { result } => reproduce(cwd, &result),
+        Command::Reproduce { result } => reproduce(cwd, trust, &result),
         Command::Report { format, result } => report(cwd, &result, format),
         Command::Contracts {
             cmd:
@@ -232,7 +236,7 @@ fn run(cmd: Command, cwd: &Path) -> Result<u8, Failure> {
             min_score,
         } => {
             let p = project(cwd)?;
-            let env = make_env(&p, false, false, false, None);
+            let env = make_env(&p, trust, false, false, false, None)?;
             let file = select(&p, &[contract])?
                 .into_iter()
                 .next()
@@ -262,7 +266,7 @@ fn init(cwd: &Path) -> Result<u8, Failure> {
     Ok(0)
 }
 
-fn doctor(cwd: &Path) -> Result<u8, Failure> {
+fn doctor(cwd: &Path, trust: bool) -> Result<u8, Failure> {
     let mut ok = true;
     let mut line = |good: bool, what: &str, detail: String| {
         if !good {
@@ -288,6 +292,10 @@ fn doctor(cwd: &Path) -> Result<u8, Failure> {
             config: config::Config::default(),
         },
     };
+    let programs = p.programs(trust).unwrap_or_else(|e| {
+        line(false, "project tools", e);
+        Default::default()
+    });
     match potoca_core::process::which("go") {
         Some(go) => {
             let mut cmd = potoca_core::process::command(&go);
@@ -303,7 +311,7 @@ fn doctor(cwd: &Path) -> Result<u8, Failure> {
             "not found on PATH (needed to analyse Go code)".into(),
         ),
     }
-    match potoca_go::locate_frontend(p.config.go.frontend.as_deref().map(Path::new)) {
+    match potoca_go::locate_frontend(programs.frontend.as_deref()) {
         Ok(f) => {
             let fe = potoca_go::Frontend::new(f.clone(), Duration::from_secs(10));
             match fe.version() {
@@ -322,7 +330,7 @@ fn doctor(cwd: &Path) -> Result<u8, Failure> {
         }
         Err(e) => line(false, "go frontend", e.to_string()),
     }
-    match tools::locate_java(p.config.backends.tlc.java.as_deref()) {
+    match tools::locate_java(programs.java.as_deref()) {
         Some(j) => match tools::java_major(&j) {
             Some(v) if v >= 11 => line(true, "java", format!("{} (major {v})", j.display())),
             Some(v) => line(
@@ -339,10 +347,10 @@ fn doctor(cwd: &Path) -> Result<u8, Failure> {
         None => line(
             false,
             "java",
-            "not found (TLC needs Java 11+; set JAVA_HOME or backends.tlc.java)".into(),
+            "not found (TLC needs Java 11+; set JAVA_HOME)".into(),
         ),
     }
-    match tools::locate_jar(p.config.backends.tlc.jar.as_deref(), &p.root) {
+    match tools::locate_jar(programs.jar.as_deref()) {
         Some(j) => {
             let digest = tools::sha256_file(&j).unwrap_or_default();
             if digest == potoca_tlaplus::tlc::TLC_SHA256 {
@@ -396,22 +404,24 @@ fn tlc_fingerprint(jar: &Option<PathBuf>) -> String {
 
 fn make_env(
     p: &Project,
+    trust: bool,
     allow_exec: bool,
     conformance: bool,
     vacuity: bool,
     timeout: Option<u64>,
-) -> Env {
+) -> Result<Env, Failure> {
+    let programs = p.programs(trust).map_err(usage)?;
     let mut project = p.clone();
     if let Some(t) = timeout {
         project.config.backends.tlc.timeout_seconds = t;
     }
-    let frontend = potoca_go::locate_frontend(project.config.go.frontend.as_deref().map(Path::new))
+    let frontend = potoca_go::locate_frontend(programs.frontend.as_deref())
         .map(|b| {
             potoca_go::Frontend::new(b, Duration::from_secs(project.config.go.timeout_seconds))
         })
         .map_err(|e| e.to_string());
-    let jar = tools::locate_jar(project.config.backends.tlc.jar.as_deref(), &project.root);
-    let java = tools::locate_java(project.config.backends.tlc.java.as_deref());
+    let jar = tools::locate_jar(programs.jar.as_deref());
+    let java = tools::locate_java(programs.java.as_deref());
     // Everything that can change a verdict or what a result contains is part
     // of the cache key used by `--changed`.
     let t = &project.config.backends.tlc;
@@ -428,7 +438,7 @@ fn make_env(
         (None, _) => Err("TLC is not installed: run `potoca tools install tlc`".to_string()),
         (_, None) => Err("Java was not found: TLC needs Java 11+ (set JAVA_HOME)".to_string()),
     };
-    Env {
+    Ok(Env {
         project,
         frontend,
         tlc,
@@ -436,7 +446,7 @@ fn make_env(
         allow_exec,
         conformance,
         vacuity,
-    }
+    })
 }
 
 /// Resolve contract arguments: files, names, or `./...` for all.
@@ -543,7 +553,7 @@ fn emit(results: &[ContractResult], format: Format, verbose: bool) -> Result<(),
     Ok(())
 }
 
-fn verify(cwd: &Path, args: RunArgs, model_only: bool) -> Result<u8, Failure> {
+fn verify(cwd: &Path, trust: bool, args: RunArgs, model_only: bool) -> Result<u8, Failure> {
     if args.backend != "tlc" {
         return Err(usage(format!(
             "backend `{}` is not available in this version (available: tlc); see docs/compatibility.md",
@@ -557,7 +567,14 @@ fn verify(cwd: &Path, args: RunArgs, model_only: bool) -> Result<u8, Failure> {
             "--conformance executes project code: pass --exec or set execution.allow = true",
         ));
     }
-    let env = make_env(&p, allow, args.conformance, !args.no_vacuity, args.timeout);
+    let env = make_env(
+        &p,
+        trust,
+        allow,
+        args.conformance,
+        !args.no_vacuity,
+        args.timeout,
+    )?;
     let files = select(&p, &args.contracts)?;
     let mut results = Vec::new();
     for f in &files {
@@ -595,9 +612,9 @@ fn verify(cwd: &Path, args: RunArgs, model_only: bool) -> Result<u8, Failure> {
     Ok(exit_for(&results))
 }
 
-fn check(cwd: &Path, contracts: &[String], format: Format) -> Result<u8, Failure> {
+fn check(cwd: &Path, trust: bool, contracts: &[String], format: Format) -> Result<u8, Failure> {
     let p = project(cwd)?;
-    let env = make_env(&p, false, false, false, None);
+    let env = make_env(&p, trust, false, false, false, None)?;
     let files = select(&p, contracts)?;
     let mut worst = 0u8;
     let mut report = Vec::new();
@@ -689,10 +706,10 @@ fn explain(cwd: &Path, which: &str, property: Option<&str>) -> Result<u8, Failur
     Ok(0)
 }
 
-fn reproduce(cwd: &Path, which: &str) -> Result<u8, Failure> {
+fn reproduce(cwd: &Path, trust: bool, which: &str) -> Result<u8, Failure> {
     let p = project(cwd)?;
     let results = load_results(&p, which)?;
-    let env = make_env(&p, true, false, false, None);
+    let env = make_env(&p, trust, true, false, false, None)?;
     let st = render::Style::detect();
     let mut code = 0u8;
     let mut any = false;
