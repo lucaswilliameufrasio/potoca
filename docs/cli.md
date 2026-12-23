@@ -49,7 +49,7 @@ reason for each match, and whether today's Go subset supports it (`supported`,
 Generates an **unreviewed draft contract** with candidate invariants derived
 deterministically from the extracted IR, then checks every candidate with TLC
 for truth and vacuity where today's subset allows it. Nothing in the analysed
-project executes, even if `execution.allow = true`.
+project executes (`CGO_ENABLED=0`, `GOTOOLCHAIN=local`).
 
 Drafts are marked with `draft: true` and a warning banner, stored apart from
 approved contracts under `.potoca/suggestions/<slug>.draft.yaml`, never
