@@ -546,7 +546,7 @@ fn cargo_extract_config(dir: &Path, profile: &str) -> Result<CargoExtract, RustE
     let edition = resolve_edition(dir, pkg)?;
     let lib_path = resolve_lib_path(dir, &v)?;
     let features = resolve_default_features(&v)?;
-    let (overflow_checks, debug_assertions) = resolve_profile_flags(dir, &v, profile)?;
+    let (overflow_checks, debug_assertions) = resolve_effective_flags(dir, &v, profile)?;
     Ok(CargoExtract {
         crate_name: name,
         edition,
@@ -694,39 +694,89 @@ pub(crate) fn resolve_profile_flags(
     };
     let mut overflow = profile != "release";
     let mut debug = profile != "release";
-    // Cargo reads profiles from the workspace root. A crate that declares
-    // `[workspace]` is its own root. A member's own profile table is ignored.
-    if manifest.get("workspace").is_some() {
+    // Cargo reads profiles from the workspace root it reports. An excluded
+    // package is its own root, even when a parent manifest lists a workspace.
+    let root = cargo_workspace_root(dir)?;
+    let crate_dir = dir
+        .canonicalize()
+        .map_err(|e| RustError::Refused(format!("crate directory: {e}")))?;
+    if root == crate_dir {
         apply_profile_table(manifest, base, &mut overflow, &mut debug)?;
         return Ok((overflow, debug));
     }
-    if let Some(root) = workspace_manifest(dir)? {
-        apply_profile_table(&root, base, &mut overflow, &mut debug)?;
-        return Ok((overflow, debug));
-    }
-    apply_profile_table(manifest, base, &mut overflow, &mut debug)?;
+    let root_manifest = root.join("Cargo.toml");
+    let text = std::fs::read_to_string(&root_manifest)?;
+    let table: toml::Table = toml::from_str(&text)
+        .map_err(|e| RustError::Refused(format!("{}: {e}", root_manifest.display())))?;
+    apply_profile_table(&table, base, &mut overflow, &mut debug)?;
     Ok((overflow, debug))
 }
 
-fn workspace_manifest(dir: &Path) -> Result<Option<toml::Table>, RustError> {
-    let mut cur = dir.to_path_buf();
-    if !cur.pop() {
-        return Ok(None);
-    }
-    loop {
-        let manifest = cur.join("Cargo.toml");
-        if manifest.is_file() {
-            let text = std::fs::read_to_string(&manifest)?;
-            let v: toml::Table = toml::from_str(&text)
-                .map_err(|e| RustError::Refused(format!("{}: {e}", manifest.display())))?;
-            if v.get("workspace").is_some() {
-                return Ok(Some(v));
+/// Profile flags, then the last repository `-C overflow-checks` and
+/// `-C debug-assertions`, which is the value Cargo compiles with.
+pub(crate) fn resolve_effective_flags(
+    dir: &Path,
+    manifest: &toml::Table,
+    profile: &str,
+) -> Result<(bool, bool), RustError> {
+    let (mut overflow, mut debug) = resolve_profile_flags(dir, manifest, profile)?;
+    let rustflags = flags::resolved_rustflags(dir)?;
+    apply_codegen_overrides(&rustflags, &mut overflow, &mut debug);
+    Ok((overflow, debug))
+}
+
+fn apply_codegen_overrides(flags: &[String], overflow: &mut bool, debug: &mut bool) {
+    let mut i = 0;
+    while i < flags.len() {
+        if flags[i] == "-C"
+            && let Some(spec) = flags.get(i + 1)
+        {
+            if let Some(value) = spec.strip_prefix("overflow-checks=") {
+                *overflow = value == "on";
             }
+            if let Some(value) = spec.strip_prefix("debug-assertions=") {
+                *debug = value == "on";
+            }
+            i += 2;
+            continue;
         }
-        if !cur.pop() {
-            return Ok(None);
-        }
+        i += 1;
     }
+}
+
+fn cargo_workspace_root(dir: &Path) -> Result<PathBuf, RustError> {
+    let cargo = process::which("cargo")
+        .ok_or_else(|| RustError::Refused("cargo was not found on PATH".into()))?;
+    let mut cmd = process::command(&cargo);
+    cmd.args([
+        "metadata",
+        "--offline",
+        "--no-deps",
+        "--format-version",
+        "1",
+        "--manifest-path",
+    ])
+    .arg(dir.join("Cargo.toml"));
+    let out = process::run(cmd, Duration::from_secs(30), Some(dir))?;
+    if out.timed_out {
+        return Err(RustError::Timeout(Duration::from_secs(30)));
+    }
+    if !out.success() {
+        return Err(RustError::Refused(format!(
+            "cargo metadata could not report the workspace root: {}",
+            out.stderr.trim()
+        )));
+    }
+    let value: serde_json::Value = serde_json::from_str(&out.stdout)
+        .map_err(|e| RustError::Refused(format!("cargo metadata did not return JSON: {e}")))?;
+    let Some(root) = value.get("workspace_root").and_then(|v| v.as_str()) else {
+        return Err(RustError::Refused(
+            "cargo metadata did not report workspace_root".into(),
+        ));
+    };
+    PathBuf::from(root)
+        .canonicalize()
+        .map_err(|e| RustError::Refused(format!("workspace root {root}: {e}")))
 }
 
 fn apply_profile_table(

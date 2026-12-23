@@ -224,8 +224,8 @@ fn rustc_args_for(req: &ExtractRequest) -> Vec<String> {
         "debug-assertions=off"
     };
     let mut args = vec!["rustc".into()];
-    // Repository flags are rebuilt and placed before Potoca's own flags, so
-    // the profile overflow and debug settings win.
+    // Repository flags are rebuilt and placed first. The overflow and debug
+    // values passed in are the ones Cargo resolved, including those flags.
     let mut i = 0;
     while i < req.rustflags.len() {
         args.push(req.rustflags[i].clone());

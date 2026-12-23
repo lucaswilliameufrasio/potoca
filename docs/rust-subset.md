@@ -35,9 +35,13 @@ off. Cargo's defaults are checks on for the `dev` profile used by `debug`
 and off for `release`, and a profile table can override either. The debug
 model follows `[profile.dev]`, not `[profile.test]`. A workspace member
 uses the workspace root profile; a crate that declares its own
-`[workspace]` is its own root. Every Rust verdict records the profile
-and the `overflow-checks` and `debug-assertions` flags that Cargo resolved
-for that profile. Extraction uses those flags.
+`[workspace]` is its own root. The workspace root is the one
+`cargo metadata --offline --no-deps` reports, so a package excluded from a
+parent workspace keeps its own profile. A `[build] target` or
+`CARGO_BUILD_TARGET` that is not the host is refused. Every Rust verdict
+records the profile and the `overflow-checks` and `debug-assertions` flags
+that Cargo resolved, including a repository `-C overflow-checks` or
+`-C debug-assertions`. Extraction and the harness use that same value.
 
 `wrapping_*` always wraps, in both profiles, and is not reported as
 `NoOverflow`. The programmer asked for wrapping.
@@ -112,7 +116,8 @@ spellings. Any other flag is refused, including with `--exec` and
 `--trust-project-tools`. Potoca never passes a repository string through to
 `rustc`. A matching target table replaces `[build] rustflags`, as Cargo
 does. A `cfg(…)` expression other than `unix` or `windows` is refused.
-Potoca's own overflow and debug flags are applied last and win.
+The effective `overflow-checks` and `debug-assertions` values are the ones
+Cargo uses: the profile first, then the last matching repository flag.
 
 These inputs are refused:
 
@@ -193,6 +198,7 @@ panics or loops in const evaluation can still deny a verdict.
 | `match` with a guard, range patterns, labelled loops, `loop` that yields a value, `for` over a range, bitwise `&` `\|` `^` `<<`, `min`/`max`/`abs` | `rust.unsupported.construct` |
 | Whole local-array indexing, references other than the modelled receiver and mutex guard | `rust.unsupported.construct` |
 | `Option`, `checked_*`, `saturating_*`, slices, `Vec`, `String`, maps, nested structs other than the flattened mutex payload | `rust.unsupported.construct`, `rust.unmodelled.field` |
+| Arrays whose elements are not integers or booleans, including arrays of enums | `rust.unmodelled.field`, `rust.unsupported.construct` |
 | More than one mutex field | `rust.unmodelled.field` |
 | `async`, traits other than the modelled comparisons, closures, macros that remain after type check | `rust.unsupported.construct` |
 | `build.rs` and `package.build` | refused, including with `--exec` |

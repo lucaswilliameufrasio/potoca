@@ -6149,3 +6149,404 @@ impl Lamp {
     assert_ne!(code, 0, "{}", rs[0]);
     assert!(not_a_pass(&rs[0]["status"]), "{}", rs[0]);
 }
+
+/// `&a == &b` selects the core impl for references, which calls the pointee
+/// PartialEq. A hand-written pointee impl must be refused. Derived reference
+/// equality must match the compiled program, including a promoted `&&T`.
+#[test]
+fn rust_reference_partial_eq_follows_the_pointee_impl() {
+    if !ready_rust() {
+        return;
+    }
+    let handwritten = r#"
+#[derive(Debug, Clone, Copy, Default)]
+pub enum Tint { #[default] Pale, Deep }
+impl PartialEq for Tint {
+    fn eq(&self, _other: &Tint) -> bool { true }
+}
+#[derive(Debug, Default)]
+pub struct Swatch { pub n: i64, pub tint: Tint }
+impl Swatch {
+    pub fn locals(&mut self) {
+        let a = Tint::Pale;
+        let b = Tint::Deep;
+        self.n = if &a == &b { 1 } else { 2 };
+    }
+    pub fn field(&mut self) {
+        self.tint = Tint::Pale;
+        self.n = if &self.tint == &Tint::Deep { 1 } else { 2 };
+    }
+}
+"#;
+    let printed = compiled_rust_main(
+        handwritten,
+        "fn main() { let mut s = probe::Swatch::default(); s.locals(); let a = s.n; s.field(); println!(\"{} {}\", a, s.n); }\n",
+    );
+    assert_eq!(printed.trim(), "1 1");
+    for method in ["locals", "field"] {
+        let dir = rust_project(
+            handwritten,
+            &format!(
+                "version: 1\ntarget: {{ language: rust, package: ., type: Swatch }}\ninitial: {{ n: 0, tint: 0 }}\nactions:\n  - name: {method}\n    ensures: [{{ name: R, assert: \"n == 2\" }}]\nmodel: {{ max_calls: 1 }}\nchecks: {{ vacuity: false }}\n"
+            ),
+        );
+        let (code, rs) = json_in(dir.path().into(), &["verify"]);
+        assert_ne!(
+            rs[0]["status"], "BOUNDED_VERIFIED",
+            "hand-written reference PartialEq must not pass as discriminants: {}",
+            rs[0]
+        );
+        assert_eq!(rs[0]["status"], "UNSUPPORTED", "{}", rs[0]);
+        assert_ne!(code, 0, "{}", rs[0]);
+    }
+
+    let derived = r#"
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Hue { #[default] A, B }
+#[derive(Debug, Default)]
+pub struct Lamp { pub n: i64, pub h: Hue }
+impl Lamp {
+    pub fn differ(&mut self) {
+        self.h = Hue::A;
+        self.n = if &self.h == &Hue::B { 1 } else { 2 };
+    }
+    pub fn same(&mut self) {
+        self.h = Hue::B;
+        self.n = if &self.h == &Hue::B { 1 } else { 2 };
+    }
+}
+"#;
+    let printed = compiled_rust_main(
+        derived,
+        "fn main() { let mut s = probe::Lamp::default(); s.differ(); let a = s.n; s.same(); println!(\"{} {}\", a, s.n); }\n",
+    );
+    assert_eq!(printed.trim(), "2 1");
+    let differ = rust_project(
+        derived,
+        "version: 1\ntarget: { language: rust, package: ., type: Lamp }\ninitial: { n: 0, h: 0 }\nactions:\n  - name: differ\n    ensures: [{ name: R, assert: \"n == 2\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(differ.path().into(), &["verify", "--exec", "--conformance"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+    let same = rust_project(
+        derived,
+        "version: 1\ntarget: { language: rust, package: ., type: Lamp }\ninitial: { n: 0, h: 0 }\nactions:\n  - name: same\n    ensures: [{ name: R, assert: \"n == 1\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(same.path().into(), &["verify", "--exec", "--conformance"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+}
+
+/// A local reference assigned a field on one path and a constant on the other
+/// is not the field on every path. The compiled methods store 1.
+#[test]
+fn rust_mixed_field_and_constant_reference_is_refused() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Hue { #[default] A, B }
+#[derive(Debug, Default)]
+pub struct Lamp { pub n: i64, pub i: u64, pub h: Hue }
+impl Lamp {
+    pub fn pick(&mut self) {
+        self.h = Hue::A;
+        let r = if self.i == 0 { &Hue::B } else { &self.h };
+        self.n = if *r == Hue::B { 1 } else { 2 };
+    }
+    pub fn pick_rev(&mut self) {
+        self.h = Hue::A;
+        let r = if self.i != 0 { &self.h } else { &Hue::B };
+        self.n = if *r == Hue::B { 1 } else { 2 };
+    }
+}
+"#;
+    let printed = compiled_rust_main(
+        lib,
+        "fn main() { let mut s = probe::Lamp::default(); s.pick(); let a = s.n; let mut t = probe::Lamp::default(); t.pick_rev(); println!(\"{} {}\", a, t.n); }\n",
+    );
+    assert_eq!(printed.trim(), "1 1");
+    for method in ["pick", "pick_rev"] {
+        let dir = rust_project(
+            lib,
+            &format!(
+                "version: 1\ntarget: {{ language: rust, package: ., type: Lamp }}\ninitial: {{ n: 0, i: 0, h: 0 }}\nactions:\n  - name: {method}\n    ensures: [{{ name: R, assert: \"n == 2\" }}]\nmodel: {{ max_calls: 1 }}\nchecks: {{ vacuity: false }}\n"
+            ),
+        );
+        let (code, rs) = json_in(dir.path().into(), &["verify"]);
+        assert_ne!(
+            rs[0]["status"], "BOUNDED_VERIFIED",
+            "a mixed reference must not be treated as the field on every path: {}",
+            rs[0]
+        );
+        assert_eq!(rs[0]["status"], "UNSUPPORTED", "{}", rs[0]);
+        assert_ne!(code, 0, "{}", rs[0]);
+    }
+}
+
+/// A package named core, alloc or std is not the standard library. Its
+/// hand-written PartialEq must not be trusted.
+#[test]
+fn rust_package_named_core_is_not_the_standard_library() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Debug, Clone, Copy, Default)]
+pub enum Tint { #[default] Pale, Deep }
+impl PartialEq for Tint {
+    fn eq(&self, _other: &Tint) -> bool { true }
+}
+#[derive(Debug, Default)]
+pub struct Swatch { pub n: i64, pub tint: Tint }
+impl Swatch {
+    pub fn mark(&mut self) {
+        self.tint = Tint::Pale;
+        self.n = if self.tint == Tint::Deep { 1 } else { 2 };
+    }
+}
+"#;
+    let printed = compiled_rust_main(
+        lib,
+        "fn main() { let mut s = probe::Swatch::default(); s.mark(); println!(\"{}\", s.n); }\n",
+    );
+    assert_eq!(printed.trim(), "1");
+    for name in ["core", "alloc", "std"] {
+        let dir = rust_project_files(
+            &[
+                (
+                    "Cargo.toml",
+                    &format!(
+                        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n"
+                    ),
+                ),
+                ("src/lib.rs", lib),
+            ],
+            "version: 1\ntarget: { language: rust, package: ., type: Swatch }\ninitial: { n: 0, tint: 0 }\nactions:\n  - name: mark\n    ensures: [{ name: R, assert: \"n == 2\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+        );
+        let (code, rs) = json_in(dir.path().into(), &["verify"]);
+        assert_ne!(
+            rs[0]["status"], "BOUNDED_VERIFIED",
+            "package {name} must not be trusted as the standard library: {}",
+            rs[0]
+        );
+        assert_eq!(rs[0]["status"], "UNSUPPORTED", "{}", rs[0]);
+        assert_ne!(code, 0, "{}", rs[0]);
+    }
+}
+
+/// `[build] target` and `CARGO_BUILD_TARGET` that differ from the host must
+/// be refused. Verifying the host cfg would check a different program.
+#[test]
+fn rust_non_host_build_target_is_refused() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = "#[derive(Default)]\npub struct Cell { pub n: i64 }\nimpl Cell { pub fn mark(&mut self) { self.n = if cfg!(windows) { 1 } else { 2 }; } }\n";
+    let contract = "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 0 }\nactions:\n  - name: mark\n    ensures: [{ name: R, assert: \"n == 2\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    let cargo = "[package]\nname = \"tgt\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n";
+    for config in [".cargo/config.toml", ".cargo/config"] {
+        let dir = rust_project_files(
+            &[
+                ("Cargo.toml", cargo),
+                (config, "[build]\ntarget = \"x86_64-pc-windows-gnu\"\n"),
+                ("src/lib.rs", lib),
+            ],
+            contract,
+        );
+        let (code, out, err) = potoca_in(dir.path().into(), &["verify", "--format", "json"]);
+        let text = format!("{out}{err}");
+        assert_ne!(code, 0, "{text}");
+        assert!(
+            !text.contains("BOUNDED_VERIFIED") && !text.contains("MODEL_CHECKED"),
+            "a non-host build target must not verify host cfg: {text}"
+        );
+    }
+    let dir = rust_project_files(&[("Cargo.toml", cargo), ("src/lib.rs", lib)], contract);
+    let mut cmd = cargo_bin_cmd!("potoca");
+    cmd.arg("-C")
+        .arg(dir.path())
+        .args(["verify", "--format", "json"])
+        .env("CARGO_BUILD_TARGET", "x86_64-pc-windows-gnu");
+    let frontend = rust_frontend_bin();
+    if frontend.is_file() {
+        cmd.env("POTOCA_RUST_FRONTEND", frontend);
+    }
+    let out = cmd.output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_ne!(out.status.code().unwrap_or(-1), 0, "{text}");
+    assert!(
+        !text.contains("BOUNDED_VERIFIED") && !text.contains("MODEL_CHECKED"),
+        "CARGO_BUILD_TARGET must not verify host cfg: {text}"
+    );
+}
+
+/// Repository `-C overflow-checks` wins over the profile, as it does in Cargo.
+/// Extraction and the harness must use that same effective value.
+#[test]
+fn rust_overflow_rustflags_match_cargo() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = "#[derive(Default)]\npub struct Cell { pub n: u8 }\nimpl Cell { pub fn ov(&mut self) { self.n = 255; self.n += 1; } }\n";
+    let contract = "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 0 }\nactions: [ov]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    let cargo = "[package]\nname = \"ovflag\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n";
+
+    let release = rust_project_files(
+        &[
+            ("Cargo.toml", cargo),
+            (
+                ".cargo/config.toml",
+                "[build]\nrustflags = [\"-C\", \"overflow-checks=on\"]\n",
+            ),
+            ("src/lib.rs", lib),
+            (
+                "potoca.toml",
+                "version = 1\n[rust]\nprofile = \"release\"\n",
+            ),
+        ],
+        contract,
+    );
+    let (code, rs) = json_in(release.path().into(), &["verify"]);
+    let assumptions = rs[0]["assumptions"].to_string();
+    assert!(
+        assumptions.contains("overflow-checks=on"),
+        "release rustflags must turn overflow checks on: {assumptions}"
+    );
+    assert_ne!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "NoPanic")["status"], "VIOLATED", "{}", rs[0]);
+
+    let debug = rust_project_files(
+        &[
+            ("Cargo.toml", cargo),
+            (
+                ".cargo/config.toml",
+                "[build]\nrustflags = [\"-C\", \"overflow-checks=off\"]\n",
+            ),
+            ("src/lib.rs", lib),
+            ("potoca.toml", "version = 1\n[rust]\nprofile = \"debug\"\n"),
+        ],
+        contract,
+    );
+    let probe = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(probe.path().join("src")).unwrap();
+    std::fs::create_dir_all(probe.path().join(".cargo")).unwrap();
+    std::fs::write(probe.path().join("Cargo.toml"), cargo).unwrap();
+    std::fs::write(
+        probe.path().join(".cargo/config.toml"),
+        "[build]\nrustflags = [\"-C\", \"overflow-checks=off\"]\n",
+    )
+    .unwrap();
+    std::fs::write(probe.path().join("src/lib.rs"), lib).unwrap();
+    std::fs::write(
+        probe.path().join("src/main.rs"),
+        "fn main() { let mut s = ovflag::Cell::default(); s.ov(); println!(\"{}\", s.n); }\n",
+    )
+    .unwrap();
+    let compiled = Command::new("cargo")
+        .args(["run", "--offline", "--quiet"])
+        .current_dir(probe.path())
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&compiled.stdout).trim(), "0");
+    let (code, rs) = json_in(debug.path().into(), &["verify"]);
+    let assumptions = rs[0]["assumptions"].to_string();
+    assert!(
+        assumptions.contains("overflow-checks=off"),
+        "debug rustflags must turn overflow checks off: {assumptions}"
+    );
+    assert_ne!(code, 0, "{}", rs[0]);
+    assert_eq!(
+        prop(&rs[0], "NoOverflow")["status"],
+        "VIOLATED",
+        "{}",
+        rs[0]
+    );
+}
+
+/// A package excluded from a parent workspace keeps its own profile.
+#[test]
+fn rust_excluded_workspace_package_keeps_its_profile() {
+    if !ready_rust() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("m");
+    std::fs::create_dir_all(member.join("src")).unwrap();
+    std::fs::create_dir_all(member.join(".potoca/contracts")).unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\nexclude = [\"m\"]\n[profile.dev]\noverflow-checks = false\n",
+    )
+    .unwrap();
+    std::fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"excluded\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[profile.dev]\noverflow-checks = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        member.join("src/lib.rs"),
+        "#[derive(Default)]\npub struct Cell { pub n: i8 }\nimpl Cell { pub fn inc(&mut self) { self.n += 1; } }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        member.join("potoca.toml"),
+        "version = 1\n[rust]\nprofile = \"debug\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        member.join(".potoca/contracts/inc.proof.yaml"),
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 127 }\nactions: [inc]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    )
+    .unwrap();
+    let (code, rs) = json_in(member, &["verify"]);
+    let assumptions = rs[0]["assumptions"].to_string();
+    assert!(
+        assumptions.contains("overflow-checks=on"),
+        "excluded package must keep its own overflow checks: {assumptions}"
+    );
+    assert_ne!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "NoPanic")["status"], "VIOLATED", "{}", rs[0]);
+}
+
+/// An array of fieldless enums is outside the documented subset. Accepting
+/// it starts every element at 0, which is not the compiled default when the
+/// enum's default discriminant is not 0.
+#[test]
+fn rust_array_of_enums_is_not_modelled_as_zeros() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Color { #[default] Warm = 5, Cool = 7 }
+#[derive(Debug, Default)]
+pub struct Palette { pub colors: [Color; 1], pub n: i64 }
+impl Palette {
+    pub fn bump(&mut self) { self.n = 1; }
+}
+"#;
+    let printed = compiled_rust_main(
+        lib,
+        "fn main() { let p = probe::Palette::default(); println!(\"{} {}\", p.colors[0] as u8, p.n); }\n",
+    );
+    assert_eq!(printed.trim(), "5 0");
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Palette }\nactions:\n  - name: bump\n    ensures: [{ name: R, assert: \"colors[0] == 0\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify"]);
+    assert_ne!(code, 0, "{}", rs[0]);
+    assert!(not_a_pass(&rs[0]["status"]), "{}", rs[0]);
+}

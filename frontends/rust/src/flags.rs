@@ -260,6 +260,7 @@ fn resolved_rustflags(dir: &Path) -> Result<Vec<String>, String> {
     let mut build = Vec::new();
     let mut target = Vec::new();
     let host = host_triple()?;
+    refuse_non_host_target(&configs, &host)?;
     let mut seen = std::collections::BTreeSet::new();
     for config in &configs {
         load_config(
@@ -273,6 +274,65 @@ fn resolved_rustflags(dir: &Path) -> Result<Vec<String>, String> {
     }
     let chosen = if target.is_empty() { build } else { target };
     rebuild(&chosen)
+}
+
+fn refuse_non_host_target(configs: &[ConfigFile], host: &str) -> Result<(), String> {
+    let mut configured = None;
+    let mut seen = std::collections::BTreeSet::new();
+    for config in configs {
+        if let Some(target) = config_build_target(&config.path, &config.dir, &mut seen)? {
+            configured = Some(target);
+        }
+    }
+    if let Ok(env_target) = std::env::var("CARGO_BUILD_TARGET")
+        && !env_target.is_empty()
+    {
+        configured = Some(env_target);
+    }
+    if let Some(target) = configured
+        && target != host
+    {
+        return Err(format!(
+            "Cargo build target {target} is not the host {host}; Potoca extracts the host program"
+        ));
+    }
+    Ok(())
+}
+
+fn config_build_target(
+    path: &Path,
+    dir: &Path,
+    seen: &mut std::collections::BTreeSet<PathBuf>,
+) -> Result<Option<String>, String> {
+    let canon = path
+        .canonicalize()
+        .map_err(|e| format!("Cargo configuration {}: {e}", path.display()))?;
+    if !seen.insert(canon) {
+        return Err(format!(
+            "Cargo configuration {} is included more than once",
+            path.display()
+        ));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let value: toml::Value =
+        toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let include_dir = path.parent().unwrap_or(dir);
+    let mut found = None;
+    if let Some(includes) = value.get("include") {
+        for included in include_paths(includes, include_dir)? {
+            if let Some(target) = config_build_target(&included, dir, &mut *seen)? {
+                found = Some(target);
+            }
+        }
+    }
+    if let Some(target) = value
+        .get("build")
+        .and_then(|b| b.get("target"))
+        .and_then(|t| t.as_str())
+    {
+        found = Some(target.to_string());
+    }
+    Ok(found)
 }
 
 struct ConfigFile {

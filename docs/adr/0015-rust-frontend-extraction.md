@@ -139,11 +139,22 @@ spans are dropped or `RUSTC_BOOTSTRAP` is used.
   a `const fn`. The compiler source map refuses files outside the copied
   crate and compile-time reads of non-Rust files (docs/rust-subset.md).
 - `==`, `!=`, `Deref`, `DerefMut`, `Drop`, `Default` and `Mutex::lock`
-  are modelled only when the impl rustc selected is defined in core,
-  alloc or std, or is the derive of exactly that trait and those type
-  arguments. A default trait method such as `PartialEq::ne` is resolved
-  to that same selected impl. The derive check is the compiler's record
+  are modelled only when the impl rustc selected was loaded from the
+  sysroot, or is the derive of exactly that trait and those type
+  arguments. The analysed crate is never treated as core, alloc or std,
+  even when its package has one of those names. A sysroot `PartialEq`
+  impl for a reference or an array is followed to the pointee or element
+  impl. A default trait method such as `PartialEq::ne` is resolved to
+  that same selected impl. The derive check is the compiler's record
   that a builtin derive produced the impl, not a trait or type name.
+- The workspace root, and the effective `overflow-checks` and
+  `debug-assertions` flags, are the ones Cargo resolves. A repository
+  `-C overflow-checks` or `-C debug-assertions` overrides the profile,
+  and extraction and the harness use that value. A build target other
+  than the host is refused.
+- Arrays are modelled only when the element type is an integer or a
+  boolean. An array of enums is refused: starting every element at 0 is
+  not the compiled value when the enum has no zero discriminant.
 - Named constants, associated constants and promoted references are
   evaluated by the compiler. The frontend does not recover their values
   from source text.

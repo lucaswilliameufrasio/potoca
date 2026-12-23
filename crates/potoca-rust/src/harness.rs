@@ -860,7 +860,7 @@ pub fn run(
     let manifest = std::fs::read_to_string(crate_dir.join("Cargo.toml"))?;
     let table: toml::Table =
         toml::from_str(&manifest).map_err(|e| RustError::Refused(format!("Cargo.toml: {e}")))?;
-    let (overflow, debug) = crate::resolve_profile_flags(crate_dir, &table, profile)?;
+    let (overflow, debug) = crate::resolve_effective_flags(crate_dir, &table, profile)?;
     let profile_key = if profile == "release" {
         "RELEASE"
     } else {

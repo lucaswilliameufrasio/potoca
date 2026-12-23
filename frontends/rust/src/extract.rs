@@ -1,5 +1,6 @@
 //! Translate rustc_public MIR of one type's methods into IR protocol v2.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -22,7 +23,11 @@ use rustc_public::ty::{
     AdtDef, AdtKind, Allocation, ConstantKind, FnDef, ImplDef, IntTy, MirConst, RigidTy,
     Span as MirSpan, Ty, TyConstKind, UintTy, VariantIdx,
 };
-use rustc_public::{CrateDef, CrateDefType, local_crate};
+use rustc_public::{CrateDef, CrateDefType, external_crates, local_crate};
+
+thread_local! {
+    static SYSROOT_CRATES: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
+}
 
 pub struct ExtractRequest {
     pub dir: PathBuf,
@@ -54,6 +59,7 @@ fn extract_module_inner(
     rustc_args: &[String],
     sources: &[PathBuf],
 ) -> Result<Module, String> {
+    record_sysroot_crates(tcx)?;
     let mut diags = Vec::new();
     let type_def = find_type(&req.module, &req.type_name)?;
     if type_def.kind() != AdtKind::Struct {
@@ -1666,6 +1672,10 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
             Alias::Guard(_) if is_ref_ty(dest_ty) => Alias::GuardRef,
             other => other,
         };
+        if self.const_refs.contains_key(&local) {
+            self.ambiguous_aliases.insert(local);
+            self.ambiguous_const_refs.insert(local);
+        }
         let writes = self.alias_writes.entry(local).or_insert(0);
         *writes += 1;
         if *writes > 1 {
@@ -1675,7 +1685,7 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
     }
 
     fn reject_ambiguous(&self, local: MirLocal) -> Result<(), String> {
-        if self.ambiguous_aliases.contains(&local) {
+        if self.ambiguous_aliases.contains(&local) || self.ambiguous_const_refs.contains(&local) {
             return Err("a reference assigned on more than one path is not modelled".into());
         }
         Ok(())
@@ -1848,10 +1858,12 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                     ty: Type::Error,
                 });
             }
-            if self.aliases.contains_key(&place.local) && is_ref_ty(lty) {
-                return Ok(());
-            }
             if is_ref_ty(lty) {
+                if self.aliases.contains_key(&place.local) {
+                    self.ambiguous_aliases.insert(place.local);
+                    self.ambiguous_const_refs.insert(place.local);
+                    return Ok(());
+                }
                 if self
                     .const_refs
                     .get(&place.local)
@@ -3102,6 +3114,15 @@ fn map_value_ty(ty: Ty) -> Option<Type> {
         }
         RigidTy::Array(elem, len) => {
             let n = len.eval_target_usize().ok()?;
+            // The subset models arrays of integers or booleans. An array of
+            // enums would start at 0, which is not a discriminant when the
+            // enum has no zero variant.
+            if !matches!(
+                elem.kind().rigid(),
+                Some(RigidTy::Bool | RigidTy::Int(_) | RigidTy::Uint(_))
+            ) {
+                return None;
+            }
             let elem = map_value_ty(*elem)?;
             Some(Type::Array {
                 len: n as u32,
@@ -3220,7 +3241,49 @@ fn is_result_unit(ty: Ty) -> bool {
 }
 
 fn is_std_crate(def: impl CrateDef) -> bool {
-    matches!(def.krate().name.as_str(), "core" | "std" | "alloc")
+    let krate = def.krate();
+    if krate.is_local {
+        return false;
+    }
+    let num = rustc_public::rustc_internal::crate_num(&krate);
+    SYSROOT_CRATES.with(|ids| ids.borrow().contains(&num.as_u32()))
+}
+
+/// A crate is the standard library only when the compiler loaded it from the
+/// sysroot. The analysed crate is never that library, even if it is named
+/// `core`, `alloc` or `std`.
+fn record_sysroot_crates(tcx: TyCtxt<'_>) -> Result<(), String> {
+    let Some(sysroot) = std::env::var_os("POTOCA_RUST_SYSROOT").map(PathBuf::from) else {
+        return Err("POTOCA_RUST_SYSROOT is not set".into());
+    };
+    let sysroot = sysroot
+        .canonicalize()
+        .map_err(|e| format!("sysroot: {e}"))?;
+    let mut ids = HashSet::new();
+    for krate in external_crates() {
+        if krate.is_local {
+            continue;
+        }
+        let num = rustc_public::rustc_internal::crate_num(&krate);
+        let source = tcx.used_crate_source(num);
+        let mut from_sysroot = false;
+        for path in source.paths() {
+            let Ok(canon) = path.canonicalize() else {
+                continue;
+            };
+            if canon.starts_with(&sysroot) {
+                from_sysroot = true;
+                break;
+            }
+        }
+        if from_sysroot {
+            ids.insert(num.as_u32());
+        }
+    }
+    SYSROOT_CRATES.with(|slot| {
+        *slot.borrow_mut() = ids;
+    });
+    Ok(())
 }
 
 fn path_has(def: impl CrateDef, segment: &str) -> bool {
@@ -3842,7 +3905,17 @@ fn ref_const_expr(tcx: TyCtxt<'_>, c: &ConstOperand) -> Result<Expr, String> {
             return Err(format!("unsupported constant of type {}", ty_text(ty)));
         }
     };
-    let target = ref_target_alloc(&alloc)?;
+    let mut target = alloc;
+    let mut layers = 0;
+    let mut current = ty;
+    while let Some(RigidTy::Ref(_, inner, _)) = current.kind().rigid() {
+        target = ref_target_alloc(&target)?;
+        current = *inner;
+        layers += 1;
+    }
+    if layers == 0 {
+        return Err(format!("unsupported constant of type {}", ty_text(ty)));
+    }
     let value = decode_modelled_alloc(&ir, pointee, &target)?;
     Ok(Expr::Const { value, ty: ir })
 }
@@ -4325,11 +4398,48 @@ enum SelectedTraitImpl<'tcx> {
     },
 }
 
-fn crate_is_std_def(tcx: TyCtxt<'_>, def_id: rustc_span::def_id::DefId) -> bool {
-    matches!(
-        tcx.crate_name(def_id.krate).as_str(),
-        "core" | "std" | "alloc"
-    )
+fn crate_is_std_def(_tcx: TyCtxt<'_>, def_id: rustc_span::def_id::DefId) -> bool {
+    if def_id.krate == rustc_span::def_id::LOCAL_CRATE {
+        return false;
+    }
+    SYSROOT_CRATES.with(|ids| ids.borrow().contains(&def_id.krate.as_u32()))
+}
+
+/// Core impls for references and arrays delegate to the pointee or element.
+/// Follow that impl, or refuse when it cannot be resolved.
+fn delegated_wrapper_impl<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    trait_ref: rustc_middle::ty::TraitRef<'tcx>,
+) -> Result<Option<SelectedTraitImpl<'tcx>>, String> {
+    let partial_eq = tcx.lang_items().partial_eq_trait();
+    let eq = tcx.lang_items().eq_trait();
+    if Some(trait_ref.def_id) != partial_eq && Some(trait_ref.def_id) != eq {
+        return Ok(None);
+    }
+    let self_ty = trait_ref.self_ty();
+    let inner = match self_ty.kind() {
+        rustc_middle::ty::TyKind::Ref(_, pointee, _) => *pointee,
+        rustc_middle::ty::TyKind::Array(elem, _) => *elem,
+        _ => return Ok(None),
+    };
+    let mut args: Vec<rustc_middle::ty::GenericArg<'tcx>> = vec![inner.into()];
+    if trait_ref.args.len() > 1 {
+        let rhs = trait_ref.args.type_at(1);
+        let peeled = match rhs.kind() {
+            rustc_middle::ty::TyKind::Ref(_, pointee, _) => *pointee,
+            rustc_middle::ty::TyKind::Array(elem, _) => *elem,
+            _ => rhs,
+        };
+        args.push(peeled.into());
+        for arg in trait_ref.args.iter().skip(2) {
+            args.push(arg);
+        }
+    }
+    let next = rustc_middle::ty::TraitRef::new(tcx, trait_ref.def_id, args);
+    match selected_trait_impl(tcx, next) {
+        Some(selected) => Ok(Some(selected)),
+        None => Err("delegating standard-library impl could not be followed to the pointee".into()),
+    }
 }
 
 /// The impl rustc selected for a trait obligation. Builtin impls are the
@@ -4393,30 +4503,42 @@ fn selected_trait_impl_of_call<'tcx>(
 }
 
 /// The impl rustc selected for this call. Modelling is allowed only when that
-/// impl is defined in core, alloc or std, or when it is the derive of exactly
-/// the trait and type arguments of the call.
+/// impl is loaded from the sysroot, or when it is the derive of exactly the
+/// trait and type arguments of the call. A sysroot impl for a reference or an
+/// array is followed to the pointee or element impl.
 fn selected_impl_is_modelled(tcx: TyCtxt<'_>, func: &Operand) -> Result<bool, String> {
-    let Some(selected) = selected_trait_impl_of_call(tcx, func)? else {
+    let Some(mut selected) = selected_trait_impl_of_call(tcx, func)? else {
         return Ok(false);
     };
-    match selected {
-        SelectedTraitImpl::BuiltinStd => Ok(true),
-        SelectedTraitImpl::Impl {
-            impl_id,
-            impl_args,
-            trait_ref,
-        } => {
-            if crate_is_std_def(tcx, impl_id) {
-                return Ok(true);
+    let mut hops = 0;
+    loop {
+        hops += 1;
+        if hops > 8 {
+            return Ok(false);
+        }
+        match selected {
+            SelectedTraitImpl::BuiltinStd => return Ok(true),
+            SelectedTraitImpl::Impl {
+                impl_id,
+                impl_args,
+                trait_ref,
+            } => {
+                if crate_is_std_def(tcx, impl_id) {
+                    if let Some(next) = delegated_wrapper_impl(tcx, trait_ref)? {
+                        selected = next;
+                        continue;
+                    }
+                    return Ok(true);
+                }
+                if !tcx.is_builtin_derived(impl_id) {
+                    return Ok(false);
+                }
+                let implemented = tcx
+                    .impl_trait_ref(impl_id)
+                    .instantiate(tcx, impl_args)
+                    .skip_normalization();
+                return Ok(implemented == trait_ref);
             }
-            if !tcx.is_builtin_derived(impl_id) {
-                return Ok(false);
-            }
-            let implemented = tcx
-                .impl_trait_ref(impl_id)
-                .instantiate(tcx, impl_args)
-                .skip_normalization();
-            Ok(implemented == trait_ref)
         }
     }
 }

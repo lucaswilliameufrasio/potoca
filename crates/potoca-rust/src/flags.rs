@@ -11,6 +11,7 @@ pub fn resolved_rustflags(dir: &Path) -> Result<Vec<String>, RustError> {
     let mut build = Vec::new();
     let mut target = Vec::new();
     let host = host_triple()?;
+    refuse_non_host_target(dir, &configs, &host)?;
     let mut seen = std::collections::BTreeSet::new();
     for config in &configs {
         load_config(
@@ -24,6 +25,68 @@ pub fn resolved_rustflags(dir: &Path) -> Result<Vec<String>, RustError> {
     }
     let chosen = if target.is_empty() { build } else { target };
     rebuild(&chosen)
+}
+
+/// Extraction type-checks the host. A configured target that is not the host
+/// would compile a different program, so it is refused.
+fn refuse_non_host_target(dir: &Path, configs: &[ConfigFile], host: &str) -> Result<(), RustError> {
+    let mut configured = None;
+    let mut seen = std::collections::BTreeSet::new();
+    for config in configs {
+        if let Some(target) = config_build_target(&config.path, &config.dir, &mut seen)? {
+            configured = Some(target);
+        }
+    }
+    if let Ok(env_target) = std::env::var("CARGO_BUILD_TARGET")
+        && !env_target.is_empty()
+    {
+        configured = Some(env_target);
+    }
+    if let Some(target) = configured
+        && target != host
+    {
+        return Err(RustError::Refused(format!(
+            "Cargo build target {target} is not the host {host}; Potoca extracts the host program"
+        )));
+    }
+    let _ = dir;
+    Ok(())
+}
+
+fn config_build_target(
+    path: &Path,
+    dir: &Path,
+    seen: &mut std::collections::BTreeSet<PathBuf>,
+) -> Result<Option<String>, RustError> {
+    let canon = path
+        .canonicalize()
+        .map_err(|e| RustError::Refused(format!("Cargo configuration {}: {e}", path.display())))?;
+    if !seen.insert(canon) {
+        return Err(RustError::Refused(format!(
+            "Cargo configuration {} is included more than once",
+            path.display()
+        )));
+    }
+    let text = std::fs::read_to_string(path)?;
+    let value: toml::Value = toml::from_str(&text)
+        .map_err(|e| RustError::Refused(format!("{}: {e}", path.display())))?;
+    let include_dir = path.parent().unwrap_or(dir);
+    let mut found = None;
+    if let Some(includes) = value.get("include") {
+        for included in include_paths(includes, include_dir)? {
+            if let Some(target) = config_build_target(&included, dir, seen)? {
+                found = Some(target);
+            }
+        }
+    }
+    if let Some(target) = value
+        .get("build")
+        .and_then(|b| b.get("target"))
+        .and_then(|t| t.as_str())
+    {
+        found = Some(target.to_string());
+    }
+    Ok(found)
 }
 
 /// Parse repository flags and emit only rebuilt allow-listed spellings.
