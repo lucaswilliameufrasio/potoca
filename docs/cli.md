@@ -86,7 +86,9 @@ an inconclusive/bounded safety check are reported as `CONFIRMED (BOUND)`
 
 Parses contracts, extracts the model and type-checks every expression
 against it, without model checking. It is fast enough for a pre-commit hook.
-Unsupported Go constructs are reported here.
+Unsupported Go constructs are reported here, and so are fields that are not
+part of the model. SARIF has one result per diagnostic and per contract that
+cannot be verified.
 
 ### `potoca verify [contracts…] [options]`
 

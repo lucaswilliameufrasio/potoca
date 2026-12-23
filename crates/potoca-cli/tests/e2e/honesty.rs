@@ -165,6 +165,61 @@ fn bad_flags_are_usage_errors() {
     }
 }
 
+const PARTLY_MODELLED: &str = "type S struct {\n\tN  int\n\tF  func() int\n\tCh chan int\n}\n\nfunc (s *S) Set() { s.N = 1 }\n\nfunc (s *S) Call() { s.N = s.F() }";
+
+#[test]
+fn check_shows_what_is_not_modelled() {
+    if !ready() {
+        return;
+    }
+    let dir = small(PARTLY_MODELLED, "actions: [Set]");
+    let (code, out, _) = potoca_in(dir.path().into(), &["check"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out.matches("[go.unmodelled.field]").count(), 2, "{out}");
+    assert!(out.contains("small.go:"), "{out}");
+    let (_, rs) = json_in(dir.path().into(), &["check"]);
+    let codes = rs[0]["diagnostics"].to_string();
+    assert_eq!(codes.matches("go.unmodelled.field").count(), 2, "{codes}");
+}
+
+#[test]
+fn check_writes_sarif() {
+    if !ready() {
+        return;
+    }
+    let sarif = |rest: &str| {
+        let dir = small(PARTLY_MODELLED, rest);
+        let (code, out, _) = potoca_in(dir.path().into(), &["check", "--format", "sarif"]);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["version"], "2.1.0", "{out}");
+        let run = &v["runs"][0];
+        let rules = run["tool"]["driver"]["rules"].as_array().unwrap().clone();
+        let results = run["results"].as_array().unwrap().clone();
+        for r in &results {
+            assert!(rules.iter().any(|x| x["id"] == r["ruleId"]), "{r}");
+        }
+        (code, results)
+    };
+    let level = |rs: &[Value], rule: &str| {
+        let r = rs.iter().find(|r| r["ruleId"] == rule);
+        r.unwrap_or_else(|| panic!("no {rule} in {rs:?}")).clone()
+    };
+    let (code, rs) = sarif("actions: [Set]");
+    assert_eq!(code, 0);
+    let note = level(&rs, "go.unmodelled.field");
+    assert_eq!(note["level"], "note");
+    let at = &note["locations"][0]["physicalLocation"];
+    assert_eq!(at["artifactLocation"]["uri"], "small.go");
+    let (code, rs) = sarif("actions: [Call]");
+    assert_eq!(code, 2);
+    assert!(rs.iter().any(|r| r["level"] == "error"), "{rs:?}");
+    // Nothing to reproduce: no counterexample was looked for.
+    let (code, rs) = sarif("actions: [Missing]");
+    assert_ne!(code, 0);
+    assert!(!rs.is_empty());
+    assert!(!format!("{rs:?}").contains("reproduce"), "{rs:?}");
+}
+
 #[test]
 fn a_repository_cannot_ask_for_unlimited_execution() {
     let dir = project(COUNTER, COUNTER_CONTRACT);

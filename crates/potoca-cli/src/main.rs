@@ -800,8 +800,10 @@ fn check(cwd: &Path, trust: bool, contracts: &[String], format: Format) -> Resul
     let files = select(&p, contracts)?;
     let mut worst = 0u8;
     let mut report = Vec::new();
+    let mut failed = Vec::new();
+    let mut found = Vec::new();
     for f in &files {
-        match pipeline::prepare(&env, f) {
+        let diagnostics = match pipeline::prepare(&env, f) {
             Err(PrepareError::Result(r)) => {
                 worst = worst.max(r.status.exit_code() as u8);
                 report.push(serde_json::json!({"contract": r.contract_file, "status": r.status, "message": r.properties[0].message, "diagnostics": r.diagnostics}));
@@ -810,19 +812,20 @@ fn check(cwd: &Path, trust: bool, contracts: &[String], format: Format) -> Resul
                     if let Some(m) = &r.properties[0].message {
                         println!("  {m}");
                     }
-                    for d in &r.diagnostics {
-                        println!("  {} {}", d.severity, d.message);
-                    }
                 }
+                let diagnostics = r.diagnostics.clone();
+                failed.push(*r);
+                diagnostics
             }
             Ok(prep) => {
-                let trivial = pipeline::trivial_invariants(&prep.resolved, &prep.module);
                 let actions: Vec<String> = prep
                     .resolved
                     .actions
                     .iter()
                     .map(|a| a.name.clone())
                     .collect();
+                let mut diagnostics = pipeline::trivial_invariants(&prep.resolved, &prep.module);
+                diagnostics.extend(pipeline::module_diagnostics(&prep.module, &actions));
                 if format == Format::Human {
                     println!(
                         "ok   {} → {}.{} ({} actions, {} invariants)",
@@ -832,28 +835,34 @@ fn check(cwd: &Path, trust: bool, contracts: &[String], format: Format) -> Resul
                         actions.len(),
                         prep.resolved.invariants.len()
                     );
-                    for d in &trivial {
-                        println!("  {} {}", d.severity, d.message);
-                    }
-                    for d in prep
-                        .module
-                        .diagnostics
-                        .iter()
-                        .filter(|d| d.severity != potoca_ir::Severity::Note)
-                    {
-                        println!("  {:?} {}: {}", d.severity, d.span, d.message);
-                    }
                 }
-                report.push(serde_json::json!({"contract": prep.rel, "status": "OK", "diagnostics": trivial}));
+                report.push(serde_json::json!({"contract": prep.rel, "status": "OK", "diagnostics": diagnostics}));
+                diagnostics
+            }
+        };
+        if format == Format::Human {
+            // Other notes are assumptions, which `verify` lists.
+            let shown = |d: &&potoca_core::Diagnostic| {
+                d.severity != "note" || d.code.ends_with(".unmodelled.field")
+            };
+            for d in diagnostics.iter().filter(shown) {
+                println!("{}", render::diagnostic(d));
             }
         }
+        let rel = p.relative(f);
+        found.extend(diagnostics.into_iter().map(|d| (rel.clone(), d)));
     }
-    if format != Format::Human {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report).map_err(|e| tool(e.to_string()))?
-        );
-    }
+    let log = match format {
+        Format::Human => return Ok(worst),
+        Format::Json => serde_json::json!(report),
+        Format::Sarif => {
+            potoca_core::sarif::check_to_sarif(&failed, &found, env!("CARGO_PKG_VERSION"))
+        }
+    };
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&log).map_err(|e| tool(e.to_string()))?
+    );
     Ok(worst)
 }
 

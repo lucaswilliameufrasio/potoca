@@ -56,7 +56,7 @@ fn loc(span: &potoca_ir::Span) -> Option<SourceLocation> {
     })
 }
 
-fn module_diagnostics(m: &Module, actions: &[String]) -> Vec<Diagnostic> {
+pub fn module_diagnostics(m: &Module, actions: &[String]) -> Vec<Diagnostic> {
     m.diagnostics
         .iter()
         .filter(|d| d.procedure.as_ref().is_none_or(|p| actions.contains(p)))

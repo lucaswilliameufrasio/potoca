@@ -3,7 +3,9 @@
 use std::fmt::Write as _;
 use std::io::IsTerminal;
 
-use potoca_core::{ContractResult, Counterexample, PropertyResult, Replay, Status, TraceStep};
+use potoca_core::{
+    ContractResult, Counterexample, Diagnostic, PropertyResult, Replay, Status, TraceStep,
+};
 
 pub struct Style {
     color: bool,
@@ -274,6 +276,15 @@ pub fn property(
     }
 }
 
+pub fn diagnostic(d: &Diagnostic) -> String {
+    let loc = d
+        .location
+        .as_ref()
+        .map(|l| format!("{}:{}:{}: ", l.file, l.line, l.column))
+        .unwrap_or_default();
+    format!("  {} {loc}{} [{}]", d.severity, d.message, d.code)
+}
+
 pub fn contract(r: &ContractResult, st: &Style, verbose: bool, detailed: bool) -> String {
     let mut out = String::new();
     let _ = writeln!(
@@ -307,12 +318,7 @@ pub fn contract(r: &ContractResult, st: &Style, verbose: bool, detailed: bool) -
     } else {
         errors
     } {
-        let loc = d
-            .location
-            .as_ref()
-            .map(|l| format!("{}:{}:{}: ", l.file, l.line, l.column))
-            .unwrap_or_default();
-        let _ = writeln!(out, "  {} {loc}{} [{}]", d.severity, d.message, d.code);
+        let _ = writeln!(out, "{}", diagnostic(d));
     }
     let e = &r.exploration;
     if e.distinct_states.is_some() {

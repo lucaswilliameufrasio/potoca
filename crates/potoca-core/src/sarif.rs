@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{ContractResult, Status};
+use crate::{ContractResult, Diagnostic, Status};
 
 fn level(status: Status) -> Option<&'static str> {
     match status {
@@ -37,7 +37,9 @@ pub fn to_sarif(results: &[ContractResult], tool_version: &str) -> Value {
             if let Some(m) = &p.message {
                 text.push_str(&format!(" — {m}"));
             }
-            text.push_str(&format!(" (reproduce: {})", r.reproduce));
+            if p.counterexample.is_some() {
+                text.push_str(&format!(" (reproduce: {})", r.reproduce));
+            }
             let loc = p.location.clone().or_else(|| {
                 p.counterexample
                     .as_ref()
@@ -95,4 +97,48 @@ pub fn to_sarif(results: &[ContractResult], tool_version: &str) -> Value {
             "results": sarif_results,
         }]
     })
+}
+
+/// SARIF log of `potoca check`: contracts that cannot be verified, and
+/// diagnostics with the contract file they were found for.
+pub fn check_to_sarif(
+    failed: &[ContractResult],
+    diagnostics: &[(String, Diagnostic)],
+    tool_version: &str,
+) -> Value {
+    let mut log = to_sarif(failed, tool_version);
+    let mut rules: Vec<Value> = Vec::new();
+    let mut results: Vec<Value> = Vec::new();
+    for (contract_file, d) in diagnostics {
+        if !rules.iter().any(|r| r["id"] == d.code) {
+            rules.push(json!({ "id": d.code }));
+        }
+        let place = match &d.location {
+            Some(l) => json!({
+                "artifactLocation": { "uri": l.file },
+                "region": { "startLine": l.line.max(1), "startColumn": l.column.max(1) }
+            }),
+            None => json!({ "artifactLocation": { "uri": contract_file } }),
+        };
+        let result = json!({
+            "ruleId": d.code,
+            // Severities have the names of SARIF levels.
+            "level": d.severity,
+            "message": { "text": d.message },
+            "locations": [{ "physicalLocation": place }],
+        });
+        // Contracts of one type share the diagnostics of its code.
+        if !results.contains(&result) {
+            results.push(result);
+        }
+    }
+    let run = &mut log["runs"][0];
+    let lists = [
+        run["tool"]["driver"]["rules"]
+            .as_array_mut()
+            .map(|a| a.extend(rules)),
+        run["results"].as_array_mut().map(|a| a.extend(results)),
+    ];
+    debug_assert!(lists.iter().all(Option::is_some));
+    log
 }
