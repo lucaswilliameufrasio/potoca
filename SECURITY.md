@@ -28,6 +28,9 @@ The repository being analysed is untrusted. Potoca:
 - type-checks Go code with the local toolchain (`CGO_ENABLED=0`,
   `GOTOOLCHAIN=local`, scrubbed environment). `go list` reads `go.mod`, but no
   toolchain is downloaded and no cgo runs;
+- writes only inside `paths.output`, which must be below the project's root,
+  and deletes only models it generated there; symbolic links are refused and
+  contract names cannot contain path separators;
 - executes project code only when execution is explicitly allowed, always
   through `go test -overlay` in temporary directories;
 - runs every subprocess with a scrubbed environment and a timeout, and runs

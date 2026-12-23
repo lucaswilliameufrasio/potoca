@@ -757,3 +757,75 @@ fn defects_in_strings_and_structs_are_found() {
     assert_eq!(prop(r, "NoDataRace")["status"], "VIOLATED");
     assert_eq!(prop(r, "Conformance")["status"], "PROPERTY_TESTED");
 }
+
+const COUNTER: &str = "package small\n\ntype S struct{ N int }\n\nfunc (s *S) Set() { s.N = 1 }\n";
+const COUNTER_CONTRACT: &str = "version: 1\ntarget: { language: go, package: ., type: S }\nactions: [Set]\ninvariants: [{ name: Small, assert: N <= 1 }]\n";
+
+/// A project next to a directory that is none of its business.
+fn next_to_a_bystander() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let outer = tempfile::tempdir().unwrap();
+    let inner = outer.path().join("p");
+    std::fs::rename(project(COUNTER, COUNTER_CONTRACT).keep(), &inner).unwrap();
+    let bystander = outer.path().join("bystander");
+    std::fs::create_dir(&bystander).unwrap();
+    std::fs::write(bystander.join("keep"), "mine").unwrap();
+    (outer, inner, bystander)
+}
+
+fn untouched(dir: &std::path::Path) -> bool {
+    let names = |d| std::fs::read_dir(d).map(|x| x.count()).unwrap_or(0);
+    names(dir) == 1 && std::fs::read_to_string(dir.join("keep")).is_ok_and(|t| t == "mine")
+}
+
+#[test]
+fn a_contract_name_cannot_lead_out_of_the_output_directory() {
+    if !ready() {
+        return;
+    }
+    let (_outer, p, bystander) = next_to_a_bystander();
+    let c = p.join(".potoca/contracts/small.proof.yaml");
+    let named = format!("{COUNTER_CONTRACT}name: ../../../../bystander\n");
+    std::fs::write(&c, named).unwrap();
+    let (code, out, _) = potoca_in(p.clone(), &["verify"]);
+    assert!(untouched(&bystander), "{out}");
+    assert_eq!(code, 4, "{out}");
+    assert!(out.contains("must be an identifier"), "{out}");
+    // Names taken from file names: this one would be `..`.
+    std::fs::rename(&c, c.with_file_name("...proof.yaml")).unwrap();
+    std::fs::write(c.with_file_name("...proof.yaml"), COUNTER_CONTRACT).unwrap();
+    std::fs::create_dir_all(p.join(".potoca/out/other")).unwrap();
+    let (code, out, _) = potoca_in(p.clone(), &["verify"]);
+    assert_eq!(code, 4, "{out}");
+    assert!(p.join(".potoca/out/other").is_dir());
+}
+
+#[test]
+fn the_output_directory_cannot_leave_the_project() {
+    if !ready() {
+        return;
+    }
+    let (_outer, p, bystander) = next_to_a_bystander();
+    let toml = p.join("potoca.toml");
+    let config = std::fs::read_to_string(&toml).unwrap();
+    for out in ["../bystander", bystander.to_str().unwrap(), "."] {
+        let moved = format!("{config}\n[paths]\noutput = {out:?}\n");
+        std::fs::write(&toml, moved).unwrap();
+        let (code, _, err) = potoca_in(p.clone(), &["verify"]);
+        assert!(untouched(&bystander), "{out}");
+        assert_eq!(code, 3, "{err}");
+        assert!(err.contains("paths.output"), "{err}");
+    }
+    std::fs::write(&toml, config).unwrap();
+    #[cfg(unix)]
+    {
+        let out = p.join(".potoca/out");
+        std::os::unix::fs::symlink(&bystander, &out).unwrap();
+        let (code, shown, err) = potoca_in(p.clone(), &["verify"]);
+        assert!(untouched(&bystander), "{shown}");
+        assert_eq!(code, 4, "{shown}{err}");
+        std::fs::remove_file(&out).unwrap();
+    }
+    let (code, shown, err) = potoca_in(p.clone(), &["verify"]);
+    assert_eq!(code, 0, "{shown}{err}");
+    assert!(p.join(".potoca/out/models/small/Potoca_small.tla").is_file());
+}

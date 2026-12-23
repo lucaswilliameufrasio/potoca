@@ -235,6 +235,8 @@ pub fn load(root: &Path) -> Result<Project, String> {
             config.version
         ));
     }
+    crate::output::check_setting(&config.paths.output)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Project {
         root: root.to_path_buf(),
         config,

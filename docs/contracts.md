@@ -57,7 +57,7 @@ assumptions:                         # recorded in every result, not checked
 | Field | Required | Meaning |
 |---|---|---|
 | `version` | yes | Contract format version. Always `1` for now. |
-| `name` | no | Defaults to the file name without `.proof.yaml`. |
+| `name` | no | An identifier. Defaults to the file name without `.proof.yaml`, which cannot start with a dot. |
 | `description` | no | Free text. |
 | `target.language` | yes | `go` in V0.1. |
 | `target.package` | yes | One Go package, as a `go list` pattern relative to the project root. |

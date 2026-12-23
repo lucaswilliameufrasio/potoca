@@ -146,6 +146,10 @@ timeout_seconds = 180
 # frontend = "/path/to/potoca-go-frontend"
 ```
 
+`paths.output` must be a directory inside the project. Potoca writes and
+deletes only there, does not follow symbolic links on the way, and replaces
+only models it generated itself.
+
 Schema: [`schemas/potoca.schema.json`](../schemas/potoca.schema.json).
 Environment overrides: `POTOCA_HOME`, `POTOCA_TLC_JAR`, `POTOCA_GO_FRONTEND`,
 `NO_COLOR`.

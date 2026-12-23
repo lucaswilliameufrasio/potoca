@@ -8,6 +8,7 @@
 mod config;
 mod conformance;
 mod mutate;
+mod output;
 mod pipeline;
 mod render;
 mod replay;
@@ -246,15 +247,16 @@ fn init(cwd: &Path) -> Result<u8, Failure> {
     if cfg.exists() {
         return Err(usage(format!("{} already exists", cfg.display())));
     }
-    std::fs::write(&cfg, config::TEMPLATE).map_err(|e| tool(e.to_string()))?;
-    let dot = cwd.join(".potoca");
-    std::fs::create_dir_all(dot.join("contracts")).map_err(|e| tool(e.to_string()))?;
-    std::fs::write(dot.join(".gitignore"), "out/\n").map_err(|e| tool(e.to_string()))?;
-    std::fs::write(
-        dot.join("contracts/README.md"),
+    let contracts = output::ensure_dir(cwd, Path::new(".potoca/contracts")).map_err(tool)?;
+    if !output::write_new(&cfg, config::TEMPLATE).map_err(tool)? {
+        return Err(usage(format!("{} already exists", cfg.display())));
+    }
+    output::write_new(&cwd.join(".potoca/.gitignore"), "out/\n").map_err(tool)?;
+    output::write_new(
+        &contracts.join("README.md"),
         "Potoca contracts (`*.proof.yaml`). See https://github.com/lucaswilliameufrasio/potoca/blob/main/docs/contracts.md\n\nTo remove Potoca from this project, delete potoca.toml and .potoca/.\n",
     )
-    .map_err(|e| tool(e.to_string()))?;
+    .map_err(tool)?;
     println!("created potoca.toml and .potoca/ (contracts in .potoca/contracts/)");
     println!("next: write a contract, then run `potoca doctor` and `potoca verify`");
     Ok(0)
@@ -478,29 +480,19 @@ fn results_dir(p: &Project) -> PathBuf {
 }
 
 fn store(p: &Project, results: &[ContractResult]) -> Result<(), Failure> {
-    let dir = results_dir(p);
-    std::fs::create_dir_all(&dir).map_err(|e| tool(e.to_string()))?;
+    let dir = output::dir(p, "results").map_err(tool)?;
     for r in results {
         let text = serde_json::to_string_pretty(r).map_err(|e| tool(e.to_string()))?;
-        atomic_write(&dir.join(format!("{}.json", r.id)), &text)?;
+        output::write(&dir.join(format!("{}.json", r.id)), &text).map_err(tool)?;
     }
     let text = serde_json::to_string_pretty(results).map_err(|e| tool(e.to_string()))?;
-    atomic_write(&p.output_dir().join("last.json"), &text)?;
-    Ok(())
-}
-
-/// Write via a temporary file and rename, so readers and concurrent runs
-/// never see a partial file.
-fn atomic_write(path: &Path, text: &str) -> Result<(), Failure> {
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&tmp, text).map_err(|e| tool(e.to_string()))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        tool(e.to_string())
-    })
+    output::write(&p.output_dir().join("last.json"), &text).map_err(tool)
 }
 
 fn load_results(p: &Project, which: &str) -> Result<Vec<ContractResult>, Failure> {
+    if !which.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(usage(format!("{which:?} is not a result id")));
+    }
     let path = if which == "last" {
         p.output_dir().join("last.json")
     } else {

@@ -17,6 +17,7 @@ use potoca_tlaplus::{PropertyKind, codegen};
 use sha2::{Digest, Sha256};
 
 use crate::config::Project;
+use crate::output::ModelDir;
 use crate::{conformance, replay};
 
 pub const BACKEND: &str = "tlc";
@@ -938,35 +939,17 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
     };
     // Work in a private directory so concurrent runs on the same project do
     // not collide; publish it as models/<name> at the end.
-    let models = env.project.output_dir().join("models");
-    let final_dir = models.join(&r.name);
-    let workdir = models.join(format!(
-        ".{}.{}-{}",
-        r.name,
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
+    let mut place = None;
+    let setup = env.tlc.as_ref().map_err(String::clone).and_then(|tlc| {
+        let dir = ModelDir::new(&env.project, &r.name)?;
+        Ok((tlc, place.insert(dir).work().to_path_buf()))
+    });
 
     match (
-        &env.tlc,
+        &setup,
         codegen::generate(&p.module, r, codegen::Options::default()),
     ) {
-        (Err(e), _) => {
-            properties.push(PropertyResult {
-                name: "backend".into(),
-                origin: "builtin".into(),
-                status: Status::Error,
-                subject: Subject::ExtractedModel,
-                expression: None,
-                message: Some(e.clone()),
-                counterexample: None,
-                replay: None,
-                location: None,
-            });
-        }
+        (Err(e), _) => properties.push(backend_error(e.clone())),
         (_, Err(e)) => {
             // Values TLC cannot represent leave no verdict; anything else
             // the generator refuses is outside what Potoca supports.
@@ -987,8 +970,7 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
                 location: None,
             });
         }
-        (Ok(tlc_cfg), Ok(model)) => {
-            let _ = std::fs::create_dir_all(&workdir);
+        (Ok((tlc_cfg, workdir)), Ok(model)) => {
             let _ = std::fs::write(
                 workdir.join(format!("{}.tla", model.module_name)),
                 &model.tla,
@@ -1007,7 +989,7 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
                 tlc_cfg,
                 p,
                 &model,
-                &workdir,
+                workdir,
                 &mut properties,
                 &mut summary,
             );
@@ -1016,7 +998,7 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
             // every property holds.
             let all_hold = properties.iter().all(|x| x.status.is_success());
             if env.vacuity && r.checks.vacuity && all_hold {
-                vacuity(tlc_cfg, p, &workdir, &mut properties, &mut summary);
+                vacuity(tlc_cfg, p, workdir, &mut properties, &mut summary);
             }
         }
     }
@@ -1049,22 +1031,16 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
         }
     }
 
-    if workdir.exists() {
-        let _ = std::fs::remove_dir_all(&final_dir);
-        if std::fs::rename(&workdir, &final_dir).is_ok() {
+    match place.map(ModelDir::publish) {
+        Some(Ok((from, to))) => {
             // Messages written during the run name the private directory.
-            let (from, to) = (
-                workdir.display().to_string(),
-                final_dir.display().to_string(),
-            );
-            for prop in properties.iter_mut() {
-                if let Some(m) = prop.message.as_mut() {
-                    *m = m.replace(&from, &to);
-                }
+            let (from, to) = (from.display().to_string(), to.display().to_string());
+            for m in properties.iter_mut().filter_map(|x| x.message.as_mut()) {
+                *m = m.replace(&from, &to);
             }
-        } else {
-            let _ = std::fs::remove_dir_all(&workdir);
         }
+        Some(Err(e)) => properties.push(backend_error(e)),
+        None => {}
     }
 
     let mut assumptions = assumptions(p);
@@ -1092,6 +1068,20 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
         assumptions,
         diagnostics,
         inputs,
+    }
+}
+
+fn backend_error(message: String) -> PropertyResult {
+    PropertyResult {
+        name: "backend".into(),
+        origin: "builtin".into(),
+        status: Status::Error,
+        subject: Subject::ExtractedModel,
+        expression: None,
+        message: Some(message),
+        counterexample: None,
+        replay: None,
+        location: None,
     }
 }
 

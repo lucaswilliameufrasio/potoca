@@ -259,7 +259,30 @@ pub fn parse(file: &str, text: &str) -> Result<ContractFile, ContractError> {
             ),
         });
     }
+    let named = match &c.name {
+        Some(name) if is_identifier(name) => Ok(()),
+        Some(name) => Err(format!(
+            "name: {name:?} must be an identifier (letters, digits, underscore)"
+        )),
+        None => check_file_name(&default_name(file)),
+    };
+    named.map_err(|message| ContractError::Invalid {
+        file: file.into(),
+        message,
+    })?;
     Ok(c)
+}
+
+/// The name of a contract names files too: it must be one plain component of
+/// a path.
+pub fn check_file_name(name: &str) -> Result<(), String> {
+    let plain = |c: char| !c.is_control() && !matches!(c, '/' | '\\' | ':');
+    if name.is_empty() || name.starts_with('.') || !name.chars().all(plain) {
+        return Err(format!(
+            "{name:?} cannot name a contract: rename the file, or give the contract a `name`"
+        ));
+    }
+    Ok(())
 }
 
 /// An argument domain after resolution.
@@ -753,6 +776,27 @@ invariants:
         let base = "version: 1\ntarget: {language: go, package: ., type: T}\nactions: [A]\n";
         assert!(parse("c.yaml", &format!("{base}invariant: []\n")).is_err());
         assert!(parse("c.yaml", &base.replace("version: 1", "version: 2")).is_err());
+    }
+
+    #[test]
+    fn names_are_one_plain_path_component() {
+        let base = "version: 1\ntarget: {language: go, package: ., type: T}\nactions: [A]\n";
+        for file in ["c.proof.yaml", "x/late-and-duplicate.proof.yml", "a.b.yaml"] {
+            assert!(parse(file, base).is_ok(), "{file}");
+        }
+        for file in [
+            ".proof.yaml",
+            "..proof.yaml",
+            "...proof.yaml",
+            ".hidden.yaml",
+        ] {
+            assert!(parse(file, base).is_err(), "{file}");
+            assert!(parse(file, &format!("{base}name: Fine_1\n")).is_ok());
+        }
+        for name in ["../x", "/x", "a/b", "..", ".", "''", "a-b", "'a b'", "1a"] {
+            let e = parse("c.yaml", &format!("{base}name: {name}\n")).unwrap_err();
+            assert!(e.to_string().contains("identifier"), "{name}: {e}");
+        }
     }
 
     fn module() -> Module {
