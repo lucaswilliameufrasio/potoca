@@ -20,12 +20,16 @@ pub fn to_sarif(results: &[ContractResult], tool_version: &str) -> Value {
     for r in results {
         for p in &r.properties {
             let rule_id = format!("{}/{}", r.contract, p.name);
-            rules.push(json!({
+            let mut rule = json!({
                 "id": rule_id,
                 "name": p.name,
                 "shortDescription": { "text": p.expression.clone().unwrap_or_else(|| p.name.clone()) },
-                "properties": { "origin": p.origin, "contract_file": r.contract_file },
-            }));
+                "properties": { "origin": p.origin, "contract_file": r.contract_file, "status": p.status },
+            });
+            if let (true, Some(m)) = (p.status.is_success(), &p.message) {
+                rule["fullDescription"] = json!({ "text": m });
+            }
+            rules.push(rule);
             let Some(level) = level(p.status) else {
                 continue;
             };

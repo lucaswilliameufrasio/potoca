@@ -48,7 +48,7 @@ estar legitimamente inconsistente. As propriedades embutidas (`NoPanic`,
 - **Depois de uma condição de corrida** (`NoDataRace` violado), um programa
   Go com data race não tem semântica sequencialmente consistente. As
   propriedades aprovadas passam a cobrir só intercalações sequencialmente
-  consistentes e não aparecem como `MODEL_CHECKED`.
+  consistentes e aparecem como `BOUNDED_VERIFIED`, nunca `MODEL_CHECKED`.
 
 ## Modelo × implementação
 

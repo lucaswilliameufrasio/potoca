@@ -468,6 +468,7 @@ fn check_properties(
                 current = m;
                 auto_bound = Some(bound);
                 summary.auto_bound = auto_bound;
+                summary.exploration.max_calls = auto_bound;
                 success = Status::BoundedVerified;
             }
         }
@@ -489,7 +490,7 @@ fn check_properties(
                     pruned_labels.join(", ")
                 );
                 if let Some(b) = auto_bound {
-                    m.push_str(&format!("; bounded to {b} calls after that violation"));
+                    m.push_str(&format!("; bounded to {b} calls in total"));
                 }
                 parts.push(m);
             }
@@ -587,6 +588,8 @@ fn check_properties(
                 // exploring racy behaviours so their consequences show up.
                 if prop.tla_name == "NoDataRace" {
                     raced = true;
+                    // What Go does beyond those interleavings is unknown.
+                    success = Status::BoundedVerified;
                 } else {
                     pruned.push(prop.tla_name.clone());
                     pruned_labels.push(match &prop.kind {
@@ -1061,6 +1064,13 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
     }
 
     let mut assumptions = assumptions(p);
+    if summary.auto_bound.is_none() && properties.iter().any(PropertyResult::is_data_race) {
+        for a in &mut assumptions {
+            if a.starts_with("Exploration is exhaustive") {
+                *a = "Exploration covers every sequentially consistent interleaving. The code has a data race, so Go may do more than that.".into();
+            }
+        }
+    }
     if let Some(n) = summary.auto_bound {
         assumptions.retain(|a| !a.starts_with("Exploration is exhaustive"));
         assumptions.push(format!(

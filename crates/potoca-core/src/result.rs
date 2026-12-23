@@ -14,7 +14,8 @@ pub enum Status {
     /// Every reachable state of the finite model was explored and satisfies
     /// the property.
     ModelChecked,
-    /// The property holds for every behaviour up to the stated bound.
+    /// The property holds for every behaviour up to the stated bound, or for
+    /// every sequentially consistent one if the code has a data race.
     BoundedVerified,
     /// The property held on sampled executions only.
     PropertyTested,
@@ -195,12 +196,21 @@ pub struct PropertyResult {
     pub location: Option<SourceLocation>,
 }
 
+impl PropertyResult {
+    /// A race was found. The other verdicts then cover sequentially
+    /// consistent interleavings only.
+    pub fn is_data_race(&self) -> bool {
+        self.origin == "builtin" && self.name == "NoDataRace" && self.status == Status::Violated
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Exploration {
     pub states_generated: Option<u64>,
     pub distinct_states: Option<u64>,
     pub depth: Option<u64>,
-    /// Bound on the number of calls, when the run was bounded.
+    /// Bound on the number of calls, when the run was bounded by the contract
+    /// or by Potoca after a violation.
     pub max_calls: Option<u32>,
     /// Longest slice explored, when some behaviour needed a longer one.
     #[serde(default, skip_serializing_if = "Option::is_none")]

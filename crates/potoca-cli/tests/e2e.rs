@@ -9,6 +9,9 @@ use std::process::Command;
 use assert_cmd::cargo::cargo_bin_cmd;
 use serde_json::Value;
 
+#[path = "e2e/honesty.rs"]
+mod honesty;
+
 fn examples() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/tickets")
 }
