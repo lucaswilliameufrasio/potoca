@@ -22,6 +22,14 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Invalid flags exit with 3, as documented, not with 2 ("no verdict").
+- `potoca doctor` fails outside a project, when `go version` fails, when the
+  TLC jar cannot be read and when a required sandbox is missing.
+- `execution.conformance_samples` is at most 10,000 and
+  `execution.timeout_seconds` at most 3,600; more is a configuration error.
+- `potoca contracts diff <contract>` ignores the deletion of other contracts,
+  and accepts the name or path of a deleted one.
+- `potoca check --format json` lists the notes about the code too.
 - Contracts: names of built-in properties (`NoPanic`, `Conformance`, ...) are
   reserved, unknown keys inside an action are errors, and a parameter called
   `result` or `self` cannot be read in two ways.
@@ -36,6 +44,17 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Properties that hold next to a data race are `BOUNDED_VERIFIED`, never
+  `MODEL_CHECKED`. A run that Potoca bounded after a violation has
+  `exploration.max_calls` and is not printed as exhaustive.
+- `potoca verify --changed` never reuses a result with a tool error, and its
+  key covers Java.
+- `potoca check --format sarif` writes SARIF, and `check` shows the fields
+  that are not modelled.
+- Contract paths are relative to the directory given with `-C`.
+- Conformance compares panics whose message starts with `sync:`.
+- An overflow with integer literals next to the limit, and a false warning
+  about conditions with `old(..)`.
 - `potoca verify --changed --exec` showed the stored replay or differential
   test as if it had just run. Both run again.
 - Properties called `WithinBound`, methods called `idle`, `panicked` or `cut`,

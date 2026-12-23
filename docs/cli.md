@@ -220,7 +220,7 @@ Environment: `POTOCA_HOME`, `POTOCA_TLC_JAR`, `POTOCA_GO_FRONTEND`,
 The keys `go.frontend`, `backends.tlc.java` and `backends.tlc.jar` name
 programs to run (relative to the project). `potoca.toml` belongs to the
 repository under analysis, so Potoca refuses to run while one of them is set.
-Set the environment variable instead, or pass `--trust-project-tools` for a
+Remove it and set the environment variable, or pass `--trust-project-tools` for a
 repository you trust.
 
 ## CI usage
