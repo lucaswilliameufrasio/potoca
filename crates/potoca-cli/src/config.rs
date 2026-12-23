@@ -213,7 +213,7 @@ impl Project {
         ];
         if let Some((key, _, var)) = named.iter().find(|(_, v, _)| v.is_some() && !trusted) {
             return Err(format!(
-                "{CONFIG_FILE} sets {key}, a program that comes from the analysed repository: set {var} in your environment instead, or pass --trust-project-tools if you trust this repository"
+                "{CONFIG_FILE} sets {key}, a program that comes from the analysed repository: remove it and set {var} in your environment, or pass --trust-project-tools if you trust this repository"
             ));
         }
         let path = |v: &Option<String>| v.as_ref().map(|v| self.root.join(v));

@@ -387,3 +387,13 @@ fn a_diff_is_about_the_selected_contracts() {
     assert_eq!(code, 4, "{err}");
     assert!(err.contains("git"), "{err}");
 }
+
+#[test]
+fn a_refused_program_says_what_to_remove() {
+    let dir = project(COUNTER, COUNTER_CONTRACT);
+    let text = "version = 1\n[backends.tlc]\njar = \"x.jar\"\n";
+    std::fs::write(dir.path().join("potoca.toml"), text).unwrap();
+    let (code, _, err) = potoca_in(dir.path().into(), &["verify"]);
+    assert_eq!(code, 3);
+    assert!(err.contains("remove it"), "{err}");
+}
