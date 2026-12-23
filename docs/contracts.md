@@ -62,7 +62,7 @@ assumptions:                         # recorded in every result, not checked
 | `target.language` | yes | `go` or `rust`. |
 | `target.package` | yes | Go: one package, as a `go list` pattern relative to the project root. Rust: a module path such as `correct::inventory`. |
 | `target.type` | yes | Struct type. Go pointer-receiver methods, or Rust `&self` / `&mut self` methods, are the actions. |
-| `initial` | no | Initial field values: integers, booleans, strings, lists (for arrays and slices) or mappings (for structs, `Quota: { Tier: gold, Max: 2 }`, and for maps, `Stock: { a: 1 }`). Unlisted fields start at Go's zero value, as they would after `var x T`. Rust starts at the type's zero value. |
+| `initial` | no | Initial field values: integers, booleans, strings, lists (for arrays and slices) or mappings (for structs, `Quota: { Tier: gold, Max: 2 }`, and for maps, `Stock: { a: 1 }`). A Rust enum field also accepts a variant name, qualified as `Hue::Blue` when the bare name is ambiguous. Unlisted fields start at Go's zero value, as they would after `var x T`. Rust starts at zero, except a derived enum `Default`; a discriminant the enum does not declare is refused, and so is an omitted enum field that has no zero discriminant. |
 | `actions` | yes | Methods clients can call. A bare name, or `{name, params}`. |
 | `actions[].params.<p>.range` | | `[lo, hi]`, both inclusive. |
 | `actions[].params.<p>.values` | | An explicit list of values. |

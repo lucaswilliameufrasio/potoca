@@ -35,7 +35,8 @@ it under `$POTOCA_HOME` (default `$XDG_DATA_HOME/potoca` or
 
 Scans type-checked Go packages (default `./...`) with deterministic heuristics
 and reports stateful types worth verifying. Nothing in the analysed project
-executes (`CGO_ENABLED=0`, `GOTOOLCHAIN=local`).
+executes (`CGO_ENABLED=0`, `GOTOOLCHAIN=local`). A Rust project is refused:
+`discover` analyses Go only.
 
 Each candidate reports its `file:line`, matched categories (`state_machine`,
 `mutex`, `counter_stock`, `time_expiry`, `idempotency`, `retry`, `money`), the
@@ -57,7 +58,8 @@ project. Reports name packages from the root, as contracts do.
 Generates an **unreviewed draft contract** with candidate invariants derived
 deterministically from the extracted IR, then checks every candidate with TLC
 for truth and vacuity where today's subset allows it. Nothing in the analysed
-project executes (`CGO_ENABLED=0`, `GOTOOLCHAIN=local`).
+project executes (`CGO_ENABLED=0`, `GOTOOLCHAIN=local`). A Rust project is
+refused: `suggest` analyses Go only.
 
 Drafts are marked with `draft: true` and a warning banner, stored apart from
 approved contracts under `.potoca/suggestions/<slug>.draft.yaml`, never

@@ -139,6 +139,8 @@ struct Flatten {
     /// Outer fields that sit beside a mutex field.
     outer: BTreeMap<usize, String>,
     inner_name: Option<String>,
+    /// The state type or the mutex payload implements `Drop`.
+    custom_drop: bool,
 }
 
 fn state_fields(
@@ -157,7 +159,9 @@ fn state_fields(
         data: BTreeMap::new(),
         outer: BTreeMap::new(),
         inner_name: None,
+        custom_drop: has_drop_impl(def),
     };
+    note_hand_written_default(def, dir, diags);
     let raw = variant.fields();
     let mut mutex_inner: Option<(usize, AdtDef, String)> = None;
     for (i, f) in raw.iter().enumerate() {
@@ -174,6 +178,10 @@ fn state_fields(
                 ));
                 continue;
             }
+            if has_drop_impl(inner) {
+                flatten.custom_drop = true;
+            }
+            note_hand_written_default(inner, dir, diags);
             mutex_inner = Some((i, inner, f.name.clone()));
         }
     }
@@ -308,6 +316,16 @@ fn translate_method(
         defers_effects: false,
         unordered_reads: vec![],
     };
+    if flatten.custom_drop {
+        let msg = "Drop on the state type or the mutex payload is not modelled".to_string();
+        diags.push(diag(
+            "rust.unsupported.construct",
+            msg.clone(),
+            span.clone(),
+            Some(name.into()),
+        ));
+        return unsupported(msg, diags);
+    }
     if let Some(body) = item.body() {
         let ret = body.locals()[0].ty;
         if is_result_unit(ret)
@@ -1059,6 +1077,13 @@ impl<'a> Translator<'a> {
         if is_std_partial_eq(def) {
             if args.len() != 2 {
                 return Err("PartialEq call with unexpected arity".into());
+            }
+            let compared = operand_peeled_ty(self.body.locals(), &args[0])?;
+            if !partial_eq_is_derived(compared, &self.req.dir) {
+                return Err(format!(
+                    "PartialEq for {} is not the derived implementation; == and != are modelled only for derived PartialEq",
+                    ty_text(compared)
+                ));
             }
             let l = self.deref_operand(&args[0], instrs, &span)?;
             let r = self.deref_operand(&args[1], instrs, &span)?;
@@ -2581,7 +2606,7 @@ fn collect_enums_and_errors_in(
             });
             owners.entry(v.name()).or_default().push(name.clone());
         }
-        if let Some(discr) = default_discriminant(def) {
+        if let Some(discr) = default_discriminant(def, dir) {
             let key = format!("default::{name}");
             if !constants.iter().any(|c| c.name == key) {
                 constants.push(Constant {
@@ -3438,7 +3463,7 @@ fn rvalue_text(rv: &Rvalue) -> String {
     }
 }
 
-fn default_discriminant(def: AdtDef) -> Option<i128> {
+fn default_discriminant(def: AdtDef, dir: &Path) -> Option<i128> {
     for imp in all_trait_impls() {
         let trait_ref = imp.trait_impl().value;
         if path_last(&trait_ref.def_id.name()) != "Default" {
@@ -3449,6 +3474,11 @@ fn default_discriminant(def: AdtDef) -> Option<i128> {
         }
         let self_ty = trait_ref.self_ty();
         if adt_of(self_ty) != Some(def) {
+            continue;
+        }
+        // A hand-written Default is not the language default. The contract
+        // starts omitted enum fields at a derived Default, or refuses them.
+        if impl_is_hand_written(imp, dir, "Default") {
             continue;
         }
         for item in imp.associated_items() {
@@ -3656,6 +3686,98 @@ fn is_std_partial_eq(def: FnDef) -> bool {
 
 fn is_std_partial_ne(def: FnDef) -> bool {
     is_std_partial_eq(def) && path_last(&def.name()) == "ne"
+}
+
+fn operand_peeled_ty(locals: &[rustc_public::mir::LocalDecl], op: &Operand) -> Result<Ty, String> {
+    let ty = op.ty(locals).map_err(|e| format!("operand type: {e}"))?;
+    Ok(peel_refs(ty))
+}
+
+/// `==` and `!=` are discriminant or primitive equality only when the
+/// compiler derived `PartialEq`. `#[derive(PartialEq)]` also implements
+/// `StructuralPartialEq`; a hand-written impl does not.
+fn partial_eq_is_derived(ty: Ty, dir: &Path) -> bool {
+    match ty.kind().rigid() {
+        Some(RigidTy::Bool | RigidTy::Int(_) | RigidTy::Uint(_)) => true,
+        Some(RigidTy::Adt(def, _)) => {
+            implements_structural_peq(ty) && partial_eq_impl_is_derived(*def, dir)
+        }
+        _ => false,
+    }
+}
+
+fn implements_structural_peq(ty: Ty) -> bool {
+    all_trait_impls().into_iter().any(|imp| {
+        let trait_ref = imp.trait_impl().value;
+        path_last(&trait_ref.def_id.name()) == "StructuralPartialEq" && trait_ref.self_ty() == ty
+    })
+}
+
+fn partial_eq_impl_is_derived(def: AdtDef, dir: &Path) -> bool {
+    let mut found = false;
+    for imp in all_trait_impls() {
+        let trait_ref = imp.trait_impl().value;
+        if path_last(&trait_ref.def_id.name()) != "PartialEq" {
+            continue;
+        }
+        if adt_of(trait_ref.self_ty()) != Some(def) {
+            continue;
+        }
+        found = true;
+        if impl_is_hand_written(imp, dir, "PartialEq") {
+            return false;
+        }
+    }
+    found
+}
+
+fn has_drop_impl(def: AdtDef) -> bool {
+    all_trait_impls().into_iter().any(|imp| {
+        let trait_ref = imp.trait_impl().value;
+        path_last(&trait_ref.def_id.name()) == "Drop"
+            && is_std_crate(trait_ref.def_id)
+            && adt_of(trait_ref.self_ty()) == Some(def)
+    })
+}
+
+fn note_hand_written_default(def: AdtDef, dir: &Path, diags: &mut Vec<Diagnostic>) {
+    for imp in all_trait_impls() {
+        let trait_ref = imp.trait_impl().value;
+        if path_last(&trait_ref.def_id.name()) != "Default" || !is_std_crate(trait_ref.def_id) {
+            continue;
+        }
+        if adt_of(trait_ref.self_ty()) != Some(def) {
+            continue;
+        }
+        if impl_is_hand_written(imp, dir, "Default") {
+            diags.push(Diagnostic {
+                code: "rust.default.handwritten".into(),
+                severity: Severity::Note,
+                message: format!(
+                    "{} has a hand-written Default; omitted initial fields do not start from Default::default()",
+                    short_name(&def.name())
+                ),
+                span: span_of(def.span(), dir),
+                procedure: None,
+            });
+        }
+    }
+}
+
+/// A derived impl is attributed to the `derive` attribute. A hand-written
+/// impl's span covers the `impl Trait for Type` item in the crate source.
+fn impl_is_hand_written(imp: rustc_public::ty::ImplDef, dir: &Path, trait_name: &str) -> bool {
+    let span = span_of(imp.span(), dir);
+    if span.file.is_empty() || span.line == 0 {
+        return true;
+    }
+    let Ok(text) = std::fs::read_to_string(dir.join(&span.file)) else {
+        return true;
+    };
+    let Some(line) = text.lines().nth(span.line.saturating_sub(1) as usize) else {
+        return true;
+    };
+    line.contains("impl") && line.contains(trait_name)
 }
 
 fn is_std_arguments_from_str(def: FnDef) -> bool {

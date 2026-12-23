@@ -2363,6 +2363,8 @@ func (d *Dup) Inc() {
             !outside.path().join("out.draft.yaml").exists(),
             "draft must NOT escape project via symlink"
         );
+    }
+}
 
 fn crate_fingerprint(dir: &std::path::Path) -> String {
     use std::collections::BTreeMap;
@@ -3907,4 +3909,229 @@ impl Bin {
         "{}",
         rs[0]
     );
+}
+
+/// A hand-written PartialEq that always returns true is not discriminant equality.
+/// The compiled method stores 1; modelling `==` as discriminants would store 2.
+#[test]
+fn rust_hand_written_partial_eq_is_not_discriminant_equality() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Debug, Clone, Copy, Default)]
+pub enum Shade { #[default] A, B }
+impl PartialEq for Shade {
+    fn eq(&self, _other: &Shade) -> bool { true }
+}
+#[derive(Debug, Default)]
+pub struct Beacon { pub lit: i64, pub shade: Shade }
+impl Beacon {
+    pub fn mark(&mut self) {
+        self.shade = Shade::A;
+        self.lit = if self.shade == Shade::B { 1 } else { 2 };
+    }
+}
+"#;
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Beacon }\ninitial: { lit: 0, shade: 0 }\nactions:\n  - name: mark\n    ensures: [{ name: R, assert: \"lit == 2\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify"]);
+    assert_ne!(
+        rs[0]["status"], "BOUNDED_VERIFIED",
+        "hand-written PartialEq must not pass as discriminant equality: {}",
+        rs[0]
+    );
+    assert_ne!(rs[0]["status"], "MODEL_CHECKED", "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "UNSUPPORTED", "{}", rs[0]);
+    assert_ne!(code, 0, "{}", rs[0]);
+    let text = rs[0].to_string();
+    assert!(
+        text.contains("PartialEq") || text.contains("derived"),
+        "{text}"
+    );
+
+    let derived = r#"
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Shade { #[default] A, B }
+#[derive(Debug, Default)]
+pub struct Beacon { pub lit: i64, pub shade: Shade }
+impl Beacon {
+    pub fn mark(&mut self) {
+        self.shade = Shade::A;
+        self.lit = if self.shade == Shade::B { 1 } else { 2 };
+    }
+}
+"#;
+    let dir = rust_project(
+        derived,
+        "version: 1\ntarget: { language: rust, package: ., type: Beacon }\ninitial: { lit: 0, shade: 0 }\nactions:\n  - name: mark\n    ensures: [{ name: R, assert: \"lit == 2\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+}
+
+/// An enum whose discriminants are -2 and 5 has no zero value.
+#[test]
+fn rust_enum_without_zero_discriminant_rejects_a_missing_or_invalid_initial() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[repr(i8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level { Lo = -2, Hi = 5 }
+#[derive(Debug)]
+pub struct Gauge { pub n: i64, pub level: Level }
+impl Gauge {
+    pub fn hold(&mut self) { self.n += 0; }
+}
+"#;
+    let omitted = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Gauge }\nactions: [hold]\ninvariants: [{ name: Z, assert: \"n == 0\" }]\nchecks: { vacuity: false }\n",
+    );
+    let (_code, out, err) = potoca_in(omitted.path().into(), &["check"]);
+    let text = format!("{out}{err}");
+    assert!(
+        text.contains("initial") && (text.contains("level") || text.contains("Level")),
+        "omitted initial must be refused: {text}"
+    );
+    assert!(!text.contains("BOUNDED_VERIFIED"), "{text}");
+    assert!(!text.starts_with("ok"), "{text}");
+
+    let zero = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Gauge }\ninitial: { level: 0 }\nactions: [hold]\ninvariants: [{ name: Z, assert: \"n == 0\" }]\nchecks: { vacuity: false }\n",
+    );
+    let (_code, out, err) = potoca_in(zero.path().into(), &["check"]);
+    let text = format!("{out}{err}");
+    assert!(
+        text.contains('0')
+            && (text.contains("Level") || text.contains("discriminant") || text.contains("level")),
+        "discriminant 0 must be refused: {text}"
+    );
+
+    let named = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Gauge }\ninitial: { level: Hi }\nactions: [hold]\ninvariants: [{ name: Z, assert: \"n == 0\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(named.path().into(), &["verify"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+}
+
+/// Omitting initial must not silently ignore a hand-written Default.
+#[test]
+fn rust_omitted_initial_warns_when_default_is_hand_written() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Debug)]
+pub struct Lantern { pub lit: i64, pub wick: i64 }
+impl Default for Lantern {
+    fn default() -> Self { Lantern { lit: 5, wick: 2 } }
+}
+impl Lantern {
+    pub fn hold(&mut self) { self.lit += 0; }
+}
+"#;
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Lantern }\nactions: [hold]\ninvariants: [{ name: Z, assert: \"lit == 0\" }]\nchecks: { vacuity: false }\n",
+    );
+    let (_code, out, err) = potoca_in(dir.path().into(), &["check"]);
+    let text = format!("{out}{err}");
+    assert!(
+        text.contains("Default::default") || text.contains("Default"),
+        "missing warning about Default: {text}"
+    );
+    assert!(text.contains("lit") && text.contains("wick"), "{text}");
+}
+
+/// `initial` accepts a variant name, and a qualified name when the bare name is ambiguous.
+#[test]
+fn rust_initial_accepts_enum_variant_names() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Shade { #[default] A, B }
+#[derive(Debug, Default)]
+pub struct Beacon { pub shade: Shade }
+impl Beacon {
+    pub fn hold(&mut self) { self.shade = Shade::A; }
+}
+"#;
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Beacon }\ninitial: { shade: B }\nactions:\n  - name: hold\n    ensures: [{ name: R, assert: \"shade == A\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+
+    let ambig = r#"
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Shade { #[default] A, Blue }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tone { #[default] Blue, Red }
+#[derive(Debug, Default)]
+pub struct Beacon { pub shade: Shade, pub tone: Tone }
+impl Beacon {
+    pub fn hold(&mut self) { self.shade = Shade::A; }
+}
+"#;
+    let bare = rust_project(
+        ambig,
+        "version: 1\ntarget: { language: rust, package: ., type: Beacon }\ninitial: { shade: Blue, tone: Tone::Blue }\nactions: [hold]\nchecks: { vacuity: false }\n",
+    );
+    let (_code, out, err) = potoca_in(bare.path().into(), &["check"]);
+    let text = format!("{out}{err}");
+    assert!(
+        text.contains("Shade::Blue") || text.contains("ambiguous"),
+        "bare ambiguous variant must be refused: {text}"
+    );
+    assert!(!text.starts_with("ok"), "{text}");
+
+    let qualified = rust_project(
+        ambig,
+        "version: 1\ntarget: { language: rust, package: ., type: Beacon }\ninitial: { shade: Shade::Blue, tone: Tone::Blue }\nactions:\n  - name: hold\n    ensures: [{ name: R, assert: \"shade == A\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(qualified.path().into(), &["verify"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+}
+
+/// discover and suggest analyse Go only. A Rust project gets a clear refusal.
+#[test]
+fn rust_discover_and_suggest_are_refused() {
+    if !ready_rust() {
+        return;
+    }
+    let dir = rust_project(
+        "#[derive(Default)]\npub struct Cell { pub n: i64 }\nimpl Cell { pub fn nop(&mut self) {} }\n",
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions: [nop]\nchecks: { vacuity: false }\n",
+    );
+    let (code, out, err) = potoca_in(dir.path().into(), &["discover"]);
+    let text = format!("{out}{err}");
+    assert_ne!(code, 0, "{text}");
+    assert!(
+        text.to_lowercase().contains("rust") && text.to_lowercase().contains("go"),
+        "{text}"
+    );
+    assert!(!text.contains("potoca-go-frontend"), "{text}");
+
+    let (code, out, err) = potoca_in(dir.path().into(), &["suggest", "Cell"]);
+    let text = format!("{out}{err}");
+    assert_ne!(code, 0, "{text}");
+    assert!(
+        text.to_lowercase().contains("rust") && text.to_lowercase().contains("go"),
+        "{text}"
+    );
+    assert!(!text.contains("potoca-go-frontend"), "{text}");
 }

@@ -266,6 +266,9 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
     })?;
     if parsed.target.language == "rust" {
         apply_rust_enum_defaults(&parsed, &module, &mut resolved);
+        check_rust_enum_initials(&parsed, &module, &resolved)
+            .map_err(|e| fail(Status::Error, &name, &target, e, diags.clone()))?;
+        warn_hand_written_default(&parsed, &module, &mut resolved);
     }
     if resolved.callers > 1 {
         let unordered = unordered_reads(&module, &actions);
@@ -309,6 +312,78 @@ fn describe_domain(d: &potoca_contracts::Domain) -> String {
         s.push_str(&format!(" on monotonic clock `{c}`"));
     }
     s
+}
+
+fn check_rust_enum_initials(
+    parsed: &ContractFile,
+    module: &Module,
+    resolved: &Resolved,
+) -> Result<(), String> {
+    for field in &module.state.fields {
+        let FieldKind::Data {
+            ty: Type::Int {
+                name: Some(enum_name),
+                ..
+            },
+        } = &field.kind
+        else {
+            continue;
+        };
+        let mut valid = Vec::new();
+        for constant in &module.constants {
+            if constant.name.starts_with(&format!("{enum_name}::"))
+                && let Value::Int(v) = constant.value
+                && !valid.contains(&v)
+            {
+                valid.push(v);
+            }
+        }
+        if valid.is_empty() {
+            continue;
+        }
+        let Some(Value::Int(v)) = resolved.initial.get(&field.name) else {
+            continue;
+        };
+        if valid.contains(v) {
+            continue;
+        }
+        if parsed.initial.contains_key(&field.name) {
+            return Err(format!(
+                "initial.{}: {v} is not a discriminant of {enum_name}; write a variant name such as {enum_name}::Variant or a declared discriminant",
+                field.name
+            ));
+        }
+        return Err(format!(
+            "initial.{} is required: {enum_name} has no zero discriminant, and the model does not invent one",
+            field.name
+        ));
+    }
+    Ok(())
+}
+
+fn warn_hand_written_default(parsed: &ContractFile, module: &Module, resolved: &mut Resolved) {
+    let custom = module
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "rust.default.handwritten");
+    if !custom {
+        return;
+    }
+    let omitted: Vec<&str> = module
+        .state
+        .fields
+        .iter()
+        .filter(|f| matches!(f.kind, FieldKind::Data { .. }))
+        .filter(|f| !parsed.initial.contains_key(&f.name))
+        .map(|f| f.name.as_str())
+        .collect();
+    if omitted.is_empty() {
+        return;
+    }
+    resolved.assumptions.push(format!(
+        "The model does not start from Default::default(); omitted fields start at zero: {}.",
+        omitted.join(", ")
+    ));
 }
 
 fn apply_rust_enum_defaults(parsed: &ContractFile, module: &Module, resolved: &mut Resolved) {

@@ -132,6 +132,15 @@ Replay builds the state with `Default` and then writes every modelled field.
 The target type, and the mutex payload when there is one, must implement
 `Default`. Replay itself needs `--exec`.
 
+The model does not start from `Default::default()`. Fields missing from
+`initial` start at zero, except an enum field whose enum has a derived
+`Default`: that field starts at the derived default. If the state type or the
+mutex payload has a hand-written `Default` and the contract omits a field,
+Potoca warns and names the omitted fields. An enum field whose discriminants
+do not include 0 needs an explicit `initial` value. `initial` accepts the
+discriminant or the variant name (`Blue`, or `Hue::Blue` when the bare name
+belongs to more than one enum).
+
 Const evaluation is therefore not a way to start a program. A crate that
 panics or loops in const evaluation can still deny a verdict.
 
@@ -139,7 +148,8 @@ panics or loops in const evaluation can still deny a verdict.
 
 | Construct | Diagnostic |
 |---|---|
-| Calls to other functions or methods, except the modelled mutex lock/unlock, `wrapping_*`, `drop` of a modelled guard, and fieldless `PartialEq` | `rust.unsupported.construct` |
+| Calls to other functions or methods, except the modelled mutex lock/unlock, `wrapping_*`, `drop` of a modelled guard, and `PartialEq` only when that impl is derived | `rust.unsupported.construct` |
+| Hand-written `PartialEq`, `Drop` on the state type or the mutex payload, and `Clone`, `Deref` or `Ord` impls other than the modelled standard ones | `rust.unsupported.construct` |
 | `match` with a guard, range patterns, labelled loops, `loop` that yields a value, `for` over a range, bitwise `&` `\|` `^` `<<`, `min`/`max`/`abs` | `rust.unsupported.construct` |
 | Whole local-array indexing, references other than the modelled receiver and mutex guard | `rust.unsupported.construct` |
 | `Option`, `checked_*`, `saturating_*`, slices, `Vec`, `String`, maps, nested structs other than the flattened mutex payload | `rust.unsupported.construct`, `rust.unmodelled.field` |
@@ -148,6 +158,8 @@ panics or loops in const evaluation can still deny a verdict.
 | `build.rs`, `package.build`, proc-macros, dependencies | refused unless `--exec` is passed |
 | `include!`, `include_str!`, `include_bytes!`, `env!`, `option_env!` | refused |
 | A bare enum variant name declared by two state enums | `rust.ambiguous.constant` |
+| An omitted `initial` for an enum field whose discriminants do not include 0 and that has no derived `Default` | contract error: `initial` is required |
+| An `initial` discriminant that the enum does not declare | contract error |
 | `rust-toolchain.toml`, Cargo `rustc-wrapper` / `runner` / `linker` / `build.rustc` / `[env] RUSTC_WRAPPER` / linker `rustflags` / `include` | refused unless `--trust-project-tools` |
 
 A field of an unsupported type is reported, and a method that touches it is

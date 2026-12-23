@@ -554,6 +554,17 @@ fn fingerprint(file: Option<&Path>) -> String {
         .unwrap_or_else(|| "none".into())
 }
 
+fn refuse_rust_discovery(p: &Project, command: &str) -> Result<(), Failure> {
+    let rust_contract = project_needs_language(p, "rust");
+    let cargo_only = p.root.join("Cargo.toml").is_file() && !p.root.join("go.mod").is_file();
+    if rust_contract || cargo_only {
+        return Err(usage(format!(
+            "potoca {command} analyses Go projects only; this project is Rust"
+        )));
+    }
+    Ok(())
+}
+
 fn project_needs_language(p: &Project, language: &str) -> bool {
     let Ok(files) = p.contract_files() else {
         return language == "go";
@@ -929,6 +940,13 @@ fn check(cwd: &Path, trust: bool, contracts: &[String], format: Format) -> Resul
                         prep.resolved.invariants.len()
                     );
                 }
+                if format == Format::Human {
+                    for assumption in &prep.resolved.assumptions {
+                        if assumption.contains("Default::default") {
+                            println!("  warning {assumption}");
+                        }
+                    }
+                }
                 report.push(serde_json::json!({"contract": prep.rel, "status": "OK", "diagnostics": diagnostics}));
                 diagnostics
             }
@@ -975,6 +993,7 @@ fn run_discover(
         }
     }
     let p = project_or_cwd(cwd)?;
+    refuse_rust_discovery(&p, "discover")?;
     let programs = p.programs(trust).map_err(usage)?;
     let frontend = potoca_go::locate_frontend(programs.frontend.as_deref())
         .map(|b| potoca_go::Frontend::new(b, Duration::from_secs(p.config.go.timeout_seconds)))
@@ -1015,6 +1034,7 @@ fn run_suggest(
     timeout: Option<u64>,
 ) -> Result<u8, Failure> {
     let p = project_or_cwd(cwd)?;
+    refuse_rust_discovery(&p, "suggest")?;
     // Never execute analysed project code during suggest, regardless of potoca.toml.
     let env = make_env(&p, trust, false, false, true, timeout)?;
     let out = suggest::run(&env, &opts).map_err(|e| match e {
