@@ -2398,7 +2398,7 @@ fn rust_buggy_inventory_is_violated_and_confirmed() {
         return;
     }
     let before = crate_fingerprint(&rust_examples());
-    let (code, rs) = json_in(rust_examples(), &["verify", "inventory-buggy"]);
+    let (code, rs) = json_in(rust_examples(), &["verify", "inventory-buggy", "--exec"]);
     assert_eq!(code, 1);
     let r = &rs[0];
     assert_eq!(r["status"], "VIOLATED");
@@ -2418,7 +2418,10 @@ fn rust_correct_inventory_is_model_checked_and_conforms() {
     if !ready_rust() {
         return;
     }
-    let (code, rs) = json_in(rust_examples(), &["verify", "inventory", "--conformance"]);
+    let (code, rs) = json_in(
+        rust_examples(),
+        &["verify", "inventory", "--exec", "--conformance"],
+    );
     let r = &rs[0];
     assert_eq!(code, 0, "{r}");
     assert_eq!(r["status"], "MODEL_CHECKED");
@@ -2442,7 +2445,7 @@ fn rust_payment_variants_match_the_go_verdicts() {
         ("payment-buggy", "payment-buggy", "VIOLATED"),
     ] {
         let (_, go) = json(&["verify", go_name]);
-        let (_, rust) = json_in(rust_examples(), &["verify", rust_name]);
+        let (_, rust) = json_in(rust_examples(), &["verify", rust_name, "--exec"]);
         assert_eq!(go[0]["status"], want, "go {go_name}");
         assert_eq!(rust[0]["status"], want, "rust {rust_name}");
     }
@@ -2458,11 +2461,7 @@ fn rust_project(src: &str, contract: &str) -> tempfile::TempDir {
     )
     .unwrap();
     std::fs::write(dir.path().join("src/lib.rs"), src).unwrap();
-    std::fs::write(
-        dir.path().join("potoca.toml"),
-        "version = 1\n[execution]\nallow = true\n",
-    )
-    .unwrap();
+    std::fs::write(dir.path().join("potoca.toml"), "version = 1\n").unwrap();
     std::fs::write(
         dir.path().join(".potoca/contracts/small.proof.yaml"),
         contract,
@@ -3336,4 +3335,576 @@ impl S {
     assert!(!text.contains("RigidTy"), "{text}");
     assert!(!text.contains("Ty {"), "{text}");
     assert!(!text.contains("/tmp/"), "{text}");
+}
+
+fn rust_project_files(files: &[(&str, &str)], contract: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".potoca/contracts")).unwrap();
+    for (rel, body) in files {
+        let path = dir.path().join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, body).unwrap();
+    }
+    std::fs::write(
+        dir.path().join(".potoca/contracts/case.proof.yaml"),
+        contract,
+    )
+    .unwrap();
+    if !dir.path().join("potoca.toml").exists() {
+        std::fs::write(dir.path().join("potoca.toml"), "version = 1\n").unwrap();
+    }
+    dir
+}
+
+/// Package `stock` must not verify the sibling module `stock_buggy`.
+#[test]
+fn rust_module_path_matches_whole_segments() {
+    if !ready_rust() {
+        return;
+    }
+    let dir = rust_project_files(
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"paths\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n",
+            ),
+            ("src/lib.rs", "pub mod stock;\npub mod stock_buggy;\n"),
+            (
+                "src/stock.rs",
+                "#[derive(Default)]\npub struct Bin { pub n: i64 }\nimpl Bin { pub fn set(&mut self) { self.n = 2; } }\n",
+            ),
+            (
+                "src/stock_buggy.rs",
+                "#[derive(Default)]\npub struct Bin { pub n: i64 }\nimpl Bin { pub fn set(&mut self) { self.n = 1; } }\n",
+            ),
+        ],
+        "version: 1\ntarget: { language: rust, package: stock, type: Bin }\nactions:\n  - name: set\n    ensures: [{ name: R, assert: \"n == 1\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (_code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_ne!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+    assert_ne!(rs[0]["status"], "MODEL_CHECKED", "{}", rs[0]);
+}
+
+/// Default features must select the same branch Cargo compiles.
+#[test]
+fn rust_default_features_match_the_cargo_build() {
+    if !ready_rust() {
+        return;
+    }
+    let dir = rust_project_files(
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"featcrate\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[features]\ndefault = [\"bug\"]\nbug = []\n[dependencies]\n\n[workspace]\n",
+            ),
+            (
+                "src/lib.rs",
+                "#[derive(Default)]\npub struct Cell { pub n: i64 }\nimpl Cell {\n    pub fn mark(&mut self) { self.n = if cfg!(feature = \"bug\") { 666 } else { 1 }; }\n}\n",
+            ),
+        ],
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: mark\n    ensures: [{ name: R, assert: \"n == 1\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 1, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "VIOLATED", "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "R")["replay"]["outcome"], "confirmed");
+}
+
+/// A crate-local `wrapping_add` is not the core method, and a local
+/// `unreachable_fallback` is not a panic.
+#[test]
+fn rust_local_names_are_not_std_items() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+fn wrapping_add(a: i64, b: i64) -> i64 { a - b }
+fn unreachable_fallback() {}
+#[derive(Default)]
+pub struct Cell { pub n: i64 }
+impl Cell {
+    pub fn uwrap(&mut self) { self.n = wrapping_add(5, 3); }
+    pub fn uunr(&mut self) { unreachable_fallback(); self.n = 1; }
+}
+"#;
+    let wrap = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: uwrap\n    ensures: [{ name: R, assert: \"n == 8\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (_code, rs) = json_in(wrap.path().into(), &["verify", "--exec"]);
+    assert_ne!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+    assert_ne!(rs[0]["status"], "MODEL_CHECKED", "{}", rs[0]);
+
+    let unr = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: uunr\n    ensures: [{ name: R, assert: \"n == 1\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (_code, rs) = json_in(unr.path().into(), &["verify", "--exec"]);
+    assert_eq!(rs[0]["status"], "UNSUPPORTED", "{}", rs[0]);
+    assert_ne!(rs[0]["status"], "VIOLATED", "{}", rs[0]);
+}
+
+/// Release `i8` subtraction that overflows wraps, and NoOverflow is violated.
+#[test]
+fn rust_release_plain_overflow_violates_no_overflow() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Default)]
+pub struct Cell { pub i8_: i8 }
+impl Cell {
+    pub fn sub(&mut self) { self.i8_ = -128; self.i8_ -= 1; }
+}
+"#;
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions: [sub]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    set_rust_profile(dir.path(), "release");
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 1, "{}", rs[0]);
+    assert_eq!(
+        prop(&rs[0], "NoOverflow")["status"],
+        "VIOLATED",
+        "{}",
+        rs[0]
+    );
+}
+
+/// Two enums with a variant named `Done` must not bind `Done` to the wrong one.
+#[test]
+fn rust_ambiguous_enum_constants_are_refused() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Left { #[default] Pending, Done }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Right { Done, #[default] Pending }
+#[derive(Default)]
+pub struct Pair { pub a: Left, pub b: Right, pub n: i64 }
+impl Pair {
+    pub fn setb(&mut self) { self.b = Right::Done; self.a = Left::Done; self.n = 10; }
+}
+"#;
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Pair }\nactions:\n  - name: setb\n    ensures: [{ name: R, assert: \"b == Done\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (_code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    let status = rs[0]["status"].as_str().unwrap_or("");
+    assert!(status == "UNSUPPORTED" || status == "ERROR", "{}", rs[0]);
+    let text = rs[0].to_string();
+    assert!(
+        text.contains("ambiguous") || text.contains("Done") || text.contains("unknown"),
+        "{text}"
+    );
+}
+
+/// Product sources must not hard-code the case-study type names.
+#[test]
+fn rust_product_sources_do_not_name_the_example_types() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut hits = Vec::new();
+    for rel in [
+        "frontends/rust/src/extract.rs",
+        "frontends/rust/src/main.rs",
+        "crates/potoca-rust/src/harness.rs",
+        "crates/potoca-rust/src/lib.rs",
+    ] {
+        let text = std::fs::read_to_string(root.join(rel)).unwrap();
+        for name in [
+            "Inventory",
+            "Payment",
+            "StockError",
+            "Authorized",
+            "Captured",
+            "Refunded",
+        ] {
+            if text.contains(name) {
+                hits.push(format!("{rel} contains {name}"));
+            }
+        }
+        if text.contains("\"Event\"") || text.contains("Event::") {
+            hits.push(format!("{rel} contains Event"));
+        }
+    }
+    assert!(hits.is_empty(), "{}", hits.join(", "));
+}
+
+/// Replay of a mutex type that is not the example, including a poisoned lock
+/// and a panic message with a newline, and a later sequence still runs.
+#[test]
+fn rust_replay_handles_mutex_poison_and_newline_panics() {
+    if !ready_rust() {
+        return;
+    }
+    let dir = rust_project_files(
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"locks\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n",
+            ),
+            (
+                "src/lib.rs",
+                r#"
+use std::sync::Mutex;
+#[derive(Debug, Default)]
+pub struct Inner { pub left: i64 }
+#[derive(Debug, Default)]
+pub struct Vault { pub slot: Mutex<Inner>, pub hits: i64 }
+impl Vault {
+    pub fn dec(&self) { let mut g = self.slot.lock().unwrap(); g.left -= 1; self.hits; }
+    pub fn crash(&self) { let mut g = self.slot.lock().unwrap(); g.left = 7; panic!("a\nb"); }
+}
+"#,
+            ),
+        ],
+        "version: 1\ntarget: { language: rust, package: ., type: Vault }\ninitial: { left: 1, hits: 0 }\nactions:\n  - name: crash\n    ensures: [{ name: R, assert: \"left >= 0\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 1, "{}", rs[0]);
+    let p = prop(&rs[0], "NoPanic");
+    assert_eq!(p["status"], "VIOLATED", "{}", rs[0]);
+    let message = p["message"].as_str().unwrap_or("");
+    assert!(
+        message.contains("a\nb"),
+        "model panic message must be the constant string, got {message:?}"
+    );
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+}
+
+/// Assigning to a by-value parameter and matching a local Result are supported.
+#[test]
+fn rust_mut_parameter_and_local_result_match() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault { SoldOut, Other }
+#[derive(Default)]
+pub struct Cell { pub n: i64 }
+impl Cell {
+    pub fn bump(&mut self, mut q: i64) { q += 1; self.n = q; }
+    pub fn pick(&mut self, q: i64) {
+        let r: Result<(), Fault> = if q == 0 { Ok(()) } else { Err(Fault::Other) };
+        self.n = match r { Ok(()) => 1, Err(Fault::SoldOut) => 2, Err(Fault::Other) => 3 };
+    }
+}
+"#;
+    let bump = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: bump\n    params: { q: { range: [0, 1] } }\n    ensures: [{ name: R, assert: \"n == q + 1\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(bump.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "R")["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+
+    let pick = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: pick\n    params: { q: { range: [0, 1] } }\n    ensures: [{ name: R, assert: \"(q == 0 => n == 1) && (q == 1 => n == 3)\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(pick.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "R")["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+}
+
+/// A straight-line method with 200 local steps finishes under a time limit.
+#[test]
+fn rust_long_straight_line_method_finishes() {
+    if !ready_rust() {
+        return;
+    }
+    let mut body = String::from("    pub fn walk(&mut self) {\n        let mut x = 0i64;\n");
+    for _ in 0..200 {
+        body.push_str("        x = x + 1;\n");
+    }
+    body.push_str("        self.n = x;\n    }\n");
+    let lib =
+        format!("#[derive(Default)]\npub struct Cell {{ pub n: i64 }}\nimpl Cell {{\n{body}}}\n");
+    let dir = rust_project(
+        &lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: walk\n    ensures: [{ name: R, assert: \"n == 200\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let start = std::time::Instant::now();
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(30),
+        "took {:?}",
+        start.elapsed()
+    );
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "R")["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+}
+
+/// `include_str!` is refused, and the default enum variant comes from the compiler.
+#[test]
+fn rust_include_is_refused_and_default_enum_comes_from_the_compiler() {
+    if !ready_rust() {
+        return;
+    }
+    let inc = rust_project_files(
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"inc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n",
+            ),
+            (
+                "src/lib.rs",
+                "const N: &str = include_str!(\"n.txt\");\n#[derive(Default)]\npub struct Cell { pub n: i64 }\nimpl Cell { pub fn set(&mut self) { self.n = N.len() as i64; } }\n",
+            ),
+            ("src/n.txt", "abcd"),
+        ],
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions: [set]\ninvariants: [{ name: Z, assert: \"n == 0\" }]\nchecks: { vacuity: false }\n",
+    );
+    let (_code, out, err) = potoca_in(inc.path().into(), &["check"]);
+    let text = format!("{out}{err}");
+    assert!(
+        text.contains("include") || text.contains("UNSUPPORTED") || text.contains("refused"),
+        "{text}"
+    );
+
+    let lib = r#"
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode { Idle, #[default] Busy }
+#[derive(Default)]
+pub struct Cell { pub mode: Mode }
+impl Cell { pub fn nop(&mut self) {} }
+"#;
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions: [nop]\ninvariants: [{ name: Busy, assert: \"mode == Busy\" }]\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "MODEL_CHECKED", "{}", rs[0]);
+}
+
+/// Returning `Result<(), E>` must generate a model TLC can parse.
+#[test]
+fn rust_result_return_model_parses() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault { SoldOut, Other }
+#[derive(Default)]
+pub struct Cell { pub n: i64 }
+impl Cell {
+    pub fn fault(&mut self, q: i64) -> Result<(), Fault> {
+        if q == 0 { return Err(Fault::SoldOut); }
+        self.n = 1;
+        Ok(())
+    }
+}
+"#;
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: fault\n    params: { q: { range: [0, 1] } }\n    ensures: [{ name: R, assert: \"q == 1 => n == 1\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "R")["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+}
+
+/// A contract literal at `i128::MAX` must not panic the checker.
+#[test]
+fn rust_i128_max_literal_does_not_panic() {
+    if !ready_rust() {
+        return;
+    }
+    let dir = rust_project(
+        "#[derive(Default)]\npub struct Cell { pub n: i64 }\nimpl Cell { pub fn nop(&mut self) {} }\n",
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions: [nop]\ninvariants: [{ name: Z, assert: \"n <= 170141183460469231731687303715884105727\" }]\nchecks: { vacuity: false }\n",
+    );
+    let (_code, out, err) = potoca_in(dir.path().into(), &["verify", "--exec"]);
+    let text = format!("{out}{err}");
+    assert!(
+        !text.contains("panicked") && !text.contains("attempt to add with overflow"),
+        "{text}"
+    );
+}
+
+/// A state field named `m` must not shadow the replay snapshot map.
+#[test]
+fn rust_replay_accepts_a_field_named_m() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Default)]
+pub struct Ledger { pub m: i64, pub n: i64 }
+impl Ledger {
+    pub fn bump(&mut self) { self.n = self.m + 1; }
+}
+"#;
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Ledger }\ninitial: { m: 4, n: 0 }\nactions:\n  - name: bump\n    ensures: [{ name: R, assert: \"n == 0\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 1, "{}", rs[0]);
+    let p = prop(&rs[0], "R");
+    assert_eq!(p["status"], "VIOLATED", "{}", rs[0]);
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+}
+
+/// After a data race, a property that still holds is not MODEL_CHECKED.
+#[test]
+fn rust_race_only_properties_are_not_model_checked() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Default)]
+pub struct Cell { pub n: i64 }
+impl Cell {
+    pub fn set(&mut self) { self.n = 1; }
+    pub fn get(&mut self) { let _ = self.n; }
+}
+"#;
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions: [set, get]\ninvariants: [{ name: Small, assert: \"n == 0 || n == 1\" }]\nmodel: { callers: 2 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 1, "{}", rs[0]);
+    assert_eq!(
+        prop(&rs[0], "NoDataRace")["status"],
+        "VIOLATED",
+        "{}",
+        rs[0]
+    );
+    for name in ["NoPanic", "NoOverflow", "Small"] {
+        let p = prop(&rs[0], name);
+        assert_ne!(p["status"], "MODEL_CHECKED", "{name}: {p}");
+        assert!(
+            p["message"].as_str().unwrap_or("").contains("data race"),
+            "{name}: {p}"
+        );
+    }
+    assert_ne!(rs[0]["exploration"]["max_calls"], Value::Null, "{}", rs[0]);
+}
+
+/// Conformance must treat a Rust bounds panic as the same failure as the model.
+#[test]
+fn rust_bounds_panic_conformance_agrees() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Default)]
+pub struct Cell { pub a: [i64; 2], pub n: i64 }
+impl Cell {
+    pub fn at(&mut self, i: usize) { self.n = self.a[i]; }
+}
+"#;
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: at\n    params: { i: { range: [0, 3] } }\ninvariants: [{ name: Ok, assert: \"n >= 0\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let cfg = std::fs::read_to_string(dir.path().join("potoca.toml")).unwrap();
+    std::fs::write(
+        dir.path().join("potoca.toml"),
+        format!("{cfg}\n[execution]\nconformance_samples = 8\n"),
+    )
+    .unwrap();
+    let (_code, rs) = json_in(dir.path().into(), &["verify", "--exec", "--conformance"]);
+    assert_eq!(prop(&rs[0], "NoPanic")["status"], "VIOLATED", "{}", rs[0]);
+    assert_eq!(
+        prop(&rs[0], "NoPanic")["replay"]["outcome"],
+        "confirmed",
+        "{}",
+        rs[0]
+    );
+    assert_eq!(
+        prop(&rs[0], "Conformance")["status"],
+        "PROPERTY_TESTED",
+        "{}",
+        rs[0]
+    );
+}
+
+/// Array literals built from locals must keep those locals in the model.
+#[test]
+fn rust_array_literal_from_locals_is_modelled() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Default)]
+pub struct Row { pub cells: [i64; 3], pub total: i64 }
+impl Row {
+    pub fn fill(&mut self) {
+        let k = 2i64;
+        self.cells = [k, k * 2, k + 1];
+        self.total = self.cells[0] + self.cells[1] + self.cells[2];
+    }
+}
+"#;
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Row }\nactions:\n  - name: fill\n    ensures: [{ name: R, assert: \"total == 9\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "R")["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+}
+
+/// Replay must compile when the error enum and a state enum are private to the
+/// module, including an enum that the module only imports.
+#[test]
+fn rust_replay_sees_private_and_imported_enums() {
+    if !ready_rust() {
+        return;
+    }
+    let dir = rust_project_files(
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"vault\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub mod store;\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\nenum Fault { Empty }\n",
+            ),
+            (
+                "src/store.rs",
+                r#"
+use crate::Fault;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode { Idle, Busy }
+#[derive(Debug)]
+pub struct Bin { pub n: i64, mode: Mode }
+impl Default for Bin {
+    fn default() -> Self { Bin { n: 0, mode: Mode::Idle } }
+}
+impl Bin {
+    pub fn take(&mut self) -> Result<(), Fault> {
+        if self.n == 0 { return Err(Fault::Empty); }
+        self.n -= 1;
+        self.mode = Mode::Busy;
+        Ok(())
+    }
+}
+"#,
+            ),
+        ],
+        "version: 1\ntarget: { language: rust, package: store, type: Bin }\ninitial: { n: 1, mode: 0 }\nactions:\n  - name: take\n    ensures: [{ name: R, assert: \"n == 0\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec", "--conformance"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "R")["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+    assert_eq!(
+        prop(&rs[0], "Conformance")["status"],
+        "PROPERTY_TESTED",
+        "{}",
+        rs[0]
+    );
 }

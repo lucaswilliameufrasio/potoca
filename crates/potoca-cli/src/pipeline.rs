@@ -376,10 +376,18 @@ pub fn assumptions(p: &Prepared) -> Vec<String> {
         )
     }];
     if r.callers == 1 {
-        a.push("Calls never overlap: the value is used by one goroutine at a time (or guarded by the caller). Concurrency was not explored; set model.callers to explore it.".into());
-    } else {
+        let unit = if rust { "thread" } else { "goroutine" };
         a.push(format!(
-            "Up to {} concurrent callers. Every field read, field write, lock and unlock is a separate atomic step; interleavings are sequentially consistent (weak-memory reorderings of racy Go code are not modelled).",
+            "Calls never overlap: the value is used by one {unit} at a time (or guarded by the caller). Concurrency was not explored; set model.callers to explore it."
+        ));
+    } else {
+        let race = if rust {
+            "weak-memory reorderings of racy Rust code are not modelled"
+        } else {
+            "weak-memory reorderings of racy Go code are not modelled"
+        };
+        a.push(format!(
+            "Up to {} concurrent callers. Every field read, field write, lock and unlock is a separate atomic step; interleavings are sequentially consistent ({race}).",
             r.callers
         ));
     }
@@ -444,7 +452,7 @@ pub fn assumptions(p: &Prepared) -> Vec<String> {
             .map(|d| d.message.clone())
             .unwrap_or_else(|| "debug".into());
         a.push(format!(
-            "Assumed Rust profile: {profile}. Debug panics on overflow, division by zero and out-of-range indexes; release wraps overflow and still panics on division by zero and out-of-range indexes."
+            "Assumed Rust profile: {profile}. Debug panics on overflow, division by zero and out-of-range indexes; release wraps plain +, - and * and reports that overflow as NoOverflow, and still panics on division by zero and out-of-range indexes. Only wrapping_* is exempt from NoOverflow."
         ));
     } else {
         a.push("Integers follow Go's fixed-width semantics; a value outside TLC's 32-bit range stops the run with an INCONCLUSIVE verdict.".into());
@@ -578,7 +586,11 @@ fn check_properties(
         // With concurrent callers, buggy code can diverge without ever
         // returning to a quiescent state, so pruning at quiescent states may
         // not terminate. Re-runs after a violation are then bounded.
-        if !pruned.is_empty() && r.callers > 1 && r.max_calls.is_none() && auto_bound.is_none() {
+        if (!pruned.is_empty() || raced)
+            && r.callers > 1
+            && r.max_calls.is_none()
+            && auto_bound.is_none()
+        {
             let bound = ((longest_trace * 2).max(6)) as u32;
             if let Ok(m) = codegen::generate(
                 &p.module,
@@ -618,9 +630,14 @@ fn check_properties(
                 parts.push(m);
             }
             if raced {
-                parts.push(
-                    "the code has a data race, so this covers sequentially consistent interleavings only; Go may produce other results".to_string(),
-                );
+                let lang = if p.parsed.target.language == "rust" {
+                    "Rust"
+                } else {
+                    "Go"
+                };
+                parts.push(format!(
+                    "the code has a data race, so this covers sequentially consistent interleavings only; {lang} may produce other results"
+                ));
             }
             if unchecked {
                 parts.push(
@@ -716,7 +733,7 @@ fn check_properties(
                 // exploring racy behaviours so their consequences show up.
                 if prop.tla_name == "NoDataRace" {
                     raced = true;
-                    // What Go does beyond those interleavings is unknown.
+                    // What the language does beyond those interleavings is unknown.
                     success = Status::BoundedVerified;
                 } else {
                     pruned.push(prop.tla_name.clone());
@@ -841,6 +858,7 @@ fn builtin_message(name: &str, cx: &Counterexample, language: &str) -> String {
         "NoOverflow" => "an integer operation overflows (Go wraps silently)".into(),
         "NoDeadlock" => "every running call is blocked on a mutex or a wait group".into(),
         "NoLockLeak" => "a call returned while still holding a mutex".into(),
+        "NoDataRace" if language == "rust" => "two calls can access the same field at the same time, at least one of them writing, with no synchronisation between them (a data race: Rust does not guarantee the result)".into(),
         "NoDataRace" => "two calls can access the same field at the same time, at least one of them writing, with no synchronisation between them (a data race: Go does not guarantee the result)".into(),
         _ => name.into(),
     }
@@ -1026,7 +1044,7 @@ fn collect_literals(e: &expr::Expr, out: &mut Vec<i128>) {
         Int(i) | Constant(_, potoca_ir::Value::Int(i)) => {
             out.extend([i.saturating_sub(1), *i, i.saturating_add(1)]);
         }
-        Index(a, b) | Binary(_, a, b) => {
+        Index(a, b) | Binary(_, a, b) | In(a, b) => {
             collect_literals(a, out);
             collect_literals(b, out);
         }
@@ -1034,6 +1052,10 @@ fn collect_literals(e: &expr::Expr, out: &mut Vec<i128>) {
         Quant { lo, hi, body, .. } => {
             collect_literals(lo, out);
             collect_literals(hi, out);
+            collect_literals(body, out);
+        }
+        QuantKeys { map, body, .. } => {
+            collect_literals(map, out);
             collect_literals(body, out);
         }
         _ => {}
@@ -1049,7 +1071,15 @@ fn collect_strings(e: &expr::Expr, out: &mut Vec<String>) {
             collect_strings(b, out);
         }
         Unary(_, x) | Member(x, _) | Len(x) | IsNil(x) | Old(x) => collect_strings(x, out),
+        In(a, b) => {
+            collect_strings(a, out);
+            collect_strings(b, out);
+        }
         Quant { body, .. } => collect_strings(body, out),
+        QuantKeys { map, body, .. } => {
+            collect_strings(map, out);
+            collect_strings(body, out);
+        }
         _ => {}
     }
 }

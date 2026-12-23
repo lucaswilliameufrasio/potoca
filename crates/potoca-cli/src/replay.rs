@@ -71,7 +71,7 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
     if property == "NoOverflow" {
         return Replay::NotReplayable {
             reason: if p.parsed.target.language == "rust" {
-                "overflow is a panic in debug and a silent wrap in release; the model trace shows the operation, and a panic is replayed through NoPanic".into()
+                "in debug, overflow panics and is replayed through NoPanic; in release, plain +, - and * wrap, so a test sees the wrapped value and cannot observe the overflow itself".into()
             } else {
                 "Go wraps integer overflow silently, so a test cannot observe the overflow itself; the model trace shows the operation".into()
             },

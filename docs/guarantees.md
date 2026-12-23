@@ -54,12 +54,11 @@ property's message:
   space forever. Remaining properties are then "checked on every behaviour up
   to the point where it first violates X". For concurrent models, those
   re-runs are also bounded in calls, and the bound is stated.
-- **After a data race.** A Go program with a data race has no
-  sequentially-consistent semantics (Go memory model). Potoca explores
-  sequentially consistent interleavings only. So when `NoDataRace` is
-  violated, every other passing property is marked as covering those
-  interleavings only, and its status is `BOUNDED_VERIFIED`, never
-  `MODEL_CHECKED`.
+- **After a data race.** A program with a data race has no
+  sequentially consistent semantics. Potoca explores sequentially consistent
+  interleavings only. So when `NoDataRace` is violated, every other passing
+  property is marked as covering those interleavings only, and its status is
+  `BOUNDED_VERIFIED`, never `MODEL_CHECKED`.
 - **Without the race check.** With several callers and
   `checks.no_data_race: false`, Potoca does not know whether the code has a
   data race. Passing properties are `BOUNDED_VERIFIED` for the same reason,
@@ -86,8 +85,9 @@ property's message:
   `NoPanic` reports it. `recover` is not supported.
 - For Rust, the assumed profile is part of the verdict. Debug panics on
   overflow of plain `+`, `-` and `*`; that panic is `NoPanic`. Release
-  wraps those operators; the wrap is defined by the profile and is not
-  reported as `NoOverflow`. A wrapped unsigned value that TLC cannot
+  wraps those operators, and that overflow is a `NoOverflow` violation: a
+  property named `NoOverflow` cannot hold when an overflow happens. Only
+  explicit `wrapping_*` is exempt. A wrapped unsigned value that TLC cannot
   represent is `INCONCLUSIVE`. `wrapping_*` always wraps and is not reported
   as `NoOverflow`. Division by zero and out-of-range indexes panic in both
   profiles. See [rust-subset.md](rust-subset.md).

@@ -32,7 +32,7 @@ The repository being analysed is untrusted. Potoca:
   `potoca-rust-frontend`. A crate `rust-toolchain` file, Cargo keys that
   name a compiler, wrapper, runner or linker, `build.rs`, proc-macros and
   dependencies are refused unless the matching permission is given
-  (`--trust-project-tools` or `execution.allow` / `--exec`). Const
+  (`--trust-project-tools` or `--exec`). Const
   evaluation inside `rustc` can run a `const fn` and can panic or loop; it
   cannot perform I/O or start a program;
 - takes the programs it runs (the Go frontend, Java, the TLC jar) from the

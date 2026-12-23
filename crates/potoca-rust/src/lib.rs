@@ -3,7 +3,7 @@
 //!
 //! Nothing here writes into the analysed repository. Extraction type-checks a
 //! copy of the crate. `build.rs` and proc-macro crates execute project code
-//! during that compile, so they are refused unless `execution.allow` is set.
+//! during that compile, so they are refused unless `--exec` is set.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -64,7 +64,7 @@ fn cache_dir() -> PathBuf {
     std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir)
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("potoca-{}", std::process::id())))
         .join("potoca")
 }
 
@@ -78,7 +78,11 @@ fn source_fingerprint(dir: &Path) -> std::io::Result<String> {
             if p.file_name().and_then(|n| n.to_str()) == Some("target") {
                 continue;
             }
-            if p.is_dir() {
+            let meta = std::fs::symlink_metadata(&p)?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
                 stack.push(p);
             } else if matches!(
                 p.extension().and_then(|x| x.to_str()),
@@ -159,7 +163,12 @@ pub fn locate_frontend(configured: Option<&Path>) -> Result<PathBuf, RustError> 
         }
     }
     if let Some(dir) = dev_source_dir() {
-        let fp = source_fingerprint(&dir)?;
+        let ir = dir.join("../../crates/potoca-ir");
+        let fp = format!(
+            "{}-{}",
+            source_fingerprint(&dir)?,
+            source_fingerprint(&ir).unwrap_or_else(|_| "noir".into())
+        );
         let out = cache_dir()
             .join("rust-frontend")
             .join(&fp)
@@ -243,11 +252,12 @@ impl Frontend {
         type_name: &str,
         methods: &[String],
     ) -> Result<Module, RustError> {
-        let before = crate_fingerprint(dir)?;
         gate_execution(dir, self.allow_exec, self.trust_project_tools)?;
+        refuse_compile_time_reads(dir)?;
+        let before = crate_fingerprint(dir)?;
+        let cargo = cargo_extract_config(dir, &self.profile)?;
         let tmp = tempfile::tempdir()?;
         copy_crate(dir, tmp.path())?;
-        let (crate_name, edition) = crate_identity(tmp.path())?;
         let sysroot = nightly_sysroot()?;
         let mut cmd = frontend_command(&self.binary, &sysroot);
         cmd.arg("extract")
@@ -260,9 +270,18 @@ impl Frontend {
             .arg("--profile")
             .arg(&self.profile)
             .arg("--crate-name")
-            .arg(&crate_name)
+            .arg(&cargo.crate_name)
             .arg("--edition")
-            .arg(&edition);
+            .arg(&cargo.edition)
+            .arg("--crate-root")
+            .arg(&cargo.lib_path)
+            .arg("--overflow-checks")
+            .arg(if cargo.overflow_checks { "on" } else { "off" })
+            .arg("--debug-assertions")
+            .arg(if cargo.debug_assertions { "on" } else { "off" });
+        if !cargo.features.is_empty() {
+            cmd.arg("--features").arg(cargo.features.join(","));
+        }
         if !methods.is_empty() {
             cmd.arg("--methods").arg(methods.join(","));
         }
@@ -313,18 +332,19 @@ pub fn gate_execution(
     }
     if dir.join("build.rs").is_file() {
         return Err(RustError::Refused(
-            "this crate has a build.rs, which executes project code during extraction; set execution.allow or pass --exec".into(),
+            "this crate has a build.rs, which executes project code during extraction; pass --exec"
+                .into(),
         ));
     }
     let manifest = std::fs::read_to_string(dir.join("Cargo.toml"))?;
     if let Some(path) = custom_build_script(&manifest) {
         return Err(RustError::Refused(format!(
-            "this crate sets package.build = {path}, which executes project code when Cargo builds it; set execution.allow or pass --exec"
+            "this crate sets package.build = {path}, which executes project code when Cargo builds it; pass --exec"
         )));
     }
     if manifest.contains("proc-macro") || manifest.contains("proc_macro") {
         return Err(RustError::Refused(
-            "this crate declares a proc-macro, which executes project code during extraction; set execution.allow or pass --exec".into(),
+            "this crate declares a proc-macro, which executes project code during extraction; pass --exec".into(),
         ));
     }
     if has_dependencies(&manifest) {
@@ -454,6 +474,20 @@ fn has_dependencies(manifest: &str) -> bool {
 }
 
 pub(crate) fn crate_identity(dir: &Path) -> Result<(String, String), RustError> {
+    let cargo = cargo_extract_config(dir, "debug")?;
+    Ok((cargo.crate_name, cargo.edition))
+}
+
+struct CargoExtract {
+    crate_name: String,
+    edition: String,
+    lib_path: String,
+    features: Vec<String>,
+    overflow_checks: bool,
+    debug_assertions: bool,
+}
+
+fn cargo_extract_config(dir: &Path, profile: &str) -> Result<CargoExtract, RustError> {
     let manifest = std::fs::read_to_string(dir.join("Cargo.toml"))?;
     let v: toml::Table =
         toml::from_str(&manifest).map_err(|e| RustError::Refused(format!("Cargo.toml: {e}")))?;
@@ -466,12 +500,183 @@ pub(crate) fn crate_identity(dir: &Path) -> Result<(String, String), RustError> 
         .and_then(|n| n.as_str())
         .ok_or_else(|| RustError::Refused("Cargo.toml has no package.name".into()))?
         .replace('-', "_");
-    let edition = pkg
-        .get("edition")
-        .and_then(|n| n.as_str())
-        .unwrap_or("2021")
-        .to_string();
-    Ok((name, edition))
+    let edition = resolve_edition(dir, pkg)?;
+    let lib_path = resolve_lib_path(dir, &v)?;
+    let features = resolve_default_features(&v)?;
+    let (overflow_checks, debug_assertions) = resolve_profile_flags(&v, profile)?;
+    Ok(CargoExtract {
+        crate_name: name,
+        edition,
+        lib_path,
+        features,
+        overflow_checks,
+        debug_assertions,
+    })
+}
+
+fn resolve_edition(dir: &Path, pkg: &toml::Table) -> Result<String, RustError> {
+    match pkg.get("edition") {
+        None => Ok("2015".into()),
+        Some(toml::Value::String(s)) => Ok(s.clone()),
+        Some(toml::Value::Table(t))
+            if t.get("workspace").and_then(|w| w.as_bool()) == Some(true) =>
+        {
+            workspace_edition(dir)
+        }
+        Some(_) => Err(RustError::Refused(
+            "Cargo.toml package.edition must be a string or edition.workspace = true".into(),
+        )),
+    }
+}
+
+fn workspace_edition(dir: &Path) -> Result<String, RustError> {
+    let mut cur = dir.to_path_buf();
+    loop {
+        let manifest = cur.join("Cargo.toml");
+        if manifest.is_file() {
+            let text = std::fs::read_to_string(&manifest)?;
+            let v: toml::Table = toml::from_str(&text)
+                .map_err(|e| RustError::Refused(format!("{}: {e}", manifest.display())))?;
+            if let Some(ed) = v
+                .get("workspace")
+                .and_then(|w| w.get("package"))
+                .and_then(|p| p.get("edition"))
+                .and_then(|e| e.as_str())
+            {
+                return Ok(ed.to_string());
+            }
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    Err(RustError::Refused(
+        "edition.workspace = true could not be resolved from a parent [workspace.package]".into(),
+    ))
+}
+
+fn resolve_lib_path(dir: &Path, manifest: &toml::Table) -> Result<String, RustError> {
+    let path = manifest
+        .get("lib")
+        .and_then(|l| l.get("path"))
+        .and_then(|p| p.as_str())
+        .unwrap_or("src/lib.rs");
+    let full = dir.join(path);
+    if !full.is_file() {
+        return Err(RustError::Refused(format!(
+            "library root {path} was not found"
+        )));
+    }
+    Ok(path.replace('\\', "/"))
+}
+
+fn resolve_default_features(manifest: &toml::Table) -> Result<Vec<String>, RustError> {
+    let Some(features) = manifest.get("features").and_then(|f| f.as_table()) else {
+        return Ok(Vec::new());
+    };
+    let mut enabled = Vec::new();
+    let mut stack: Vec<String> = features
+        .get("default")
+        .and_then(|d| d.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    while let Some(name) = stack.pop() {
+        if enabled.iter().any(|e| e == &name) {
+            continue;
+        }
+        if name.starts_with("dep:") || name.contains('/') {
+            return Err(RustError::Refused(format!(
+                "feature {name} enables a dependency; extraction cannot resolve that exactly"
+            )));
+        }
+        enabled.push(name.clone());
+        if let Some(list) = features.get(&name).and_then(|v| v.as_array()) {
+            for item in list {
+                let Some(dep) = item.as_str() else {
+                    return Err(RustError::Refused(format!(
+                        "feature {name} has a non-string entry"
+                    )));
+                };
+                stack.push(dep.to_string());
+            }
+        } else if name != "default" && features.get(&name).is_none() {
+            return Err(RustError::Refused(format!(
+                "default feature {name} is not declared"
+            )));
+        }
+    }
+    enabled.sort();
+    Ok(enabled)
+}
+
+fn resolve_profile_flags(manifest: &toml::Table, profile: &str) -> Result<(bool, bool), RustError> {
+    let (base, inherit) = if profile == "release" {
+        ("release", None)
+    } else {
+        ("test", Some("dev"))
+    };
+    let mut overflow = profile != "release";
+    let mut debug = profile != "release";
+    if let Some(parent) = inherit {
+        apply_profile_table(manifest, parent, &mut overflow, &mut debug)?;
+    }
+    apply_profile_table(manifest, base, &mut overflow, &mut debug)?;
+    Ok((overflow, debug))
+}
+
+fn apply_profile_table(
+    manifest: &toml::Table,
+    name: &str,
+    overflow: &mut bool,
+    debug: &mut bool,
+) -> Result<(), RustError> {
+    let Some(table) = manifest
+        .get("profile")
+        .and_then(|p| p.get(name))
+        .and_then(|t| t.as_table())
+    else {
+        return Ok(());
+    };
+    if let Some(v) = table.get("overflow-checks") {
+        *overflow = v.as_bool().ok_or_else(|| {
+            RustError::Refused(format!("profile.{name}.overflow-checks must be a boolean"))
+        })?;
+    }
+    if let Some(v) = table.get("debug-assertions") {
+        *debug = v.as_bool().ok_or_else(|| {
+            RustError::Refused(format!("profile.{name}.debug-assertions must be a boolean"))
+        })?;
+    }
+    Ok(())
+}
+
+fn refuse_compile_time_reads(dir: &Path) -> Result<(), RustError> {
+    let mut files = Vec::new();
+    collect_crate_files(dir, dir, &mut files)?;
+    for rel in files {
+        if !rel.ends_with(".rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(dir.join(&rel))?;
+        for needle in [
+            "include!",
+            "include_str!",
+            "include_bytes!",
+            "env!",
+            "option_env!",
+        ] {
+            if text.contains(needle) {
+                return Err(RustError::Refused(format!(
+                    "{rel} uses {needle}, which reads a file or environment value outside the hashed crate inputs"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Hash of Cargo.toml, Cargo.lock and every `.rs` file. Used to prove a run
@@ -497,7 +702,14 @@ fn collect_crate_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result
         if name == "target" || name == ".git" || name == ".potoca" {
             continue;
         }
-        if p.is_dir() {
+        let meta = std::fs::symlink_metadata(&p)?;
+        if meta.file_type().is_symlink() {
+            return Err(RustError::Refused(format!(
+                "symbolic link {} is not followed",
+                p.strip_prefix(root).unwrap_or(&p).display()
+            )));
+        }
+        if meta.is_dir() {
             collect_crate_files(root, &p, out)?;
         } else if p.extension().and_then(|x| x.to_str()) == Some("rs")
             || name == "Cargo.toml"

@@ -6,10 +6,9 @@ contracts = [".potoca/contracts"]
 output = ".potoca/out"
 
 [execution]
-# These examples are part of the Potoca repository, so replaying
-# counterexamples on them is safe. Extraction of this crate does not
-# need execution: it has no build.rs, proc-macros or dependencies.
-allow = true
+# Replay needs `--exec` on the command line (ADR 0016). Extraction of this
+# crate does not run project code: it has no build.rs, proc-macros or
+# dependencies.
 conformance_samples = 200
 timeout_seconds = 120
 

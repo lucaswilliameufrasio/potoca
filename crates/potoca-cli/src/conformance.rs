@@ -51,6 +51,27 @@ fn canon_state(s: &State, p: &Prepared) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// Whether a model panic and an implementation panic describe the same failure.
+pub fn panics_agree(language: &str, model: &str, observed: &str) -> bool {
+    if language == "rust" {
+        rust_panic_kind(model) == rust_panic_kind(observed)
+    } else {
+        normalize_panic(model) == normalize_panic(observed)
+    }
+}
+
+/// Rustc adds the index and length to a bounds panic, and reports
+/// `unreachable!` as an internal error. The model records the kind.
+fn rust_panic_kind(msg: &str) -> String {
+    if msg == "index out of bounds" || msg.starts_with("index out of bounds:") {
+        return "index out of bounds".into();
+    }
+    if msg == "unreachable" || msg == "internal error: entered unreachable code" {
+        return "unreachable".into();
+    }
+    msg.to_string()
+}
+
 /// Strip variable parts of Go runtime panic messages ("[5] ").
 pub fn normalize_panic(msg: &str) -> String {
     if !msg.starts_with("runtime error:") {
@@ -475,7 +496,7 @@ fn differs(
 ) -> Option<String> {
     match (outcome, &obs.panic) {
         (Outcome::Panicked { message, .. }, Some(b)) => {
-            if normalize_panic(message) != normalize_panic(b) {
+            if !panics_agree(&p.parsed.target.language, message, b) {
                 return Some(format!(
                     "model panics with {message:?}, implementation with {b:?}"
                 ));
@@ -614,6 +635,26 @@ mod tests {
             normalize_panic("runtime error: index out of range [-1]")
         );
         assert_ne!(normalize_panic("bad [a]"), normalize_panic("bad [b]"));
+    }
+
+    #[test]
+    fn rust_bounds_and_unreachable_panics_agree_with_the_model() {
+        assert!(panics_agree(
+            "rust",
+            "index out of bounds",
+            "index out of bounds: the len is 2 but the index is 2"
+        ));
+        assert!(panics_agree(
+            "rust",
+            "unreachable",
+            "internal error: entered unreachable code"
+        ));
+        assert!(!panics_agree("rust", "index out of bounds", "boom"));
+        assert!(!panics_agree(
+            "go",
+            "index out of bounds",
+            "index out of bounds: the len is 2 but the index is 2"
+        ));
     }
 
     #[test]

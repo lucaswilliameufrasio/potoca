@@ -71,7 +71,11 @@ fn parse_args(args: &[String]) -> Result<ExtractRequest, String> {
     let mut methods = Vec::new();
     let mut profile = "debug".to_string();
     let mut crate_name = None;
-    let mut edition = "2024".to_string();
+    let mut edition = "2015".to_string();
+    let mut crate_root = "src/lib.rs".to_string();
+    let mut features = Vec::new();
+    let mut overflow_checks = None;
+    let mut debug_assertions = None;
     let mut i = 1;
     if args.get(1).map(String::as_str) == Some("extract") {
         i = 2;
@@ -98,6 +102,16 @@ fn parse_args(args: &[String]) -> Result<ExtractRequest, String> {
             "--profile" => profile = take("--profile")?,
             "--crate-name" => crate_name = Some(take("--crate-name")?),
             "--edition" => edition = take("--edition")?,
+            "--crate-root" => crate_root = take("--crate-root")?,
+            "--features" => {
+                features = take("--features")?
+                    .split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            "--overflow-checks" => overflow_checks = Some(take("--overflow-checks")?),
+            "--debug-assertions" => debug_assertions = Some(take("--debug-assertions")?),
             other => return Err(format!("unknown argument {other}")),
         }
         i += 1;
@@ -108,6 +122,7 @@ fn parse_args(args: &[String]) -> Result<ExtractRequest, String> {
     if profile != "debug" && profile != "release" {
         return Err("--profile must be debug or release".into());
     }
+    let default_checks = profile != "release";
     Ok(ExtractRequest {
         dir,
         module,
@@ -116,20 +131,36 @@ fn parse_args(args: &[String]) -> Result<ExtractRequest, String> {
         profile,
         crate_name: crate_name.unwrap_or_else(|| "crate".into()),
         edition,
+        crate_root,
+        features,
+        overflow_checks: match overflow_checks.as_deref() {
+            Some("on") => true,
+            Some("off") => false,
+            Some(other) => return Err(format!("--overflow-checks must be on or off, not {other}")),
+            None => default_checks,
+        },
+        debug_assertions: match debug_assertions.as_deref() {
+            Some("on") => true,
+            Some("off") => false,
+            Some(other) => {
+                return Err(format!("--debug-assertions must be on or off, not {other}"));
+            }
+            None => default_checks,
+        },
     })
 }
 
 fn rustc_args_for(req: &ExtractRequest) -> Vec<String> {
     let sysroot = env::var("POTOCA_RUST_SYSROOT").unwrap_or_default();
-    let overflow = if req.profile == "release" {
-        "overflow-checks=off"
-    } else {
+    let overflow = if req.overflow_checks {
         "overflow-checks=on"
-    };
-    let debug_assertions = if req.profile == "release" {
-        "debug-assertions=off"
     } else {
+        "overflow-checks=off"
+    };
+    let debug_assertions = if req.debug_assertions {
         "debug-assertions=on"
+    } else {
+        "debug-assertions=off"
     };
     let mut args = vec![
         "rustc".into(),
@@ -137,7 +168,7 @@ fn rustc_args_for(req: &ExtractRequest) -> Vec<String> {
         req.crate_name.clone(),
         "--edition".into(),
         req.edition.clone(),
-        req.dir.join("src/lib.rs").display().to_string(),
+        req.dir.join(&req.crate_root).display().to_string(),
         "--crate-type".into(),
         "lib".into(),
         "-C".into(),
@@ -147,6 +178,10 @@ fn rustc_args_for(req: &ExtractRequest) -> Vec<String> {
         "--out-dir".into(),
         req.dir.join("target/potoca-extract").display().to_string(),
     ];
+    for feature in &req.features {
+        args.push("--cfg".into());
+        args.push(format!("feature=\"{feature}\""));
+    }
     if !sysroot.is_empty() {
         args.insert(1, sysroot);
         args.insert(1, "--sysroot".into());

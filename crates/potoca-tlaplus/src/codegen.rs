@@ -2071,9 +2071,11 @@ impl<'a> Gen<'a> {
         let Type::Int { bits, signed, .. } = ty else {
             return raw;
         };
-        // Rust overflow is a panic in debug and a defined wrap in release.
-        // `wrapping_*` always wraps. Neither is reported as NoOverflow.
-        let check = self.c.checks.no_overflow && self.m.language != "rust";
+        // Plain `+`, `-` and `*` wrap to the type. When NoOverflow is on, a
+        // result outside the type is a violation in every language, including
+        // Rust release builds. Explicit `wrapping_*` is lowered as Convert,
+        // which wraps without this check.
+        let check = self.c.checks.no_overflow;
         if *bits <= 16 {
             let (lo, hi) = ty.int_range().expect("int");
             if check {

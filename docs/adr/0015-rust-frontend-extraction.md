@@ -128,7 +128,7 @@ spans are dropped or `RUSTC_BOOTSTRAP` is used.
 - The frontend is outside the Cargo workspace so `cargo build` of Potoca does
   not require nightly.
 - `build.rs` and proc-macro crates execute project code. Extraction refuses
-  them unless `execution.allow` / `--exec` is set. A crate
+  them unless `--exec` is set. A crate
   `rust-toolchain` file and Cargo configuration that names a compiler,
   wrapper, runner or linker — including `[env] RUSTC_WRAPPER`, linker
   `rustflags` and `include` — are refused unless `--trust-project-tools`

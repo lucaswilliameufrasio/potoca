@@ -2,9 +2,10 @@
 
 Potoca verifies **methods with `&self` or `&mut self` on one struct type**:
 the type named in the contract's `target.type`. Everything outside this list
-produces an explicit diagnostic with a source location, and the contract
-becomes `UNSUPPORTED`. Nothing is silently ignored. `potoca check` lists the
-diagnostics without running TLC.
+produces an explicit diagnostic with a source location. A method that uses an
+unsupported construct becomes `UNSUPPORTED`. A field of an unsupported type is
+reported, and a method that touches it is `UNSUPPORTED`. Nothing is silently
+ignored. `potoca check` lists the diagnostics without running TLC.
 
 Extraction type-checks a temporary copy of the crate with the pinned nightly
 in `frontends/rust/rust-toolchain.toml`. The analysed crate itself builds
@@ -17,9 +18,9 @@ with the stable toolchain it already uses. See
 |---|---|
 | State | Fields of the target struct: signed and unsigned integers of every width, `bool`, fixed-size arrays of integers or booleans, fieldless enums stored as integers, and one `std::sync::Mutex<T>` whose inner struct has the field types above. The mutex is flattened: contracts read the inner fields, not the lock. |
 | Methods | `&self` and `&mut self`; parameters of the types above; `()` or `Result<(), E>` where `E` is a fieldless error enum |
-| Constants | Fieldless enum variants of enums stored in the state (usable in contracts); named integer `const` items |
+| Constants | Fieldless enum variants of enums stored in the state (usable in contracts when the bare variant name belongs to only one of those enums); named integer `const` items |
 | Errors | Fieldless error enums; returning `Ok(())` or `Err(E::Variant)` |
-| Control flow | `if`/`else`, `match` on fieldless enums and integers without guards, `loop`/`while`, early `return` |
+| Control flow | `if`/`else`, `match` on fieldless enums, integers and a local `Result<(), E>` without guards, `loop`/`while`, early `return`; assignment to a `mut` parameter |
 | Arithmetic | `+`, `-` and `*` with the profile below; `/` and `%` with a division-by-zero panic; `wrapping_add`/`wrapping_sub`/`wrapping_mul`; comparisons; `&&`, `\|\|`; integer `!x`; `bool as` integer |
 | Casts | Integer-to-integer `as`; `bool as` integer (false is 0, true is 1) |
 | Arrays and tuples | Array literals and repeats assigned to a modelled array field; tuple locals and tuple assignment such as `(self.n, self.m) = (self.m, self.n)` |
@@ -40,10 +41,11 @@ overflow asserts from MIR. Release extraction compiles with
 
 Plain `+`, `-` and `*` follow the profile. In debug they panic on overflow,
 and that panic is `NoPanic`, including an unsigned subtraction whose
-mathematical result is negative. In release they wrap; that wrap is defined
-by the profile and is not reported as `NoOverflow`. A wrapped `u32` or `u64`
-value above TLC's 32-bit integers is `INCONCLUSIVE`, never a wrong verdict.
-A contract that must reject overflow should use the debug profile.
+mathematical result is negative. In release they wrap in the model, and
+that overflow is a `NoOverflow` violation: a property named `NoOverflow`
+cannot hold when an overflow happens. Only explicit `wrapping_*` is exempt.
+A wrapped `u32` or `u64` value above TLC's 32-bit integers is
+`INCONCLUSIVE`, never a wrong verdict.
 
 `checked_*` returns `Option`, which this subset does not model, and is
 diagnosed. `saturating_*` needs a select operator that the IR does not
@@ -83,8 +85,7 @@ These inputs name a program or a toolchain and are refused unless
 - `rustflags` that contain a linker (`-C linker` or `-Clinker`);
 - `include`, which can pull in another Cargo configuration.
 
-These inputs execute crate code and are refused unless `execution.allow`
-or `--exec` is set:
+These inputs execute crate code and are refused unless `--exec` is set:
 
 - `build.rs`, or a `package.build = "…"` path;
 - a crate that declares a proc-macro;
@@ -122,11 +123,14 @@ What cannot happen, on the pinned nightly used here:
   does not compile, and a runtime `fn` that writes a file is not executed
   by type-checking.
 
-`env!` and `include_str!` are different: during type-check, `rustc` reads
-environment variables and files, including paths outside the crate. The
-consequence is that extraction can observe those values and place them in
-the model, and a missing variable or file fails extraction. That read is
-done by the compiler, not by running the crate.
+`env!`, `option_env!`, `include!`, `include_str!` and `include_bytes!` are
+refused. During type-check, `rustc` would read environment variables and
+files, including paths outside the crate, and those inputs are not part of
+the cache key. A crate that uses them is not extracted.
+
+Replay builds the state with `Default` and then writes every modelled field.
+The target type, and the mutex payload when there is one, must implement
+`Default`. Replay itself needs `--exec`.
 
 Const evaluation is therefore not a way to start a program. A crate that
 panics or loops in const evaluation can still deny a verdict.
@@ -141,7 +145,9 @@ panics or loops in const evaluation can still deny a verdict.
 | `Option`, `checked_*`, `saturating_*`, slices, `Vec`, `String`, maps, nested structs other than the flattened mutex payload | `rust.unsupported.construct`, `rust.unmodelled.field` |
 | More than one mutex field | `rust.unmodelled.field` |
 | `async`, traits other than the modelled comparisons, closures, macros that remain after type check | `rust.unsupported.construct` |
-| `build.rs`, `package.build`, proc-macros, dependencies | refused unless execution is allowed |
+| `build.rs`, `package.build`, proc-macros, dependencies | refused unless `--exec` is passed |
+| `include!`, `include_str!`, `include_bytes!`, `env!`, `option_env!` | refused |
+| A bare enum variant name declared by two state enums | `rust.ambiguous.constant` |
 | `rust-toolchain.toml`, Cargo `rustc-wrapper` / `runner` / `linker` / `build.rustc` / `[env] RUSTC_WRAPPER` / linker `rustflags` / `include` | refused unless `--trust-project-tools` |
 
 A field of an unsupported type is reported, and a method that touches it is

@@ -8,17 +8,21 @@ use potoca_ir::{
     Module, PROTOCOL_VERSION, Param, Place as IrPlace, Procedure, Register, Severity, Span,
     StateType, Target, Terminator, Type, UnOp, Value,
 };
+use rustc_public::mir::alloc::GlobalAlloc;
 use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{
     AggregateKind, AssertMessage, BinOp as MirBinOp, Body, ConstOperand, Local as MirLocal,
     Operand, Place as MirPlace, ProjectionElem, Rvalue, StatementKind, TerminatorKind,
     UnOp as MirUnOp,
 };
+use rustc_public::target::MachineInfo;
 use rustc_public::ty::{
     AdtDef, AdtKind, Allocation, ConstantKind, FnDef, IntTy, RigidTy, Span as MirSpan, Ty,
     TyConstKind, UintTy, UnevaluatedConst, VariantIdx,
 };
-use rustc_public::{CrateDef, CrateDefType, ItemKind, all_local_items, local_crate};
+use rustc_public::{
+    CrateDef, CrateDefType, ItemKind, all_local_items, all_trait_impls, local_crate,
+};
 
 pub struct ExtractRequest {
     pub dir: PathBuf,
@@ -28,17 +32,15 @@ pub struct ExtractRequest {
     pub profile: String,
     pub crate_name: String,
     pub edition: String,
+    pub crate_root: String,
+    pub features: Vec<String>,
+    pub overflow_checks: bool,
+    pub debug_assertions: bool,
 }
 
 pub fn extract_module(req: &ExtractRequest) -> Result<Module, String> {
-    let krate = local_crate();
     let mut diags = Vec::new();
-    let type_def = find_type(&req.module, &req.type_name).ok_or_else(|| {
-        format!(
-            "type {}::{} was not found in crate {}",
-            req.module, req.type_name, krate.name
-        )
-    })?;
+    let type_def = find_type(&req.module, &req.type_name)?;
     if type_def.kind() != AdtKind::Struct {
         return Err(format!("{} is not a struct", req.type_name));
     }
@@ -57,11 +59,26 @@ pub fn extract_module(req: &ExtractRequest) -> Result<Module, String> {
         .collect();
     collect_enums_and_errors_in(
         &req.dir,
-        Some(&req.module),
         &field_enums,
         &mut constants,
         &mut errors,
+        &mut diags,
     );
+    if let Some(mutex) = &flatten.mutex {
+        let inner: Vec<&str> = flatten.data.values().map(String::as_str).collect();
+        let outer: Vec<&str> = flatten.outer.values().map(String::as_str).collect();
+        diags.push(Diagnostic {
+            code: "rust.layout".into(),
+            severity: Severity::Note,
+            message: format!(
+                "mutex={mutex};inner={};outer={}",
+                inner.join(","),
+                outer.join(",")
+            ),
+            span: span_of(type_def.span(), &req.dir),
+            procedure: None,
+        });
+    }
     diags.push(Diagnostic {
         code: "rust.assumption.profile".into(),
         severity: Severity::Note,
@@ -76,7 +93,7 @@ pub fn extract_module(req: &ExtractRequest) -> Result<Module, String> {
         req.methods.clone()
     };
     for name in &wanted {
-        match find_method(&req.module, &req.type_name, name) {
+        match find_method(&req.module, &req.type_name, name)? {
             Some(item) => {
                 let proc =
                     translate_method(req, name, item, type_def, &flatten, &mut diags, &mut errors);
@@ -92,6 +109,7 @@ pub fn extract_module(req: &ExtractRequest) -> Result<Module, String> {
             }
         }
     }
+    collect_param_enums(&req.dir, &procedures, &mut constants);
 
     Ok(Module {
         protocol_version: PROTOCOL_VERSION,
@@ -118,6 +136,8 @@ struct Flatten {
     mutex: Option<String>,
     /// Map from inner (or direct) field index to IR field name.
     data: BTreeMap<usize, String>,
+    /// Outer fields that sit beside a mutex field.
+    outer: BTreeMap<usize, String>,
     inner_name: Option<String>,
 }
 
@@ -135,6 +155,7 @@ fn state_fields(
     let mut flatten = Flatten {
         mutex: None,
         data: BTreeMap::new(),
+        outer: BTreeMap::new(),
         inner_name: None,
     };
     let raw = variant.fields();
@@ -156,11 +177,11 @@ fn state_fields(
             mutex_inner = Some((i, inner, f.name.clone()));
         }
     }
-    if let Some((_, inner, mutex_name)) = mutex_inner {
+    if let Some((mutex_idx, inner, mutex_name)) = mutex_inner {
         flatten.mutex = Some(mutex_name.clone());
         flatten.inner_name = Some(inner.name());
         fields.push(Field {
-            name: mutex_name,
+            name: mutex_name.clone(),
             kind: FieldKind::Mutex,
             atomic: false,
             span: span_of(def.span(), dir),
@@ -172,9 +193,52 @@ fn state_fields(
             .ok_or("Mutex inner type has no fields")?
             .fields();
         for (i, f) in inner_fields.iter().enumerate() {
+            if f.name == mutex_name || fields.iter().any(|e| e.name == f.name) {
+                diags.push(diag(
+                    "rust.unmodelled.field",
+                    format!(
+                        "flattened field {} collides with another state field",
+                        f.name
+                    ),
+                    span_of(f.span(), dir),
+                    None,
+                ));
+                continue;
+            }
             match map_data_ty(f.ty()) {
                 Some(ty) => {
                     flatten.data.insert(i, f.name.clone());
+                    fields.push(Field {
+                        name: f.name.clone(),
+                        kind: FieldKind::Data { ty },
+                        atomic: false,
+                        span: span_of(f.span(), dir),
+                    });
+                }
+                None => diags.push(diag(
+                    "rust.unmodelled.field",
+                    format!("field {} has a type outside the supported subset", f.name),
+                    span_of(f.span(), dir),
+                    None,
+                )),
+            }
+        }
+        for (i, f) in raw.iter().enumerate() {
+            if i == mutex_idx {
+                continue;
+            }
+            if fields.iter().any(|e| e.name == f.name) {
+                diags.push(diag(
+                    "rust.unmodelled.field",
+                    format!("field {} collides with a flattened mutex field", f.name),
+                    span_of(f.span(), dir),
+                    None,
+                ));
+                continue;
+            }
+            match map_data_ty(f.ty()) {
+                Some(ty) => {
+                    flatten.outer.insert(i, f.name.clone());
                     fields.push(Field {
                         name: f.name.clone(),
                         kind: FieldKind::Data { ty },
@@ -244,6 +308,26 @@ fn translate_method(
         defers_effects: false,
         unordered_reads: vec![],
     };
+    if let Some(body) = item.body() {
+        let ret = body.locals()[0].ty;
+        if is_result_unit(ret)
+            && let Ok(err) = result_error_enum(ret)
+        {
+            let variants = err
+                .variants()
+                .iter()
+                .map(|v| v.name())
+                .collect::<Vec<_>>()
+                .join(",");
+            diags.push(Diagnostic {
+                code: "rust.error".into(),
+                severity: Severity::Note,
+                message: format!("{name}={}={variants}", short_name(&err.name())),
+                span: span.clone(),
+                procedure: Some(name.into()),
+            });
+        }
+    }
     let Some(body) = item.body() else {
         diags.push(diag(
             "rust.unsupported.method",
@@ -318,7 +402,7 @@ impl<'a> Translator<'a> {
             const_refs: HashMap::new(),
             panic_msgs: HashMap::new(),
             next_reg: 0,
-            synth: 10_000,
+            synth: 1_000_000,
         }
     }
 
@@ -345,6 +429,9 @@ impl<'a> Translator<'a> {
         }
         let params = self.params()?;
         let results = self.results()?;
+        self.prepend_param_locals(&params)?;
+        self.propagate_copies();
+        self.drop_unused();
         self.remap_synthetic_blocks();
         Ok(Procedure {
             name: self.name.into(),
@@ -365,7 +452,7 @@ impl<'a> Translator<'a> {
         let mut map = HashMap::new();
         let mut next = self.body.blocks.len() as u32;
         for b in &self.blocks {
-            if b.id >= 10_000 {
+            if b.id >= 1_000_000 {
                 map.insert(b.id, next);
                 next += 1;
             }
@@ -404,9 +491,39 @@ impl<'a> Translator<'a> {
     fn declare_locals(&mut self) -> Result<(), String> {
         for (i, decl) in self.body.locals().iter().enumerate() {
             if i == 0 {
+                if is_result_unit(decl.ty) {
+                    let err_ty = result_error_ir(decl.ty)?;
+                    self.record_result_errors(decl.ty)?;
+                    self.locals.push(Local {
+                        id: local_id(0),
+                        name: local_id(0),
+                        ty: Type::Error,
+                    });
+                    self.locals.push(Local {
+                        id: result_tag_id(0),
+                        name: result_tag_id(0),
+                        ty: Type::Int {
+                            bits: 64,
+                            signed: true,
+                            name: None,
+                        },
+                    });
+                    self.locals.push(Local {
+                        id: result_payload_id(0),
+                        name: result_payload_id(0),
+                        ty: err_ty,
+                    });
+                }
                 continue;
             }
             if i <= self.body.arg_locals().len() {
+                if let Some(ty) = map_param_ty(decl.ty) {
+                    self.locals.push(Local {
+                        id: local_id(i),
+                        name: local_id(i),
+                        ty,
+                    });
+                }
                 continue;
             }
             if is_ref_ty(decl.ty) || is_mutexish(decl.ty) {
@@ -416,10 +533,26 @@ impl<'a> Translator<'a> {
                 continue;
             }
             if is_result_unit(decl.ty) {
+                let err_ty = result_error_ir(decl.ty)?;
+                self.record_result_errors(decl.ty)?;
                 self.locals.push(Local {
                     id: local_id(i),
                     name: local_id(i),
                     ty: Type::Error,
+                });
+                self.locals.push(Local {
+                    id: result_tag_id(i),
+                    name: result_tag_id(i),
+                    ty: Type::Int {
+                        bits: 64,
+                        signed: true,
+                        name: None,
+                    },
+                });
+                self.locals.push(Local {
+                    id: result_payload_id(i),
+                    name: result_payload_id(i),
+                    ty: err_ty,
                 });
                 continue;
             }
@@ -478,12 +611,29 @@ impl<'a> Translator<'a> {
             return Ok(vec![]);
         }
         if is_result_unit(ty) {
-            self.record_result_errors(ty);
+            self.record_result_errors(ty)?;
+            let err_ty = result_error_ir(ty)?;
             if !self.locals.iter().any(|l| l.id == local_id(0)) {
                 self.locals.push(Local {
                     id: local_id(0),
                     name: local_id(0),
                     ty: Type::Error,
+                });
+            }
+            if !self.locals.iter().any(|l| l.id == result_tag_id(0)) {
+                self.locals.push(Local {
+                    id: result_tag_id(0),
+                    name: result_tag_id(0),
+                    ty: Type::Int {
+                        bits: 64,
+                        signed: true,
+                        name: None,
+                    },
+                });
+                self.locals.push(Local {
+                    id: result_payload_id(0),
+                    name: result_payload_id(0),
+                    ty: err_ty,
                 });
             }
             return Ok(vec![Type::Error]);
@@ -504,16 +654,8 @@ impl<'a> Translator<'a> {
         ))
     }
 
-    fn record_result_errors(&mut self, ty: Ty) {
-        let Some(RigidTy::Adt(_, args)) = ty.kind().rigid().cloned() else {
-            return;
-        };
-        let Some(err_ty) = args.0.get(1).and_then(|a| a.ty()) else {
-            return;
-        };
-        let Some(def) = adt_of(*err_ty) else {
-            return;
-        };
+    fn record_result_errors(&mut self, ty: Ty) -> Result<(), String> {
+        let def = result_error_enum(ty)?;
         for v in def.variants() {
             let id = v.name();
             if self.errors.iter().any(|e| e.id == id) {
@@ -525,6 +667,7 @@ impl<'a> Translator<'a> {
                 span: span_of(def.span(), &self.req.dir),
             });
         }
+        Ok(())
     }
 
     fn stmt(
@@ -606,12 +749,53 @@ impl<'a> Translator<'a> {
                 }
             }
         }
+        if place.projection.is_empty()
+            && is_result_unit(self.body.locals()[place.local].ty)
+            && let Rvalue::Use(Operand::Copy(src) | Operand::Move(src), _) = rv
+            && src.projection.is_empty()
+            && is_result_unit(self.body.locals()[src.local].ty)
+        {
+            for (dst, from) in [
+                (local_id(place.local), local_id(src.local)),
+                (result_tag_id(place.local), result_tag_id(src.local)),
+                (result_payload_id(place.local), result_payload_id(src.local)),
+            ] {
+                let loaded = self.fresh_reg(
+                    self.locals
+                        .iter()
+                        .find(|l| l.id == from)
+                        .map(|l| l.ty.clone())
+                        .unwrap_or(Type::Error),
+                );
+                instrs.push(Instr {
+                    kind: InstrKind::LoadLocal {
+                        dst: loaded.clone(),
+                        local: from,
+                        path: vec![],
+                    },
+                    span: span.clone(),
+                });
+                instrs.push(Instr {
+                    kind: InstrKind::StoreLocal {
+                        local: dst,
+                        path: vec![],
+                        value: Expr::Reg { id: loaded },
+                    },
+                    span: span.clone(),
+                });
+            }
+            return Ok(());
+        }
         match rv {
             Rvalue::Ref(_, _, src) => {
                 if place.projection.is_empty()
                     && let Some(alias) = self.alias_of_place(src)?
                 {
                     self.aliases.insert(place.local, alias);
+                    return Ok(());
+                }
+                if place.projection.is_empty() && src.projection.is_empty() {
+                    self.aliases.insert(place.local, Alias::RefLocal(src.local));
                     return Ok(());
                 }
                 Err("reference to an unmodelled place".into())
@@ -672,7 +856,7 @@ impl<'a> Translator<'a> {
                 self.write_place(place, value, span, instrs)
             }
             Rvalue::Discriminant(p) => {
-                let v = self.read_place(p, instrs, &span)?;
+                let v = self.read_discriminant(p, instrs, &span)?;
                 self.write_place(place, v, span, instrs)
             }
             Rvalue::Aggregate(kind, ops) => {
@@ -708,6 +892,11 @@ impl<'a> Translator<'a> {
                 let n = count
                     .eval_target_usize()
                     .map_err(|_| "array repeat length is not a constant".to_string())?;
+                if n > 1024 {
+                    return Err(format!(
+                        "array repeat length {n} is larger than the modelled bound of 1024"
+                    ));
+                }
                 let elems = vec![elem; n as usize];
                 self.write_place(place, Expr::ArrayLit { elems }, span, instrs)
             }
@@ -822,8 +1011,9 @@ impl<'a> Translator<'a> {
         span: Span,
         instrs: &mut Vec<Instr>,
     ) -> Result<(), String> {
-        let name = callee_name(func)?;
-        if name.ends_with("Mutex::<T>::lock") || name.ends_with("Mutex::lock") {
+        let def = callee_def(func)?;
+        let name = def.name();
+        if is_std_mutex_lock(def) {
             let mutex = self.mutex_from_arg(args)?;
             instrs.push(Instr {
                 kind: InstrKind::Lock {
@@ -838,7 +1028,7 @@ impl<'a> Translator<'a> {
             }
             return Ok(());
         }
-        if name.ends_with("Result::<T, E>::unwrap") || name.ends_with("Result::unwrap") {
+        if is_std_result_unwrap(def) {
             if let Some(arg) = args.first()
                 && let Some(p) = operand_place(arg)
                 && let Some(Alias::Guard(m)) = self.aliases.get(&p.local).cloned()
@@ -849,7 +1039,7 @@ impl<'a> Translator<'a> {
             }
             return Err("Result::unwrap is only modelled on Mutex::lock".into());
         }
-        if name.ends_with("Deref::deref") || name.ends_with("DerefMut::deref_mut") {
+        if is_std_deref(def) {
             if let Some(arg) = args.first()
                 && let Some(p) = operand_place(arg)
             {
@@ -866,14 +1056,14 @@ impl<'a> Translator<'a> {
             }
             return Err("Deref is only modelled on a mutex guard or the receiver".into());
         }
-        if name.ends_with("PartialEq::eq") || name.ends_with("PartialEq::ne") {
+        if is_std_partial_eq(def) {
             if args.len() != 2 {
                 return Err("PartialEq call with unexpected arity".into());
             }
             let l = self.deref_operand(&args[0], instrs, &span)?;
             let r = self.deref_operand(&args[1], instrs, &span)?;
             let ty = self.deref_operand_ty(&args[0])?;
-            let op = if name.ends_with("ne") {
+            let op = if is_std_partial_ne(def) {
                 BinOp::Ne
             } else {
                 BinOp::Eq
@@ -886,13 +1076,10 @@ impl<'a> Translator<'a> {
             };
             return self.write_place(dest, value, span, instrs);
         }
-        if let Some(kind) = wrapping_kind(&name) {
+        if let Some(kind) = wrapping_kind(def) {
             return self.int_method(kind, args, dest, span, instrs);
         }
-        if name.ends_with("Arguments::<'_>::from_str")
-            || name.ends_with("Arguments::from_str")
-            || name.contains("Arguments") && name.ends_with("from_str")
-        {
+        if is_std_arguments_from_str(def) {
             let msg = args
                 .first()
                 .and_then(const_str)
@@ -902,7 +1089,20 @@ impl<'a> Translator<'a> {
             }
             return Ok(());
         }
-        if is_panic_call(&name) {
+        if is_std_unreachable(def) {
+            instrs.push(Instr {
+                kind: InstrKind::PanicIf {
+                    cond: Expr::Const {
+                        value: Value::Bool(true),
+                        ty: Type::Bool,
+                    },
+                    message: "unreachable".into(),
+                },
+                span,
+            });
+            return Ok(());
+        }
+        if is_panic_call(def) {
             let msg = self.panic_message(args);
             instrs.push(Instr {
                 kind: InstrKind::PanicIf {
@@ -916,7 +1116,7 @@ impl<'a> Translator<'a> {
             });
             return Ok(());
         }
-        if name.ends_with("mem::drop") {
+        if is_std_drop(def) {
             if let Some(arg) = args.first()
                 && let Some(p) = operand_place(arg)
                 && let Some(Alias::Guard(mutex)) = self.aliases.get(&p.local).cloned()
@@ -1205,17 +1405,17 @@ impl<'a> Translator<'a> {
             local: 0,
             projection: vec![],
         };
-        // If the last assignment stored a constant aggregate we already wrote
-        // an error value into local 0 when the local is modelled as Error.
-        if self.locals.iter().any(|l| l.id == local_id(0)) {
+        if self.locals.iter().any(|l| l.id == result_tag_id(0)) {
             return self.read_place(&place, instrs, span);
         }
         // Model the return local as an error local on demand.
-        self.locals.push(Local {
-            id: local_id(0),
-            name: local_id(0),
-            ty: Type::Error,
-        });
+        if !self.locals.iter().any(|l| l.id == local_id(0)) {
+            self.locals.push(Local {
+                id: local_id(0),
+                name: local_id(0),
+                ty: Type::Error,
+            });
+        }
         self.read_place(&place, instrs, span)
     }
 
@@ -1256,7 +1456,7 @@ impl<'a> Translator<'a> {
                         },
                     });
                 }
-                if is_result_name(&def.name()) {
+                if is_std_result(*def) {
                     let idx = variant_index(def, *variant)?;
                     if idx == 0 {
                         return Ok(Expr::Const {
@@ -1342,6 +1542,34 @@ impl<'a> Translator<'a> {
                 return Ok(());
             }
             if is_mutexish(lty) {
+                return Ok(());
+            }
+            if is_result_unit(lty) {
+                let (tag, payload, stored) = result_parts(lty, &value)?;
+                instrs.push(Instr {
+                    kind: InstrKind::StoreLocal {
+                        local: result_tag_id(place.local),
+                        path: vec![],
+                        value: tag,
+                    },
+                    span: span.clone(),
+                });
+                instrs.push(Instr {
+                    kind: InstrKind::StoreLocal {
+                        local: result_payload_id(place.local),
+                        path: vec![],
+                        value: payload,
+                    },
+                    span: span.clone(),
+                });
+                instrs.push(Instr {
+                    kind: InstrKind::StoreLocal {
+                        local: local_id(place.local),
+                        path: vec![],
+                        value: stored,
+                    },
+                    span,
+                });
                 return Ok(());
             }
             instrs.push(Instr {
@@ -1440,10 +1668,24 @@ impl<'a> Translator<'a> {
             });
             return Ok(Expr::Reg { id: dst });
         }
+        if place.projection.len() == 2
+            && matches!(place.projection[0], ProjectionElem::Downcast(_))
+            && matches!(place.projection[1], ProjectionElem::Field(0, _))
+            && is_result_unit(self.body.locals()[place.local].ty)
+        {
+            let ty = result_error_ir(self.body.locals()[place.local].ty)?;
+            let dst = self.fresh_reg(ty);
+            instrs.push(Instr {
+                kind: InstrKind::LoadLocal {
+                    dst: dst.clone(),
+                    local: result_payload_id(place.local),
+                    path: vec![],
+                },
+                span: span.clone(),
+            });
+            return Ok(Expr::Reg { id: dst });
+        }
         if place.projection.is_empty() {
-            if let Some(arg) = self.param_expr(place.local) {
-                return Ok(arg);
-            }
             let lty = self.body.locals()[place.local].ty;
             let ty = if is_result_unit(lty) {
                 Type::Error
@@ -1475,8 +1717,8 @@ impl<'a> Translator<'a> {
         match op {
             Operand::Copy(p) | Operand::Move(p) => self.read_place(p, instrs, span),
             Operand::Constant(c) => self.const_expr(c),
-            Operand::RuntimeChecks(_) => Ok(Expr::Const {
-                value: Value::Bool(true),
+            Operand::RuntimeChecks(kind) => Ok(Expr::Const {
+                value: Value::Bool(self.runtime_check(kind.clone())),
                 ty: Type::Bool,
             }),
         }
@@ -1554,8 +1796,17 @@ impl<'a> Translator<'a> {
                 ConstantKind::Allocated(alloc) => {
                     let value = match &ir {
                         Type::Bool => Value::Bool(alloc.read_bool().map_err(|e| format!("{e}"))?),
-                        Type::Int { bits, signed, .. } => {
-                            Value::Int(decode_alloc(alloc, *bits, *signed)?)
+                        Type::Int { bits, signed, name } => {
+                            if name.is_some()
+                                && let Some(def) = adt_of(ty)
+                            {
+                                Value::Int(decode_enum_alloc(def, alloc).ok_or_else(|| {
+                                    "enum constant could not be decoded from the compiler"
+                                        .to_string()
+                                })?)
+                            } else {
+                                Value::Int(decode_alloc(alloc, *bits, *signed)?)
+                            }
                         }
                         Type::Error => {
                             return Err("allocated error constants are not modelled".into());
@@ -1588,8 +1839,17 @@ impl<'a> Translator<'a> {
                             Type::Bool => {
                                 Value::Bool(alloc.read_bool().map_err(|e| format!("{e}"))?)
                             }
-                            Type::Int { bits, signed, .. } => {
-                                Value::Int(decode_alloc(&alloc, *bits, *signed)?)
+                            Type::Int { bits, signed, name } => {
+                                if name.is_some()
+                                    && let Some(def) = adt_of(ty)
+                                {
+                                    Value::Int(decode_enum_alloc(def, &alloc).ok_or_else(|| {
+                                        "enum constant could not be decoded from the compiler"
+                                            .to_string()
+                                    })?)
+                                } else {
+                                    Value::Int(decode_alloc(&alloc, *bits, *signed)?)
+                                }
                             }
                             Type::Array { len, elem } => decode_array(&alloc, *len, elem)?,
                             _ => {
@@ -1629,9 +1889,9 @@ impl<'a> Translator<'a> {
         let path = PathBuf::from(&file);
         let text = std::fs::read_to_string(&path).ok()?;
         let line = text.lines().nth(lines.start_line.saturating_sub(1))?;
-        let start = lines.start_col.saturating_sub(1);
+        let start = char_byte_index(line, lines.start_col.saturating_sub(1));
         let end = if lines.start_line == lines.end_line {
-            lines.end_col.saturating_sub(1).min(line.len())
+            char_byte_index(line, lines.end_col.saturating_sub(1))
         } else {
             line.len()
         };
@@ -1672,6 +1932,7 @@ impl<'a> Translator<'a> {
                     if self.flatten.mutex.is_none() {
                         return Ok(self.flatten.data.get(&idx).cloned().map(Alias::Field));
                     }
+                    return Ok(self.flatten.outer.get(&idx).cloned().map(Alias::Field));
                 }
                 Some(Alias::InnerRef) => {
                     return Ok(self.flatten.data.get(&idx).cloned().map(Alias::Field));
@@ -1703,6 +1964,9 @@ impl<'a> Translator<'a> {
                 Some(Alias::SelfRef) if self.flatten.mutex.is_none() => {
                     return Ok(self.flatten.data.get(&idx).cloned());
                 }
+                Some(Alias::SelfRef) => {
+                    return Ok(self.flatten.outer.get(&idx).cloned());
+                }
                 _ => {}
             }
         }
@@ -1719,6 +1983,7 @@ impl<'a> Translator<'a> {
                 Some(Alias::SelfRef) if self.flatten.mutex.is_none() => {
                     self.flatten.data.get(&idx).cloned()
                 }
+                Some(Alias::SelfRef) => self.flatten.outer.get(&idx).cloned(),
                 _ => None,
             };
             if let Some(name) = name
@@ -1747,6 +2012,7 @@ impl<'a> Translator<'a> {
             Some(Alias::SelfRef) if self.flatten.mutex.is_none() => {
                 self.flatten.data.get(&idx).cloned()
             }
+            Some(Alias::SelfRef) => self.flatten.outer.get(&idx).cloned(),
             _ => None,
         };
         let Some(field) = name else {
@@ -1828,24 +2094,154 @@ impl<'a> Translator<'a> {
         fields.iter().position(|f| &f.name == mutex)
     }
 
-    fn param_expr(&self, local: MirLocal) -> Option<Expr> {
-        if local == 0 || local > self.body.arg_locals().len() {
-            return None;
+    fn prepend_param_locals(&mut self, params: &[Param]) -> Result<(), String> {
+        let span = span_of(self.body.span, &self.req.dir);
+        let mut instrs = Vec::new();
+        for (i, param) in params.iter().enumerate() {
+            let local = i + 2;
+            if !self.locals.iter().any(|l| l.id == local_id(local)) {
+                continue;
+            }
+            instrs.push(Instr {
+                kind: InstrKind::StoreLocal {
+                    local: local_id(local),
+                    path: vec![],
+                    value: Expr::Param {
+                        name: param.name.clone(),
+                    },
+                },
+                span: span.clone(),
+            });
         }
-        if local == 1 {
-            return None;
+        if let Some(block) = self.blocks.iter_mut().find(|b| b.id == 0) {
+            instrs.append(&mut block.instrs);
+            block.instrs = instrs;
         }
-        let mut names = HashMap::new();
-        for info in &self.body.var_debug_info {
-            if let Some(l) = info.local() {
-                names.insert(l, info.name.clone());
+        Ok(())
+    }
+
+    fn propagate_copies(&mut self) {
+        for block in &mut self.blocks {
+            let mut env: HashMap<String, Expr> = HashMap::new();
+            let mut kept = Vec::new();
+            for instr in block.instrs.drain(..) {
+                match &instr.kind {
+                    InstrKind::StoreLocal { local, path, value } if path.is_empty() => {
+                        let value = subst_expr(value, &env);
+                        env.insert(local.clone(), value.clone());
+                        kept.push(Instr {
+                            kind: InstrKind::StoreLocal {
+                                local: local.clone(),
+                                path: vec![],
+                                value,
+                            },
+                            span: instr.span,
+                        });
+                    }
+                    InstrKind::LoadLocal { dst, local, path } if path.is_empty() => {
+                        if let Some(value) = env.get(local).cloned() {
+                            env.insert(dst.clone(), value.clone());
+                            kept.push(Instr {
+                                kind: InstrKind::Let {
+                                    dst: dst.clone(),
+                                    value,
+                                },
+                                span: instr.span,
+                            });
+                        } else {
+                            env.remove(dst);
+                            kept.push(instr);
+                        }
+                    }
+                    InstrKind::Let { dst, value } => {
+                        let value = subst_expr(value, &env);
+                        env.insert(dst.clone(), value.clone());
+                        kept.push(Instr {
+                            kind: InstrKind::Let {
+                                dst: dst.clone(),
+                                value,
+                            },
+                            span: instr.span,
+                        });
+                    }
+                    _ => {
+                        env.clear();
+                        kept.push(instr);
+                    }
+                }
+            }
+            block.instrs = kept;
+            block.term = subst_term(&block.term, &env);
+        }
+    }
+
+    fn drop_unused(&mut self) {
+        loop {
+            let mut used = HashMap::<String, usize>::new();
+            for block in &self.blocks {
+                for instr in &block.instrs {
+                    for name in instr_uses(&instr.kind) {
+                        *used.entry(name).or_insert(0) += 1;
+                    }
+                }
+                for name in term_uses(&block.term) {
+                    *used.entry(name).or_insert(0) += 1;
+                }
+            }
+            let mut changed = false;
+            for block in &mut self.blocks {
+                let before = block.instrs.len();
+                block.instrs.retain(|instr| match &instr.kind {
+                    InstrKind::Let { dst, .. } | InstrKind::LoadLocal { dst, .. } => {
+                        used.get(dst).copied().unwrap_or(0) > 0
+                    }
+                    InstrKind::StoreLocal { local, path, .. } if path.is_empty() => {
+                        used.get(local).copied().unwrap_or(0) > 0
+                    }
+                    _ => true,
+                });
+                if block.instrs.len() != before {
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
-        let name = names
-            .get(&local)
-            .cloned()
-            .unwrap_or_else(|| format!("arg{}", local - 1));
-        Some(Expr::Param { name })
+    }
+
+    fn runtime_check(&self, kind: rustc_public::mir::RuntimeChecks) -> bool {
+        match kind {
+            rustc_public::mir::RuntimeChecks::OverflowChecks => self.req.overflow_checks,
+            rustc_public::mir::RuntimeChecks::UbChecks
+            | rustc_public::mir::RuntimeChecks::ContractChecks => self.req.debug_assertions,
+        }
+    }
+
+    fn read_discriminant(
+        &mut self,
+        place: &MirPlace,
+        instrs: &mut Vec<Instr>,
+        span: &Span,
+    ) -> Result<Expr, String> {
+        let ty = self.body.locals()[place.local].ty;
+        if place.projection.is_empty() && is_result_unit(ty) {
+            let dst = self.fresh_reg(Type::Int {
+                bits: 64,
+                signed: true,
+                name: None,
+            });
+            instrs.push(Instr {
+                kind: InstrKind::LoadLocal {
+                    dst: dst.clone(),
+                    local: result_tag_id(place.local),
+                    path: vec![],
+                },
+                span: span.clone(),
+            });
+            return Ok(Expr::Reg { id: dst });
+        }
+        self.read_place(place, instrs, span)
     }
 
     fn operand_ir_ty(&self, op: &Operand) -> Result<Type, String> {
@@ -1857,6 +2253,21 @@ impl<'a> Translator<'a> {
 
     fn field_ty(&self, name: &str) -> Result<Type, String> {
         // Recompute from flatten is not stored; look at inner/direct fields.
+        if self.flatten.outer.values().any(|n| n == name) {
+            let fields = self
+                .type_def
+                .variants()
+                .into_iter()
+                .next()
+                .ok_or("type has no fields")?
+                .fields();
+            for f in fields {
+                if f.name == name {
+                    return map_data_ty(f.ty())
+                        .ok_or_else(|| format!("field {name} is unmodelled"));
+                }
+            }
+        }
         let def = if let Some(inner) = &self.flatten.inner_name {
             find_type_by_name(inner).ok_or_else(|| format!("inner type {inner} not found"))?
         } else {
@@ -1975,44 +2386,62 @@ fn tuple_proj(place: &MirPlace) -> Option<(MirLocal, usize)> {
     None
 }
 
-fn find_type(module: &str, name: &str) -> Option<AdtDef> {
+fn find_type(module: &str, name: &str) -> Result<AdtDef, String> {
+    let mut hits = Vec::new();
     for def in local_crate().adts() {
+        if def.kind() != AdtKind::Struct {
+            continue;
+        }
         let n = def.name();
-        if n.ends_with(name) && module_matches(&n, module) && short_name(&n) == name {
-            return Some(def);
+        if short_name(&n) == name && module_matches(&n, module, false) {
+            hits.push(def);
         }
     }
-    None
+    match hits.len() {
+        1 => Ok(hits.remove(0)),
+        0 => Err(format!(
+            "type {module}::{name} was not found as a whole path from the crate root"
+        )),
+        n => Err(format!(
+            "type {module}::{name} matches {n} items; the module path is ambiguous"
+        )),
+    }
 }
 
 fn find_type_by_name(full: &str) -> Option<AdtDef> {
     local_crate()
         .adts()
         .into_iter()
-        .find(|def| def.name() == full || def.name().ends_with(full))
+        .find(|def| def.name() == full)
 }
 
-fn find_method(module: &str, ty: &str, method: &str) -> Option<FnDef> {
-    let suffix = format!("{ty}::{method}");
+fn find_method(module: &str, ty: &str, method: &str) -> Result<Option<FnDef>, String> {
+    let mut hits = Vec::new();
     for item in local_crate().fn_defs() {
         let n = item.name();
-        if n.ends_with(&suffix) && module_matches(&n, module) && item.body().is_some() {
-            return Some(item);
+        if path_last(&n) == method
+            && method_type_name(&n).as_deref() == Some(ty)
+            && module_matches(&n, module, true)
+            && item.body().is_some()
+        {
+            hits.push(item);
         }
     }
-    None
+    match hits.len() {
+        0 => Ok(None),
+        1 => Ok(Some(hits.remove(0))),
+        n => Err(format!(
+            "method {ty}::{method} matches {n} items; the module path is ambiguous"
+        )),
+    }
 }
 
 fn method_names(module: &str, ty: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let needle = format!("{ty}::");
     for item in local_crate().fn_defs() {
         let n = item.name();
-        if let Some((_, rest)) = n.rsplit_once(&needle)
-            && module_matches(&n, module)
-            && !rest.contains("::")
-        {
-            out.push(rest.to_string());
+        if method_type_name(&n).as_deref() == Some(ty) && module_matches(&n, module, true) {
+            out.push(path_last(&n));
         }
     }
     out.sort();
@@ -2020,21 +2449,111 @@ fn method_names(module: &str, ty: &str) -> Vec<String> {
     out
 }
 
-fn module_matches(item: &str, module: &str) -> bool {
-    let module = module.trim_start_matches("./").replace('/', "::");
-    if module.is_empty() || module == "." {
-        return true;
+fn normalize_module(module: &str) -> String {
+    let module = module.trim().trim_start_matches("./").replace('/', "::");
+    if module == "." { String::new() } else { module }
+}
+
+fn path_segments(name: &str) -> Vec<String> {
+    let mut segs = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    let chars: Vec<char> = name.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '<' {
+            depth += 1;
+            cur.push(c);
+        } else if c == '>' {
+            depth = depth.saturating_sub(1);
+            cur.push(c);
+        } else if c == ':' && depth == 0 && chars.get(i + 1) == Some(&':') {
+            if !cur.is_empty() {
+                segs.push(cur.trim().to_string());
+                cur.clear();
+            }
+            i += 1;
+        } else {
+            cur.push(c);
+        }
+        i += 1;
     }
-    item.contains(&module)
+    if !cur.is_empty() {
+        segs.push(cur.trim().to_string());
+    }
+    segs
+}
+
+fn path_last(name: &str) -> String {
+    path_segments(name)
+        .last()
+        .cloned()
+        .unwrap_or_else(|| name.to_string())
+}
+
+fn crate_relative_segments(name: &str) -> Vec<String> {
+    let mut segs = path_segments(name);
+    let krate = local_crate().name;
+    if segs.first().map(String::as_str) == Some(krate.as_str()) {
+        segs.remove(0);
+    }
+    segs
+}
+
+fn item_module_path(name: &str, method: bool) -> String {
+    let mut segs = crate_relative_segments(name);
+    if segs.is_empty() {
+        return String::new();
+    }
+    if method {
+        segs.pop();
+    }
+    if segs
+        .last()
+        .is_some_and(|s| s.starts_with("<impl") || s.starts_with("impl"))
+    {
+        segs.pop();
+    } else if method && !segs.is_empty() {
+        // `module::Type::method` — drop the type.
+        segs.pop();
+    } else if !segs.is_empty() {
+        // `module::Type` — drop the type.
+        segs.pop();
+    }
+    segs.join("::")
+}
+
+fn module_matches(item: &str, module: &str, method: bool) -> bool {
+    item_module_path(item, method) == normalize_module(module)
+}
+
+fn method_type_name(name: &str) -> Option<String> {
+    let segs = path_segments(name);
+    if segs.len() < 2 {
+        return None;
+    }
+    let prev = &segs[segs.len() - 2];
+    if let Some(inner) = prev
+        .strip_prefix("<impl ")
+        .or_else(|| prev.strip_prefix("impl "))
+        .and_then(|s| s.strip_suffix('>').or(Some(s)))
+    {
+        let inner = inner.split(" as ").next().unwrap_or(inner).trim();
+        return Some(short_name(inner));
+    }
+    Some(prev.clone())
 }
 
 fn collect_enums_and_errors_in(
     dir: &Path,
-    _module: Option<&str>,
     field_enums: &[String],
     constants: &mut Vec<Constant>,
     errors: &mut Vec<ErrorDecl>,
+    diags: &mut Vec<Diagnostic>,
 ) {
+    let _ = errors;
+    let mut owners: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for def in local_crate().adts() {
         if def.kind() != AdtKind::Enum {
             continue;
@@ -2044,30 +2563,14 @@ fn collect_enums_and_errors_in(
             continue;
         }
         let name = short_name(&def.name());
-        if name == "StockError" || name.ends_with("Error") {
-            for v in def.variants() {
-                errors.push(ErrorDecl {
-                    id: v.name(),
-                    message: Some(v.name()),
-                    span: span_of(def.span(), dir),
-                });
-            }
-            continue;
-        }
         // Only enums stored in the target state become contract constants.
-        // Parameter-only enums (for example `Event`) often reuse variant
-        // names such as `Captured`; emitting both would make `constant()`
-        // pick the wrong discriminant.
         if !field_enums.iter().any(|n| n == &name) {
             continue;
         }
         for v in def.variants() {
             let discr = discr_of(def, v.idx()).unwrap_or(0);
-            if constants.iter().any(|c| c.name == v.name()) {
-                continue;
-            }
             constants.push(Constant {
-                name: v.name(),
+                name: format!("{name}::{}", v.name()),
                 ty: Type::Int {
                     bits: 64,
                     signed: true,
@@ -2076,8 +2579,9 @@ fn collect_enums_and_errors_in(
                 value: Value::Int(discr),
                 span: span_of(def.span(), dir),
             });
+            owners.entry(v.name()).or_default().push(name.clone());
         }
-        if let Some(discr) = default_discriminant(def, dir) {
+        if let Some(discr) = default_discriminant(def) {
             let key = format!("default::{name}");
             if !constants.iter().any(|c| c.name == key) {
                 constants.push(Constant {
@@ -2085,13 +2589,49 @@ fn collect_enums_and_errors_in(
                     ty: Type::Int {
                         bits: 64,
                         signed: true,
-                        name: Some(name),
+                        name: Some(name.clone()),
                     },
                     value: Value::Int(discr),
                     span: span_of(def.span(), dir),
                 });
             }
         }
+    }
+    for (variant, enums) in owners {
+        let mut unique = enums;
+        unique.sort();
+        unique.dedup();
+        if unique.len() != 1 {
+            diags.push(diag(
+                "rust.ambiguous.constant",
+                format!(
+                    "variant {variant} is declared by {}; a contract must not use the bare name",
+                    unique.join(" and ")
+                ),
+                Span {
+                    file: String::new(),
+                    line: 0,
+                    column: 0,
+                    call: 0,
+                },
+                None,
+            ));
+            continue;
+        }
+        let enum_name = unique.remove(0);
+        let Some(qualified) = constants
+            .iter()
+            .find(|c| c.name == format!("{enum_name}::{variant}"))
+            .cloned()
+        else {
+            continue;
+        };
+        constants.push(Constant {
+            name: variant,
+            ty: qualified.ty,
+            value: qualified.value,
+            span: qualified.span,
+        });
     }
 }
 
@@ -2104,8 +2644,7 @@ fn adt_of(ty: Ty) -> Option<AdtDef> {
 
 fn mutex_inner_ty(ty: Ty) -> Option<AdtDef> {
     let def = adt_of(ty)?;
-    let name = def.name();
-    if !(name.ends_with("sync::Mutex") || name.ends_with("sync::poison::mutex::Mutex")) {
+    if !is_std_mutex(def) {
         return None;
     }
     let args = match ty.kind().rigid() {
@@ -2144,9 +2683,6 @@ fn map_value_ty(ty: Ty) -> Option<Type> {
                 return None;
             }
             let name = short_name(&def.name());
-            if name == "StockError" || name.ends_with("Error") {
-                return Some(Type::Error);
-            }
             Some(Type::Int {
                 bits: 64,
                 signed: true,
@@ -2215,13 +2751,12 @@ fn is_mutexish(ty: Ty) -> bool {
         return true;
     }
     if let Some(def) = adt_of(ty) {
-        let n = def.name();
-        if n.contains("MutexGuard") || n.contains("PoisonError") {
+        if is_std_mutex_guard(def) || is_std_poison_error(def) {
             return true;
         }
         // Only the Result of Mutex::lock is an unmodelled lock value.
         // Result<(), E> is the method's return and must be stored.
-        if is_result_name(&n) {
+        if is_std_result(def) {
             return result_ok_is_guard(ty);
         }
     }
@@ -2241,9 +2776,7 @@ fn result_ok_is_guard(ty: Ty) -> bool {
 }
 
 fn is_mutex_guard(ty: Ty) -> bool {
-    adt_of(ty)
-        .map(|d| d.name().contains("MutexGuard"))
-        .unwrap_or(false)
+    adt_of(ty).map(is_std_mutex_guard).unwrap_or(false)
 }
 
 fn is_tuple_ty(ty: Ty) -> bool {
@@ -2261,7 +2794,7 @@ fn is_result_unit(ty: Ty) -> bool {
     let Some(def) = adt_of(ty) else {
         return false;
     };
-    if !is_result_name(&def.name()) {
+    if !is_std_result(def) {
         return false;
     }
     let kind = ty.kind();
@@ -2275,8 +2808,28 @@ fn is_result_unit(ty: Ty) -> bool {
         .unwrap_or(false)
 }
 
-fn is_result_name(name: &str) -> bool {
-    name.ends_with("result::Result") || name == "std::result::Result"
+fn is_std_crate(def: impl CrateDef) -> bool {
+    matches!(def.krate().name.as_str(), "core" | "std" | "alloc")
+}
+
+fn path_has(def: impl CrateDef, segment: &str) -> bool {
+    path_segments(&def.name()).iter().any(|s| s == segment)
+}
+
+fn is_std_result(def: AdtDef) -> bool {
+    is_std_crate(def) && path_last(&def.name()) == "Result" && path_has(def, "result")
+}
+
+fn is_std_mutex(def: AdtDef) -> bool {
+    is_std_crate(def) && path_last(&def.name()) == "Mutex" && path_has(def, "sync")
+}
+
+fn is_std_mutex_guard(def: AdtDef) -> bool {
+    is_std_crate(def) && path_last(&def.name()) == "MutexGuard" && path_has(def, "sync")
+}
+
+fn is_std_poison_error(def: AdtDef) -> bool {
+    is_std_crate(def) && path_last(&def.name()) == "PoisonError" && path_has(def, "sync")
 }
 
 fn peel_refs(mut ty: Ty) -> Ty {
@@ -2285,17 +2838,6 @@ fn peel_refs(mut ty: Ty) -> Ty {
             Some(RigidTy::Ref(_, inner, _)) => ty = *inner,
             _ => return ty,
         }
-    }
-}
-
-fn callee_name(func: &Operand) -> Result<String, String> {
-    let ty = match func {
-        Operand::Constant(c) => c.ty(),
-        _ => return Err("indirect call is not supported".into()),
-    };
-    match ty.kind().rigid() {
-        Some(RigidTy::FnDef(def, _)) => Ok(def.name()),
-        _ => Err(format!("call target {} is not a function", ty_text(ty))),
     }
 }
 
@@ -2369,7 +2911,11 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), S
         if name == "target" || name == ".potoca" {
             continue;
         }
-        if p.is_dir() {
+        let meta = std::fs::symlink_metadata(&p).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("symbolic link {} is not followed", p.display()));
+        }
+        if meta.is_dir() {
             collect_files(root, &p, out)?;
         } else if p.extension().and_then(|x| x.to_str()) == Some("rs")
             || name == "Cargo.toml"
@@ -2592,21 +3138,27 @@ enum IntMethod {
     Checked,
 }
 
-fn wrapping_kind(name: &str) -> Option<IntMethod> {
-    let op = if name.ends_with("wrapping_add") {
-        BinOp::Add
-    } else if name.ends_with("wrapping_sub") {
-        BinOp::Sub
-    } else if name.ends_with("wrapping_mul") {
-        BinOp::Mul
-    } else if name.ends_with("saturating_add") {
-        return Some(IntMethod::Saturating(BinOp::Add));
-    } else if name.ends_with("saturating_sub") {
-        return Some(IntMethod::Saturating(BinOp::Sub));
-    } else if name.ends_with("checked_add") || name.ends_with("checked_sub") {
-        return Some(IntMethod::Checked);
-    } else {
+fn wrapping_kind(def: FnDef) -> Option<IntMethod> {
+    if !is_std_crate(def) {
         return None;
+    }
+    let sig = def.fn_sig().skip_binder();
+    let recv = sig.inputs().first()?;
+    if !matches!(
+        recv.kind().rigid(),
+        Some(RigidTy::Int(_) | RigidTy::Uint(_))
+    ) {
+        return None;
+    }
+    let method = path_last(&def.name());
+    let op = match method.as_str() {
+        "wrapping_add" => BinOp::Add,
+        "wrapping_sub" => BinOp::Sub,
+        "wrapping_mul" => BinOp::Mul,
+        "saturating_add" => return Some(IntMethod::Saturating(BinOp::Add)),
+        "saturating_sub" => return Some(IntMethod::Saturating(BinOp::Sub)),
+        "checked_add" | "checked_sub" => return Some(IntMethod::Checked),
+        _ => return None,
     };
     Some(IntMethod::Wrapping(op))
 }
@@ -2619,11 +3171,31 @@ fn saturating_expr(op: BinOp, ty: Type, l: Expr, r: Expr) -> Result<Expr, String
 }
 
 fn wrapping_expr(op: BinOp, ty: Type, l: Expr, r: Expr) -> Expr {
-    Expr::Binary {
-        op,
-        ty,
-        lhs: Box::new(l),
-        rhs: Box::new(r),
+    let Type::Int { bits, signed, .. } = ty.clone() else {
+        return Expr::Binary {
+            op,
+            ty,
+            lhs: Box::new(l),
+            rhs: Box::new(r),
+        };
+    };
+    let wide = Type::Int {
+        bits: 64.max(bits),
+        signed,
+        name: None,
+    };
+    let widen = |e: Expr| Expr::Convert {
+        to: wide.clone(),
+        operand: Box::new(e),
+    };
+    Expr::Convert {
+        to: ty,
+        operand: Box::new(Expr::Binary {
+            op,
+            ty: wide.clone(),
+            lhs: Box::new(widen(l)),
+            rhs: Box::new(widen(r)),
+        }),
     }
 }
 
@@ -2640,6 +3212,11 @@ fn integer_not(ty: Type, v: Expr) -> Result<Expr, String> {
             lhs: Box::new(const_int(&ty, -1)),
             rhs: Box::new(v),
         }),
+        Type::Int {
+            signed: false,
+            bits: 128,
+            ..
+        } => Err("bitwise not on u128 is outside the integers TLC can represent".into()),
         Type::Int { signed: false, .. } => {
             let (_, hi) = ty.int_range().ok_or("integer type has no range")?;
             Ok(Expr::Binary {
@@ -2762,21 +3339,59 @@ fn const_str(op: &Operand) -> Option<String> {
         return None;
     };
     match c.const_.kind() {
-        ConstantKind::Allocated(alloc) => {
-            let bytes = alloc.raw_bytes().ok()?;
-            std::str::from_utf8(&bytes).ok().map(str::to_string)
-        }
+        ConstantKind::Allocated(alloc) => string_from_alloc(alloc, c.const_.ty()),
         _ => None,
     }
 }
 
-fn is_panic_call(name: &str) -> bool {
-    name.ends_with("panicking::panic")
-        || name.ends_with("panic_fmt")
-        || name.ends_with("panicking::panic_display")
-        || name.ends_with("begin_panic")
-        || name.contains("unreachable")
-        || name.contains("panic_nounwind")
+/// A `&str` constant is a fat pointer: provenance, offset and length.
+/// The allocation bytes of that pointer are not the string.
+fn string_from_alloc(alloc: &Allocation, ty: Ty) -> Option<String> {
+    let pointee = match ty.kind().rigid() {
+        Some(RigidTy::Ref(_, inner, _)) => *inner,
+        _ => ty,
+    };
+    if !matches!(pointee.kind().rigid(), Some(RigidTy::Str)) {
+        return None;
+    }
+    if alloc.provenance.ptrs.is_empty() {
+        let bytes = alloc.raw_bytes().ok()?;
+        return std::str::from_utf8(&bytes).ok().map(str::to_string);
+    }
+    let ptr_len = MachineInfo::target_pointer_width().bytes();
+    if alloc.bytes.len() != ptr_len * 2 {
+        return None;
+    }
+    let (prov_at, prov) = alloc.provenance.ptrs.first()?;
+    if *prov_at != 0 {
+        return None;
+    }
+    let offset = alloc.read_partial_uint(0..ptr_len).ok()? as usize;
+    let len = alloc.read_partial_uint(ptr_len..ptr_len * 2).ok()? as usize;
+    let GlobalAlloc::Memory(mem) = GlobalAlloc::from(prov.0) else {
+        return None;
+    };
+    let bytes = mem.raw_bytes().ok()?;
+    let end = offset.checked_add(len)?;
+    let slice = bytes.get(offset..end)?;
+    std::str::from_utf8(slice).ok().map(str::to_string)
+}
+
+fn is_panic_call(def: FnDef) -> bool {
+    if def.is_intrinsic() {
+        let n = def.as_intrinsic().map(|i| i.fn_name()).unwrap_or_default();
+        return n == "unreachable" || n == "abort";
+    }
+    if !is_std_crate(def) {
+        return false;
+    }
+    matches!(
+        parent_last(def).as_deref(),
+        Some("panicking" | "rt" | "panic")
+    ) && matches!(
+        path_last(&def.name()).as_str(),
+        "panic" | "panic_fmt" | "panic_display" | "begin_panic" | "panic_nounwind"
+    )
 }
 
 fn ty_text(ty: Ty) -> String {
@@ -2823,69 +3438,521 @@ fn rvalue_text(rv: &Rvalue) -> String {
     }
 }
 
-fn default_discriminant(def: AdtDef, dir: &Path) -> Option<i128> {
-    let name = short_name(&def.name());
-    let mut files = Vec::new();
-    collect_files(dir, dir, &mut files).ok()?;
-    for rel in files {
-        if !rel.ends_with(".rs") {
+fn default_discriminant(def: AdtDef) -> Option<i128> {
+    for imp in all_trait_impls() {
+        let trait_ref = imp.trait_impl().value;
+        if path_last(&trait_ref.def_id.name()) != "Default" {
             continue;
         }
-        let text = std::fs::read_to_string(dir.join(&rel)).ok()?;
-        let Some(body) = enum_body(&text, &name) else {
+        if !is_std_crate(trait_ref.def_id) {
             continue;
-        };
-        let mut pending_default = false;
-        for line in body.lines() {
-            let trimmed = line.trim();
-            if trimmed.contains("#[default]") {
-                pending_default = true;
-                if let Some(variant) = variant_name(trimmed) {
-                    return variant_discr(def, &variant);
-                }
+        }
+        let self_ty = trait_ref.self_ty();
+        if adt_of(self_ty) != Some(def) {
+            continue;
+        }
+        for item in imp.associated_items() {
+            let fname = item.def_id.name();
+            if path_last(&fname) != "default" {
                 continue;
             }
-            if pending_default && let Some(variant) = variant_name(trimmed) {
-                return variant_discr(def, &variant);
+            let func = FnDef(item.def_id.def_id());
+            if func.constness().is_const()
+                && let Ok(inst) = Instance::resolve(func, &rustc_public::ty::GenericArgs(vec![]))
+                && let Ok(alloc) = inst.try_const_eval(def.ty())
+                && let Some(discr) = decode_enum_alloc(def, &alloc)
+            {
+                return Some(discr);
             }
-            if !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with("//") {
-                pending_default = false;
+            if let Some(discr) = default_from_body(def, func) {
+                return Some(discr);
             }
         }
     }
     None
 }
 
-fn enum_body<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-    let needle = format!("enum {name}");
-    let start = text.find(&needle)?;
-    let after = &text[start + needle.len()..];
-    let open = after.find('{')?;
-    let rest = &after[open + 1..];
-    let close = rest.find('}')?;
-    Some(&rest[..close])
+fn default_from_body(def: AdtDef, func: FnDef) -> Option<i128> {
+    let body = func.body()?;
+    for block in &body.blocks {
+        for stmt in &block.statements {
+            let StatementKind::Assign(
+                _,
+                Rvalue::Aggregate(AggregateKind::Adt(adt, variant, _, _, _), _),
+            ) = &stmt.kind
+            else {
+                continue;
+            };
+            if *adt == def {
+                return discr_of(def, *variant).ok();
+            }
+        }
+    }
+    None
 }
 
-fn variant_name(line: &str) -> Option<String> {
-    let trimmed = line.trim().trim_start_matches("#[default]").trim();
-    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+fn decode_enum_alloc(def: AdtDef, alloc: &Allocation) -> Option<i128> {
+    let bytes = alloc.raw_bytes().ok()?;
+    if bytes.is_empty() || bytes.len() > 16 {
         return None;
     }
-    let name = trimmed
-        .split(|c: char| c == '=' || c == ',' || c == '(' || c == '{' || c.is_whitespace())
-        .next()?;
-    if name.is_empty() {
-        None
-    } else {
-        Some(name.to_string())
-    }
-}
-
-fn variant_discr(def: AdtDef, variant: &str) -> Option<i128> {
+    let bits = (bytes.len() * 8) as u8;
+    let raw = alloc.read_uint().ok()?;
+    let signed = decode_bits(raw, bits, true).ok()?;
+    let unsigned = decode_bits(raw, bits, false).ok()?;
     for v in def.variants() {
-        if v.name() == variant {
-            return discr_of(def, v.idx()).ok();
+        let d = discr_of(def, v.idx()).ok()?;
+        if d == signed || d == unsigned {
+            return Some(d);
         }
     }
     None
+}
+
+fn char_byte_index(line: &str, col: usize) -> usize {
+    line.char_indices()
+        .nth(col)
+        .map(|(i, _)| i)
+        .unwrap_or(line.len())
+}
+
+fn result_tag_id(local: usize) -> String {
+    format!("l{local}_tag")
+}
+
+fn result_payload_id(local: usize) -> String {
+    format!("l{local}_err")
+}
+
+fn result_error_enum(ty: Ty) -> Result<AdtDef, String> {
+    let kind = ty.kind();
+    let Some(RigidTy::Adt(def, args)) = kind.rigid() else {
+        return Err("Result type is not an ADT".into());
+    };
+    if !is_std_result(*def) {
+        return Err("return type is not std Result".into());
+    }
+    let Some(err_ty) = args.0.get(1).and_then(|a| a.ty()) else {
+        return Err("Result has no error type".into());
+    };
+    let Some(err) = adt_of(*err_ty) else {
+        return Err(format!(
+            "Result error type {} is not a fieldless enum",
+            ty_text(*err_ty)
+        ));
+    };
+    if err.kind() != AdtKind::Enum || err.variants().iter().any(|v| !v.fields().is_empty()) {
+        return Err(format!(
+            "Result error type {} is not a fieldless enum",
+            ty_text(*err_ty)
+        ));
+    }
+    Ok(err)
+}
+
+fn result_error_ir(ty: Ty) -> Result<Type, String> {
+    let err = result_error_enum(ty)?;
+    Ok(Type::Int {
+        bits: 64,
+        signed: true,
+        name: Some(short_name(&err.name())),
+    })
+}
+
+fn result_parts(ty: Ty, value: &Expr) -> Result<(Expr, Expr, Expr), String> {
+    let err = result_error_enum(ty)?;
+    let err_ty = result_error_ir(ty)?;
+    let tag_ty = Type::Int {
+        bits: 64,
+        signed: true,
+        name: None,
+    };
+    match value {
+        Expr::Const {
+            value: Value::Error(None),
+            ..
+        } => Ok((
+            const_int(&tag_ty, 0),
+            const_int(&err_ty, 0),
+            Expr::Const {
+                value: Value::Error(None),
+                ty: Type::Error,
+            },
+        )),
+        Expr::Const {
+            value: Value::Int(d),
+            ..
+        } => {
+            let variant = err
+                .variants()
+                .into_iter()
+                .find(|v| discr_of(err, v.idx()).ok() == Some(*d))
+                .map(|v| v.name())
+                .ok_or_else(|| format!("error discriminant {d} is not a variant"))?;
+            Ok((
+                const_int(&tag_ty, 1),
+                const_int(&err_ty, *d),
+                Expr::Const {
+                    value: Value::Error(Some(variant)),
+                    ty: Type::Error,
+                },
+            ))
+        }
+        other => Ok((
+            const_int(&tag_ty, 1),
+            other.clone(),
+            Expr::Const {
+                value: Value::Error(Some(String::new())),
+                ty: Type::Error,
+            },
+        )),
+    }
+}
+
+fn callee_def(func: &Operand) -> Result<FnDef, String> {
+    let ty = match func {
+        Operand::Constant(c) => c.ty(),
+        _ => return Err("indirect call is not supported".into()),
+    };
+    match ty.kind().rigid() {
+        Some(RigidTy::FnDef(def, _)) => Ok(*def),
+        _ => Err(format!("call target {} is not a function", ty_text(ty))),
+    }
+}
+
+fn parent_last(def: impl CrateDef) -> Option<String> {
+    let name = def.def_id().parent()?.name();
+    let last = path_last(&name);
+    Some(last.split('<').next().unwrap_or(&last).trim().to_string())
+}
+
+fn is_std_mutex_lock(def: FnDef) -> bool {
+    is_std_crate(def)
+        && path_last(&def.name()) == "lock"
+        && parent_last(def).as_deref() == Some("Mutex")
+}
+
+fn is_std_result_unwrap(def: FnDef) -> bool {
+    is_std_crate(def)
+        && path_last(&def.name()) == "unwrap"
+        && parent_last(def).as_deref() == Some("Result")
+}
+
+fn is_std_deref(def: FnDef) -> bool {
+    if !is_std_crate(def) {
+        return false;
+    }
+    matches!(
+        (path_last(&def.name()).as_str(), parent_last(def).as_deref()),
+        ("deref", Some("Deref")) | ("deref_mut", Some("DerefMut"))
+    )
+}
+
+fn is_std_partial_eq(def: FnDef) -> bool {
+    is_std_crate(def)
+        && matches!(path_last(&def.name()).as_str(), "eq" | "ne")
+        && parent_last(def).as_deref() == Some("PartialEq")
+}
+
+fn is_std_partial_ne(def: FnDef) -> bool {
+    is_std_partial_eq(def) && path_last(&def.name()) == "ne"
+}
+
+fn is_std_arguments_from_str(def: FnDef) -> bool {
+    is_std_crate(def)
+        && matches!(
+            path_last(&def.name()).as_str(),
+            "from_str" | "from_str_nonconst"
+        )
+        && path_segments(&def.name()).iter().any(|s| s == "Arguments")
+}
+
+fn is_std_unreachable(def: FnDef) -> bool {
+    is_std_crate(def)
+        && parent_last(def).as_deref() == Some("panicking")
+        && path_last(&def.name()) == "unreachable_default_msg"
+}
+
+fn is_std_drop(def: FnDef) -> bool {
+    is_std_crate(def)
+        && path_last(&def.name()) == "drop"
+        && path_segments(&def.name()).iter().any(|s| s == "mem")
+}
+
+fn collect_param_enums(dir: &Path, procedures: &[Procedure], constants: &mut Vec<Constant>) {
+    let mut wanted = Vec::new();
+    for proc in procedures {
+        for param in &proc.params {
+            if let Type::Int { name: Some(n), .. } = &param.ty
+                && !wanted.iter().any(|w| w == n)
+            {
+                wanted.push(n.clone());
+            }
+        }
+    }
+    for def in local_crate().adts() {
+        if def.kind() != AdtKind::Enum {
+            continue;
+        }
+        if def.variants().iter().any(|v| !v.fields().is_empty()) {
+            continue;
+        }
+        let name = short_name(&def.name());
+        if !wanted.iter().any(|n| n == &name) {
+            continue;
+        }
+        for v in def.variants() {
+            let qualified = format!("{name}::{}", v.name());
+            if constants.iter().any(|c| c.name == qualified) {
+                continue;
+            }
+            let discr = discr_of(def, v.idx()).unwrap_or(0);
+            constants.push(Constant {
+                name: qualified,
+                ty: Type::Int {
+                    bits: 64,
+                    signed: true,
+                    name: Some(name.clone()),
+                },
+                value: Value::Int(discr),
+                span: span_of(def.span(), dir),
+            });
+        }
+    }
+}
+
+fn subst_expr(expr: &Expr, env: &HashMap<String, Expr>) -> Expr {
+    match expr {
+        Expr::Reg { id } => env.get(id).cloned().unwrap_or_else(|| expr.clone()),
+        Expr::Binary { op, ty, lhs, rhs } => Expr::Binary {
+            op: *op,
+            ty: ty.clone(),
+            lhs: Box::new(subst_expr(lhs, env)),
+            rhs: Box::new(subst_expr(rhs, env)),
+        },
+        Expr::Unary { op, ty, operand } => Expr::Unary {
+            op: *op,
+            ty: ty.clone(),
+            operand: Box::new(subst_expr(operand, env)),
+        },
+        Expr::Convert { to, operand } => Expr::Convert {
+            to: to.clone(),
+            operand: Box::new(subst_expr(operand, env)),
+        },
+        Expr::Project { operand, path } => Expr::Project {
+            operand: Box::new(subst_expr(operand, env)),
+            path: subst_path(path, env),
+        },
+        Expr::StructLit { ty, fields } => Expr::StructLit {
+            ty: ty.clone(),
+            fields: fields.iter().map(|f| subst_expr(f, env)).collect(),
+        },
+        Expr::ArrayLit { elems } => Expr::ArrayLit {
+            elems: elems.iter().map(|e| subst_expr(e, env)).collect(),
+        },
+        Expr::Reslice {
+            operand,
+            low,
+            high,
+            max,
+        } => Expr::Reslice {
+            operand: Box::new(subst_expr(operand, env)),
+            low: Box::new(subst_expr(low, env)),
+            high: Box::new(subst_expr(high, env)),
+            max: Box::new(subst_expr(max, env)),
+        },
+        Expr::GrowCap { cap, need, sizes } => Expr::GrowCap {
+            cap: Box::new(subst_expr(cap, env)),
+            need: Box::new(subst_expr(need, env)),
+            sizes: sizes.clone(),
+        },
+        Expr::ErrorWrap { id, inner } => Expr::ErrorWrap {
+            id: id.clone(),
+            inner: Box::new(subst_expr(inner, env)),
+        },
+        Expr::ErrorIs { operand, target } => Expr::ErrorIs {
+            operand: Box::new(subst_expr(operand, env)),
+            target: target.clone(),
+        },
+        Expr::Const { .. } | Expr::Param { .. } => expr.clone(),
+    }
+}
+
+fn subst_path(path: &[potoca_ir::Step], env: &HashMap<String, Expr>) -> Vec<potoca_ir::Step> {
+    path.iter()
+        .map(|step| match step {
+            potoca_ir::Step::Field { name } => potoca_ir::Step::Field { name: name.clone() },
+            potoca_ir::Step::Index { index } => potoca_ir::Step::Index {
+                index: subst_expr(index, env),
+            },
+        })
+        .collect()
+}
+
+fn subst_term(term: &Terminator, env: &HashMap<String, Expr>) -> Terminator {
+    match term {
+        Terminator::Branch {
+            cond,
+            then_target,
+            else_target,
+            span,
+        } => Terminator::Branch {
+            cond: subst_expr(cond, env),
+            then_target: then_target.clone(),
+            else_target: else_target.clone(),
+            span: span.clone(),
+        },
+        Terminator::Return { values, span } => Terminator::Return {
+            values: values.iter().map(|v| subst_expr(v, env)).collect(),
+            span: span.clone(),
+        },
+        other => other.clone(),
+    }
+}
+
+fn expr_uses(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::Reg { id } => out.push(id.clone()),
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_uses(lhs, out);
+            expr_uses(rhs, out);
+        }
+        Expr::Unary { operand, .. } | Expr::Convert { operand, .. } => {
+            expr_uses(operand, out);
+        }
+        Expr::Project { operand, path } => {
+            expr_uses(operand, out);
+            path_uses(path, out);
+        }
+        Expr::StructLit { fields, .. } => {
+            for field in fields {
+                expr_uses(field, out);
+            }
+        }
+        Expr::ArrayLit { elems } => {
+            for elem in elems {
+                expr_uses(elem, out);
+            }
+        }
+        Expr::Reslice {
+            operand,
+            low,
+            high,
+            max,
+        } => {
+            expr_uses(operand, out);
+            expr_uses(low, out);
+            expr_uses(high, out);
+            expr_uses(max, out);
+        }
+        Expr::GrowCap { cap, need, .. } => {
+            expr_uses(cap, out);
+            expr_uses(need, out);
+        }
+        Expr::ErrorWrap { inner, .. } => expr_uses(inner, out),
+        Expr::ErrorIs { operand, .. } => expr_uses(operand, out),
+        Expr::Const { .. } | Expr::Param { .. } => {}
+    }
+}
+
+fn path_uses(path: &[potoca_ir::Step], out: &mut Vec<String>) {
+    for step in path {
+        if let potoca_ir::Step::Index { index } = step {
+            expr_uses(index, out);
+        }
+    }
+}
+
+fn place_uses(place: &IrPlace, out: &mut Vec<String>) {
+    match place {
+        IrPlace::Field { .. } => {}
+        IrPlace::Index { index, .. } => expr_uses(index, out),
+        IrPlace::Path { path, .. } => path_uses(path, out),
+        IrPlace::Elem { slice, index, path } => {
+            expr_uses(slice, out);
+            expr_uses(index, out);
+            path_uses(path, out);
+        }
+    }
+}
+
+fn instr_uses(kind: &InstrKind) -> Vec<String> {
+    let mut out = Vec::new();
+    match kind {
+        InstrKind::Let { value, .. } | InstrKind::StoreLocal { value, .. } => {
+            expr_uses(value, &mut out)
+        }
+        InstrKind::LoadLocal { local, path, .. } => {
+            out.push(local.clone());
+            path_uses(path, &mut out);
+        }
+        InstrKind::Load { place, .. } => place_uses(place, &mut out),
+        InstrKind::Store { place, value } => {
+            place_uses(place, &mut out);
+            expr_uses(value, &mut out);
+        }
+        InstrKind::PanicIf { cond, .. } => expr_uses(cond, &mut out),
+        InstrKind::GroupAdd { delta, .. } => expr_uses(delta, &mut out),
+        InstrKind::Atomic {
+            place,
+            value,
+            expect,
+            ..
+        } => {
+            place_uses(place, &mut out);
+            if let Some(value) = value {
+                expr_uses(value, &mut out);
+            }
+            if let Some(expect) = expect {
+                expr_uses(expect, &mut out);
+            }
+        }
+        InstrKind::MakeSlice { len, cap, .. } => {
+            expr_uses(len, &mut out);
+            expr_uses(cap, &mut out);
+        }
+        InstrKind::Bound { len } => expr_uses(len, &mut out),
+        InstrKind::MapGet { map, key, .. } => {
+            expr_uses(map, &mut out);
+            expr_uses(key, &mut out);
+        }
+        InstrKind::MapSet { map, key, value } => {
+            expr_uses(map, &mut out);
+            expr_uses(key, &mut out);
+            expr_uses(value, &mut out);
+        }
+        InstrKind::MapDelete { map, key } => {
+            expr_uses(map, &mut out);
+            expr_uses(key, &mut out);
+        }
+        InstrKind::MapLen { map, .. }
+        | InstrKind::MapRange { map, .. }
+        | InstrKind::MapNext { map, .. } => {
+            expr_uses(map, &mut out);
+        }
+        InstrKind::Lock { .. }
+        | InstrKind::AnnounceLock { .. }
+        | InstrKind::LockShared { .. }
+        | InstrKind::UnlockShared { .. }
+        | InstrKind::GroupWait { .. }
+        | InstrKind::Unlock { .. }
+        | InstrKind::DeferUnlock { .. }
+        | InstrKind::RunDefers
+        | InstrKind::MakeMap { .. } => {}
+    }
+    out
+}
+
+fn term_uses(term: &Terminator) -> Vec<String> {
+    let mut out = Vec::new();
+    match term {
+        Terminator::Branch { cond, .. } => expr_uses(cond, &mut out),
+        Terminator::Return { values, .. } => {
+            for v in values {
+                expr_uses(v, &mut out);
+            }
+        }
+        _ => {}
+    }
+    out
 }
