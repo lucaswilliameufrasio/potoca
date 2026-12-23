@@ -55,7 +55,11 @@ func (t *fnTranslator) mapOperand(v ssa.Value, ins ssa.Instruction) (m, ty ir.Ob
 	if m, ok = t.operand(v, ins); !ok {
 		return nil, nil, false
 	}
-	ty, _ = t.x.mapType(v.Type())
+	ty, reason := t.x.mapType(v.Type())
+	if reason != "" { // a parameter, for example
+		t.unsupported("go.unsupported.map", fmt.Sprintf("%q: %s", ins.String(), reason), ins.Pos())
+		return nil, nil, false
+	}
 	return m, ty, true
 }
 

@@ -225,7 +225,8 @@ func parseVerbs(format string) ([]byte, bool) {
 			i++
 		}
 		if i >= len(format) {
-			return out, true
+			// No verb: Go prints that in the message, which is then not known.
+			return append(out, 0), true
 		}
 		switch format[i] {
 		case '%':

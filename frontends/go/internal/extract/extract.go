@@ -13,8 +13,10 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -46,12 +48,15 @@ type Program struct {
 	SSA    *ssa.Package
 	// Deps are the other main-module packages, sorted by path.
 	Deps []*packages.Package
+	// Inputs are other files the model depends on: those that describe the
+	// main modules, and the sources of packages of other modules.
+	Inputs []string
 }
 
 // Load type-checks the package and builds its SSA form.
 func Load(opts Options) (*Program, error) {
 	cfg := &packages.Config{
-		Mode:    packages.NeedName | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
+		Mode:    packages.NeedName | packages.NeedImports | packages.NeedDeps | packages.NeedModule | packages.NeedFiles,
 		Dir:     opts.Dir,
 		Tests:   false,
 		Overlay: opts.Overlay,
@@ -66,9 +71,23 @@ func Load(opts Options) (*Program, error) {
 	// Only main-module packages are loaded from source. Everything else is
 	// type-checked from export data and never inlined.
 	patterns := []string{opts.Pattern}
+	inputs := map[string]bool{}
 	packages.Visit(roots, nil, func(p *packages.Package) {
-		if p != roots[0] && p.Module != nil && p.Module.Main {
+		switch {
+		case p.Module == nil: // the standard library comes with the toolchain
+			return
+		case !p.Module.Main:
+			for _, f := range p.GoFiles {
+				inputs[f] = true
+			}
+		case p != roots[0]:
 			patterns = append(patterns, p.PkgPath)
+		}
+		if mod := p.Module.GoMod; p.Module.Main && mod != "" {
+			inputs[mod] = true
+			if sum := strings.TrimSuffix(mod, ".mod") + ".sum"; isFile(sum) {
+				inputs[sum] = true
+			}
 		}
 	})
 	sort.Strings(patterns[1:])
@@ -92,7 +111,7 @@ func Load(opts Options) (*Program, error) {
 	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].PkgPath < pkgs[j].PkgPath })
 	prog, spkgs := ssautil.Packages(pkgs, ssa.InstantiateGenerics)
 	prog.Build()
-	out := &Program{}
+	out := &Program{Inputs: slices.Sorted(maps.Keys(inputs))}
 	for i, p := range pkgs {
 		if spkgs[i] == nil {
 			return nil, fmt.Errorf("no SSA package built for %s", p.PkgPath)
@@ -107,6 +126,11 @@ func Load(opts Options) (*Program, error) {
 		return nil, fmt.Errorf("package %s was not loaded", roots[0].PkgPath)
 	}
 	return out, nil
+}
+
+func isFile(name string) bool {
+	st, err := os.Stat(name)
+	return err == nil && st.Mode().IsRegular()
 }
 
 // Extract produces the IR module for opts.TypeName.
@@ -129,6 +153,7 @@ func newExtractor(opts Options, prog *Program) *extractor {
 		sentinels: map[*ssa.Global]sentinel{},
 		assumed:   map[string]bool{}, errorIDs: map[string]bool{},
 		inlined: map[*ssa.Function]bool{},
+		cyclic:  map[*types.Named]bool{},
 	}
 }
 
@@ -166,6 +191,8 @@ type extractor struct {
 	assumed  map[string]bool
 	// inlined collects every function whose body was copied into an action.
 	inlined map[*ssa.Function]bool
+	// cyclic remembers which types are recursive.
+	cyclic map[*types.Named]bool
 }
 
 type sentinel struct {
@@ -273,13 +300,13 @@ func (x *extractor) packageDir() string {
 	return dir
 }
 
-// sourceHash covers every package whose source can influence the model: the
-// target and the main-module packages it depends on.
+// sourceHash covers every file that can influence the model, except those of
+// the toolchain: packages of the main module, the modules they depend on (for
+// constants and types) and go.mod, whose go directive changes semantics.
 func sourceHash(prog *Program, overlay map[string][]byte) (string, error) {
 	h := sha256.New()
-	add := func(pkg *packages.Package) error {
-		files := append([]string(nil), pkg.CompiledGoFiles...)
-		sort.Strings(files)
+	add := func(files []string) error {
+		files = slices.Sorted(slices.Values(files))
 		for _, f := range files {
 			data, ok := overlay[f]
 			if !ok {
@@ -294,21 +321,25 @@ func sourceHash(prog *Program, overlay map[string][]byte) (string, error) {
 		}
 		return nil
 	}
-	if err := add(prog.Target); err != nil {
+	if err := add(prog.Target.CompiledGoFiles); err != nil {
 		return "", err
 	}
 	for _, d := range prog.Deps {
 		fmt.Fprintf(h, "package %s\x00", d.PkgPath)
-		if err := add(d); err != nil {
+		if err := add(d.CompiledGoFiles); err != nil {
 			return "", err
 		}
+	}
+	fmt.Fprint(h, "inputs\x00")
+	if err := add(prog.Inputs); err != nil {
+		return "", err
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // syncType returns the name of a type of package sync, like "Mutex".
 func syncType(t types.Type) string {
-	if n, ok := t.(*types.Named); ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "sync" {
+	if n, ok := types.Unalias(t).(*types.Named); ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "sync" {
 		return n.Obj().Name()
 	}
 	return ""
@@ -323,8 +354,12 @@ func (x *extractor) mapType(t types.Type) (ir.Obj, string) {
 	if types.Identical(t, errorType) {
 		return ir.ErrorType(), ""
 	}
+	t = types.Unalias(t)
 	name := ""
 	if n, ok := t.(*types.Named); ok {
+		if x.recursive(n) {
+			return nil, fmt.Sprintf("type %s is recursive", t)
+		}
 		if n.Obj().Pkg() == x.pkg.Types {
 			name = n.Obj().Name()
 		} else if n.Obj().Pkg() != nil {
@@ -382,6 +417,45 @@ func (x *extractor) mapType(t types.Type) (ir.Obj, string) {
 	default:
 		return nil, unmodelled(t)
 	}
+}
+
+// recursive reports whether values of a type can hold others of that type,
+// through the types that are modelled.
+func (x *extractor) recursive(n *types.Named) bool {
+	if known, ok := x.cyclic[n]; ok {
+		return known
+	}
+	seen := map[types.Type]bool{}
+	var holds func(t types.Type) bool
+	holds = func(t types.Type) bool {
+		t = types.Unalias(t)
+		if m, ok := t.(*types.Named); ok {
+			if len(seen) > 0 && types.Identical(m, n) {
+				return true
+			}
+			if seen[m] {
+				return false
+			}
+			seen[m] = true
+		}
+		switch u := t.Underlying().(type) {
+		case *types.Array:
+			return holds(u.Elem())
+		case *types.Slice:
+			return holds(u.Elem())
+		case *types.Map:
+			return holds(u.Elem())
+		case *types.Struct:
+			for f := range u.Fields() {
+				if holds(f.Type()) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	x.cyclic[n] = holds(n)
+	return x.cyclic[n]
 }
 
 func unmodelled(t types.Type) string {

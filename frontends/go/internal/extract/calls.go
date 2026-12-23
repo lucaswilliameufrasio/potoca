@@ -63,6 +63,7 @@ type address struct {
 	local string   // a local variable
 	cell  *address // a variable that holds a pointer and is assigned once
 	bad   string   // why the address is not modelled
+	loose bool     // bad, and what the address is based on may be nil
 }
 
 // binding is what a parameter or captured variable stands for in an inlined
@@ -90,7 +91,7 @@ func (t *fnTranslator) bind(v ssa.Value) binding {
 		return binding{expr: e}
 	}
 	// Reported only if the callee uses it.
-	return binding{addr: &address{bad: fmt.Sprintf("argument %s has type %s, which is not modelled", v.Name(), v.Type())}}
+	return binding{addr: &address{loose: true, bad: fmt.Sprintf("argument %s has type %s, which is not modelled", v.Name(), v.Type())}}
 }
 
 // funcName names a function the way Go prints it, relative to the target.

@@ -244,7 +244,7 @@ func (t *fnTranslator) classify(ins ssa.Instruction) {
 		}
 		if store := pointerCell(v); store != nil {
 			// Filled in when the store is classified.
-			t.addrs[v] = &address{cell: &address{bad: "pointer variable read before it is assigned"}}
+			t.addrs[v] = &address{cell: &address{loose: true, bad: "pointer variable read before it is assigned"}}
 			return
 		}
 		elem := v.Type().(*types.Pointer).Elem()
@@ -275,6 +275,7 @@ func (t *fnTranslator) classify(ins ssa.Instruction) {
 			if to := t.resolve(v.Val); to != nil {
 				*a.cell = *to
 			} else {
+				a.cell.loose = true
 				a.cell.bad = fmt.Sprintf("pointer %s of type %s is not modelled", v.Val.Name(), v.Val.Type())
 			}
 		}
@@ -407,12 +408,19 @@ func (t *fnTranslator) instr(ins ssa.Instruction) {
 	case *ssa.DebugRef:
 		// Debug-only annotation; carries no semantics.
 	case *ssa.FieldAddr:
-		// Address computation only. Unsupported addresses are reported at use.
-	case *ssa.IndexAddr:
-		if t.addrs[v].bad != "" {
-			return // reported at use
+		// Only an address, reported at its use when it is not supported. But
+		// Go panics here if the pointer is nil.
+		if a := t.addrs[v]; a.loose {
+			t.unsupported("go.unsupported.access", a.bad, v.Pos())
 		}
-		if _, ok := v.X.Type().Underlying().(*types.Slice); ok {
+	case *ssa.IndexAddr:
+		_, isSlice := v.X.Type().Underlying().(*types.Slice)
+		if a := t.addrs[v]; a.loose || (a.bad != "" && isSlice) {
+			// Even if nothing uses the address, Go checks the index here.
+			t.unsupported("go.unsupported.access", a.bad, v.Pos())
+			return
+		}
+		if isSlice {
 			if idx, ok := t.operand(v.Index, ins); ok {
 				idxTy, _ := t.x.mapType(v.Index.Type())
 				t.checkIndex(idx, lenOf(t.addrs[v].slice), idxTy, "", ins)

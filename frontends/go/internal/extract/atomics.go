@@ -14,7 +14,7 @@ import (
 // atomicElem returns the type a sync/atomic type like atomic.Int64 holds, or
 // nil for other types.
 func atomicElem(t types.Type) types.Type {
-	n, ok := t.(*types.Named)
+	n, ok := types.Unalias(t).(*types.Named)
 	if !ok || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != "sync/atomic" {
 		return nil
 	}

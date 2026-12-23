@@ -174,7 +174,7 @@ func (t *fnTranslator) fieldAddr(v *ssa.FieldAddr) *address {
 	f := v.X.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct).Field(v.Field)
 	switch {
 	case base == nil:
-		return &address{bad: fmt.Sprintf("field %s belongs to something other than the receiver or a local variable", f.Name())}
+		return &address{loose: true, bad: fmt.Sprintf("field %s belongs to something other than the receiver or a local variable", f.Name())}
 	case base.bad != "":
 		return base
 	case base.root:
@@ -218,8 +218,9 @@ func (t *fnTranslator) indexAddr(v *ssa.IndexAddr) *address {
 		return &address{slice: base.slice, index: v.Index, owner: t}
 	}
 	p, isPtr := v.X.Type().Underlying().(*types.Pointer)
+	loose := base == nil
 	if !isPtr || base == nil || (base.field == "" && base.local == "" && base.slice == nil) {
-		return &address{bad: "indexing is only supported on arrays held by the receiver or a local variable"}
+		return &address{loose: loose, bad: "indexing is only supported on arrays held by the receiver or a local variable"}
 	}
 	if _, isArray := p.Elem().Underlying().(*types.Array); !isArray {
 		return &address{bad: "indexing is only supported on arrays"}
