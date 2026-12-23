@@ -124,7 +124,7 @@ lista os tipos que vale a pena verificar e `potoca suggest` escreve um primeiro
 rascunho de contrato para você revisar.
 
 **Para Rust**, compile o frontend extra, que precisa de um compilador nightly
-fixado (o seu projeto continua no stable):
+fixado (o seu projeto continua no stable). Na raiz do repositório:
 
 ```sh
 rustup toolchain install nightly-2026-12-02 --component rustc-dev,llvm-tools,rust-src,clippy,rustfmt
@@ -140,15 +140,15 @@ potoca -C examples/tickets-rust verify --exec inventory-buggy
 | `potoca doctor` | Confere Go, Java, TLC, frontend e sandbox |
 | `potoca tools install tlc` | Baixa o TLC 1.8.0 e verifica o digest |
 | `potoca discover` | Lista os tipos Go que vale a pena verificar |
-| `potoca suggest` | Rascunha um contrato, para revisão, com invariantes conferidos pelo TLC |
+| `potoca suggest <tipo>` | Rascunha um contrato, para revisão, com invariantes conferidos pelo TLC |
 | `potoca check` | Valida contratos contra o código, sem model checking |
-| `potoca verify` | Extrai, verifica e repete contraexemplos; `--format json\|sarif`, `--changed`, `--exec`, `--conformance` |
+| `potoca verify` | Extrai e verifica; com `--exec`, repete os contraexemplos no código real; `--format json\|sarif`, `--changed`, `--conformance` |
 | `potoca model-check` | Igual ao `verify`, mas nunca executa o código do projeto |
 | `potoca explain` | Mostra um resultado salvo por completo, com premissas |
 | `potoca reproduce last` | Repete os contraexemplos no código real |
 | `potoca report --format sarif` | Reemite resultados salvos |
 | `potoca contracts diff --strict` | Falha (código 5) se um contrato foi enfraquecido |
-| `potoca mutate` | Teste de mutação: bugs injetados são pegos? |
+| `potoca mutate <contrato>` | Teste de mutação: bugs injetados são pegos? |
 
 Códigos de saída: `0` tudo vale, `1` violação, `2` sem veredito, `3` erro
 de uso ou configuração, `4` erro de ferramenta, `5` contrato enfraquecido.

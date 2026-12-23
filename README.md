@@ -125,7 +125,7 @@ The correct versions pass and the buggy ones do not.
 first draft of a contract for you to review.
 
 **For Rust**, build the extra frontend, which needs a pinned nightly compiler
-(your project stays on stable):
+(your project stays on stable). From the root of the repository:
 
 ```sh
 rustup toolchain install nightly-2026-12-02 --component rustc-dev,llvm-tools,rust-src,clippy,rustfmt
@@ -174,7 +174,7 @@ invariants that are true for every value.
 | `potoca suggest <type>` | Draft a contract, for review, with invariants that TLC checked |
 | `potoca tools install tlc` | Download TLC 1.8.0 and verify its digest |
 | `potoca check` | Validate contracts against the code (no model checking) |
-| `potoca verify [contracts…]` | Extract, model check, replay; `--format json\|sarif`, `--changed`, `--exec`, `--conformance` |
+| `potoca verify [contracts…]` | Extract and model check; `--exec` also replays counterexamples on the real code; `--format json\|sarif`, `--changed`, `--conformance` |
 | `potoca model-check` | Like `verify` but never executes project code |
 | `potoca explain <id\|last>` | Show a stored result in full, including assumptions |
 | `potoca reproduce <id\|last>` | Replay counterexamples on the real implementation |
