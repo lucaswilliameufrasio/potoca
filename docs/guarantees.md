@@ -83,14 +83,16 @@ property's message:
 - A **panic** stops the program, as an unrecovered panic does: no caller takes
   another step, and calls that were deferred do not run in the model.
   `NoPanic` reports it. `recover` is not supported.
-- For Rust, the assumed profile is part of the verdict. Debug panics on
-  overflow of plain `+`, `-` and `*`; that panic is `NoPanic`. Release
-  wraps those operators, and that overflow is a `NoOverflow` violation: a
-  property named `NoOverflow` cannot hold when an overflow happens. Only
-  explicit `wrapping_*` is exempt. A wrapped unsigned value that TLC cannot
-  represent is `INCONCLUSIVE`. `wrapping_*` always wraps and is not reported
-  as `NoOverflow`. Division by zero and out-of-range indexes panic in both
-  profiles. See [rust-subset.md](rust-subset.md).
+- For Rust, the assumed profile and the Cargo `overflow-checks` flag are
+  part of the verdict. When overflow checks are on, plain `+`, `-` and `*`
+  panic on overflow; that panic is `NoPanic`, and the overflow is also
+  `NoOverflow`. When overflow checks are off, those operators wrap, and
+  that overflow is a `NoOverflow` violation: a property named `NoOverflow`
+  cannot hold when an overflow happens. Only explicit `wrapping_*` is
+  exempt. A wrapped unsigned value that TLC cannot represent is
+  `INCONCLUSIVE`. `wrapping_*` always wraps and is not reported as
+  `NoOverflow`. Division by zero and out-of-range indexes panic either way.
+  See [rust-subset.md](rust-subset.md).
 - Integer arithmetic follows Go: types of 16 bits or fewer wrap exactly.
   32- and 64-bit values are represented exactly as long as they fit TLC's
   32-bit integers. If a computation leaves that range, TLC stops with an

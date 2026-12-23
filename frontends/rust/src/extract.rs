@@ -1,6 +1,6 @@
 //! Translate rustc_public MIR of one type's methods into IR protocol v2.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use potoca_ir::{
@@ -34,6 +34,7 @@ pub struct ExtractRequest {
     pub edition: String,
     pub crate_root: String,
     pub features: Vec<String>,
+    pub rustflags: Vec<String>,
     pub overflow_checks: bool,
     pub debug_assertions: bool,
 }
@@ -48,15 +49,10 @@ pub fn extract_module(req: &ExtractRequest) -> Result<Module, String> {
     let mut constants = Vec::new();
     let mut errors = Vec::new();
     let (fields, flatten) = state_fields(type_def, &req.dir, &mut diags)?;
-    let field_enums: Vec<String> = fields
-        .iter()
-        .filter_map(|f| match &f.kind {
-            FieldKind::Data {
-                ty: Type::Int { name: Some(n), .. },
-            } => Some(n.clone()),
-            _ => None,
-        })
-        .collect();
+    let field_enums = field_enum_defs(type_def);
+    for def in &field_enums {
+        note_hand_written_default(*def, &req.dir, &mut diags);
+    }
     collect_enums_and_errors_in(
         &req.dir,
         &field_enums,
@@ -82,30 +78,50 @@ pub fn extract_module(req: &ExtractRequest) -> Result<Module, String> {
     diags.push(Diagnostic {
         code: "rust.assumption.profile".into(),
         severity: Severity::Note,
-        message: req.profile.clone(),
+        message: format!(
+            "{}; overflow-checks={}; debug-assertions={}",
+            req.profile,
+            if req.overflow_checks { "on" } else { "off" },
+            if req.debug_assertions { "on" } else { "off" }
+        ),
         span: span_of(type_def.span(), &req.dir),
         procedure: None,
     });
+    refuse_shared_enum_names(&field_enums, &req.dir, &mut diags);
     let mut procedures = Vec::new();
-    let wanted: Vec<String> = if req.methods.is_empty() {
-        method_names(&req.module, &req.type_name)
-    } else {
-        req.methods.clone()
-    };
-    for name in &wanted {
-        match find_method(&req.module, &req.type_name, name)? {
-            Some(item) => {
-                let proc =
-                    translate_method(req, name, item, type_def, &flatten, &mut diags, &mut errors);
-                procedures.push(proc);
-            }
-            None => {
-                diags.push(diag(
-                    "rust.unsupported.method",
-                    format!("method {name} was not found on {}", req.type_name),
-                    span_of(type_def.span(), &req.dir),
-                    Some(name.clone()),
-                ));
+    let mut error_owners = BTreeMap::new();
+    {
+        let mut error_table = ErrorTable {
+            errors: &mut errors,
+            owners: &mut error_owners,
+        };
+        let wanted: Vec<String> = if req.methods.is_empty() {
+            method_names(&req.module, &req.type_name)
+        } else {
+            req.methods.clone()
+        };
+        for name in &wanted {
+            match find_method(&req.module, &req.type_name, name)? {
+                Some(item) => {
+                    let proc = translate_method(
+                        req,
+                        name,
+                        item,
+                        type_def,
+                        &flatten,
+                        &mut diags,
+                        &mut error_table,
+                    );
+                    procedures.push(proc);
+                }
+                None => {
+                    diags.push(diag(
+                        "rust.unsupported.method",
+                        format!("method {name} was not found on {}", req.type_name),
+                        span_of(type_def.span(), &req.dir),
+                        Some(name.clone()),
+                    ));
+                }
             }
         }
     }
@@ -172,6 +188,19 @@ fn state_fields(
                     format!(
                         "field {} : more than one Mutex field is not modelled",
                         f.name
+                    ),
+                    span_of(f.span(), dir),
+                    None,
+                ));
+                continue;
+            }
+            if inner.kind() != AdtKind::Struct {
+                diags.push(diag(
+                    "rust.unmodelled.field",
+                    format!(
+                        "field {} : Mutex payload {} is not a struct",
+                        f.name,
+                        short_name(&inner.name())
                     ),
                     span_of(f.span(), dir),
                     None,
@@ -286,6 +315,11 @@ fn state_fields(
     Ok((fields, flatten))
 }
 
+struct ErrorTable<'a> {
+    errors: &'a mut Vec<ErrorDecl>,
+    owners: &'a mut BTreeMap<String, String>,
+}
+
 fn translate_method(
     req: &ExtractRequest,
     name: &str,
@@ -293,7 +327,7 @@ fn translate_method(
     type_def: AdtDef,
     flatten: &Flatten,
     diags: &mut Vec<Diagnostic>,
-    errors: &mut Vec<ErrorDecl>,
+    error_table: &mut ErrorTable<'_>,
 ) -> Procedure {
     let span = span_of(item.span(), &req.dir);
     let unsupported = |msg: String, _diags: &mut Vec<Diagnostic>| Procedure {
@@ -355,7 +389,17 @@ fn translate_method(
         ));
         return unsupported(format!("method {name} has no MIR body"), diags);
     };
-    match Translator::new(req, name, &body, type_def, flatten, errors).run() {
+    match Translator::new(
+        req,
+        name,
+        &body,
+        type_def,
+        flatten,
+        &mut *error_table.errors,
+        &mut *error_table.owners,
+    )
+    .run()
+    {
         Ok(proc) => proc,
         Err(e) => {
             diags.push(diag(
@@ -376,10 +420,13 @@ struct Translator<'a> {
     type_def: AdtDef,
     flatten: &'a Flatten,
     errors: &'a mut Vec<ErrorDecl>,
+    error_owners: &'a mut BTreeMap<String, String>,
     locals: Vec<Local>,
     registers: Vec<Register>,
     blocks: Vec<Block>,
     aliases: HashMap<MirLocal, Alias>,
+    alias_writes: HashMap<MirLocal, u32>,
+    ambiguous_aliases: HashSet<MirLocal>,
     const_refs: HashMap<MirLocal, Expr>,
     panic_msgs: HashMap<MirLocal, String>,
     next_reg: u32,
@@ -391,6 +438,8 @@ enum Alias {
     SelfRef,
     MutexRef(String),
     Guard(String),
+    /// A reference to a mutex guard. Dropping it does not unlock.
+    GuardRef,
     InnerRef,
     Field(String),
     #[allow(dead_code)]
@@ -405,6 +454,7 @@ impl<'a> Translator<'a> {
         type_def: AdtDef,
         flatten: &'a Flatten,
         errors: &'a mut Vec<ErrorDecl>,
+        error_owners: &'a mut BTreeMap<String, String>,
     ) -> Self {
         Translator {
             req,
@@ -413,10 +463,13 @@ impl<'a> Translator<'a> {
             type_def,
             flatten,
             errors,
+            error_owners,
             locals: Vec::new(),
             registers: Vec::new(),
             blocks: Vec::new(),
             aliases: HashMap::new(),
+            alias_writes: HashMap::new(),
+            ambiguous_aliases: HashSet::new(),
             const_refs: HashMap::new(),
             panic_msgs: HashMap::new(),
             next_reg: 0,
@@ -433,6 +486,10 @@ impl<'a> Translator<'a> {
             let mut current_id = i as u32;
             for st in &bb.statements {
                 if let Some(next) = self.try_split_bool_cast(st, current_id, &mut instrs)? {
+                    current_id = next;
+                    continue;
+                }
+                if let Some(next) = self.try_split_result_store(st, current_id, &mut instrs)? {
                     current_id = next;
                     continue;
                 }
@@ -676,9 +733,16 @@ impl<'a> Translator<'a> {
         let def = result_error_enum(ty)?;
         for v in def.variants() {
             let id = v.name();
-            if self.errors.iter().any(|e| e.id == id) {
+            let owner = def.name();
+            if let Some(previous) = self.error_owners.get(&id) {
+                if previous != &owner {
+                    return Err(format!(
+                        "error variant {id} is declared by more than one enum; the name is ambiguous"
+                    ));
+                }
                 continue;
             }
+            self.error_owners.insert(id.clone(), owner);
             self.errors.push(ErrorDecl {
                 id: id.clone(),
                 message: Some(id),
@@ -748,7 +812,7 @@ impl<'a> Translator<'a> {
             if let Rvalue::Ref(_, _, src) = rv
                 && let Some(alias) = self.alias_of_place(src)?
             {
-                self.aliases.insert(place.local, alias);
+                self.set_alias(place.local, alias);
                 return Ok(());
             }
             let dest_ty = self.body.locals()[place.local].ty;
@@ -762,7 +826,7 @@ impl<'a> Translator<'a> {
                 if let Some(p) = src_place
                     && let Some(alias) = self.alias_of_place(p)?
                 {
-                    self.aliases.insert(place.local, alias);
+                    self.set_alias(place.local, alias);
                     return Ok(());
                 }
             }
@@ -809,11 +873,11 @@ impl<'a> Translator<'a> {
                 if place.projection.is_empty()
                     && let Some(alias) = self.alias_of_place(src)?
                 {
-                    self.aliases.insert(place.local, alias);
+                    self.set_alias(place.local, alias);
                     return Ok(());
                 }
                 if place.projection.is_empty() && src.projection.is_empty() {
-                    self.aliases.insert(place.local, Alias::RefLocal(src.local));
+                    self.set_alias(place.local, Alias::RefLocal(src.local));
                     return Ok(());
                 }
                 Err("reference to an unmodelled place".into())
@@ -953,15 +1017,22 @@ impl<'a> Translator<'a> {
                 span,
             }),
             TerminatorKind::Drop { place, target, .. } => {
+                self.reject_ambiguous(place.local)?;
                 if let Some(Alias::Guard(mutex)) = self.aliases.get(&place.local).cloned() {
                     instrs.push(Instr {
                         kind: InstrKind::Unlock { mutex },
                         span: span.clone(),
                     });
+                } else if matches!(self.aliases.get(&place.local), Some(Alias::GuardRef)) {
+                    // Dropping a reference to a guard does not unlock.
                 } else if !place.projection.is_empty() {
                     return Err("drop of a projected place is not supported".into());
                 } else if is_mutex_guard(self.body.locals()[place.local].ty) {
                     return Err("drop of a mutex guard without a modelled lock".into());
+                } else if needs_user_drop(self.body.locals()[place.local].ty) {
+                    return Err(
+                        "a user Drop implementation is not modelled on a local or mem::drop".into(),
+                    );
                 }
                 Ok(Terminator::Jump {
                     target: jump(*target),
@@ -1042,7 +1113,7 @@ impl<'a> Translator<'a> {
             if dest.projection.is_empty() {
                 // lock returns Result<MutexGuard, PoisonError>. Keep the guard
                 // identity on the destination local; unwrap is handled next.
-                self.aliases.insert(dest.local, Alias::Guard(mutex));
+                self.set_alias(dest.local, Alias::Guard(mutex));
             }
             return Ok(());
         }
@@ -1052,7 +1123,7 @@ impl<'a> Translator<'a> {
                 && let Some(Alias::Guard(m)) = self.aliases.get(&p.local).cloned()
                 && dest.projection.is_empty()
             {
-                self.aliases.insert(dest.local, Alias::Guard(m));
+                self.set_alias(dest.local, Alias::Guard(m));
                 return Ok(());
             }
             return Err("Result::unwrap is only modelled on Mutex::lock".into());
@@ -1063,10 +1134,16 @@ impl<'a> Translator<'a> {
             {
                 let alias = self.alias_of_place(p)?;
                 match alias {
-                    Some(Alias::Guard(_)) | Some(Alias::InnerRef) | Some(Alias::SelfRef)
+                    Some(Alias::Guard(_)) | Some(Alias::GuardRef) | Some(Alias::InnerRef)
                         if dest.projection.is_empty() =>
                     {
-                        self.aliases.insert(dest.local, Alias::InnerRef);
+                        self.set_alias(dest.local, Alias::InnerRef);
+                        return Ok(());
+                    }
+                    Some(Alias::SelfRef) if dest.projection.is_empty() => {
+                        // Deref::deref(&self) returns &Self. The payload is the
+                        // receiver, not the mutex contents.
+                        self.set_alias(dest.local, Alias::SelfRef);
                         return Ok(());
                     }
                     _ => {}
@@ -1144,14 +1221,27 @@ impl<'a> Translator<'a> {
         if is_std_drop(def) {
             if let Some(arg) = args.first()
                 && let Some(p) = operand_place(arg)
-                && let Some(Alias::Guard(mutex)) = self.aliases.get(&p.local).cloned()
             {
-                instrs.push(Instr {
-                    kind: InstrKind::Unlock { mutex },
-                    span,
-                });
-                self.aliases.remove(&p.local);
-                return Ok(());
+                self.reject_ambiguous(p.local)?;
+                if let Some(Alias::Guard(mutex)) = self.aliases.get(&p.local).cloned() {
+                    instrs.push(Instr {
+                        kind: InstrKind::Unlock { mutex },
+                        span,
+                    });
+                    self.aliases.remove(&p.local);
+                    return Ok(());
+                }
+                if matches!(self.aliases.get(&p.local), Some(Alias::GuardRef)) {
+                    return Ok(());
+                }
+                let ty = arg
+                    .ty(self.body.locals())
+                    .map_err(|e| format!("operand type: {e}"))?;
+                if needs_user_drop(ty) {
+                    return Err(
+                        "a user Drop implementation is not modelled on a local or mem::drop".into(),
+                    );
+                }
             }
             return Ok(());
         }
@@ -1393,6 +1483,145 @@ impl<'a> Translator<'a> {
         Ok(Some(cont_id))
     }
 
+    /// `Err(payload)` whose variant is not a constant is stored by branching
+    /// on the error discriminant. An unknown payload is never an empty error.
+    fn try_split_result_store(
+        &mut self,
+        st: &rustc_public::mir::Statement,
+        current_id: u32,
+        instrs: &mut Vec<Instr>,
+    ) -> Result<Option<u32>, String> {
+        let StatementKind::Assign(
+            place,
+            Rvalue::Aggregate(AggregateKind::Adt(def, variant, _, _, _), ops),
+        ) = &st.kind
+        else {
+            return Ok(None);
+        };
+        if !is_std_result(*def) || !place.projection.is_empty() {
+            return Ok(None);
+        }
+        let dest_ty = self.body.locals()[place.local].ty;
+        if !is_result_unit(dest_ty) {
+            return Ok(None);
+        }
+        if variant_index(def, *variant)? == 0 {
+            return Ok(None);
+        }
+        if ops.len() != 1 {
+            return Err("Err payload is not a single value".into());
+        }
+        if matches!(ops[0], Operand::Constant(_)) {
+            return Ok(None);
+        }
+        let span = span_or(
+            st.source_info.span,
+            &self.req.dir,
+            &span_of(self.body.span, &self.req.dir),
+        );
+        let err = result_error_enum(dest_ty)?;
+        let err_ty = result_error_ir(dest_ty)?;
+        let discr = self.operand_expr(&ops[0], instrs, &span)?;
+        let cont_id = self.fresh_synth();
+        let mut arms = Vec::new();
+        for v in err.variants() {
+            arms.push((discr_of(err, v.idx())?, v.name()));
+        }
+        if arms.is_empty() {
+            return Err("error enum has no variants".into());
+        }
+        let mut next_test = current_id;
+        for (i, (value, name)) in arms.iter().enumerate() {
+            let arm_id = self.fresh_synth();
+            let fail_id = self.fresh_synth();
+            let cond = Expr::Binary {
+                op: BinOp::Eq,
+                ty: err_ty.clone(),
+                lhs: Box::new(discr.clone()),
+                rhs: Box::new(const_int(&err_ty, *value)),
+            };
+            let term = Terminator::Branch {
+                cond,
+                then_target: Target {
+                    block: arm_id,
+                    moves: vec![],
+                },
+                else_target: Target {
+                    block: fail_id,
+                    moves: vec![],
+                },
+                span: span.clone(),
+            };
+            if i == 0 {
+                self.blocks.push(Block {
+                    id: next_test,
+                    instrs: std::mem::take(instrs),
+                    term,
+                });
+            } else {
+                self.blocks.push(Block {
+                    id: next_test,
+                    instrs: vec![],
+                    term,
+                });
+            }
+            let mut arm_instrs = Vec::new();
+            self.write_place(
+                place,
+                Expr::Const {
+                    value: Value::Error(Some(name.clone())),
+                    ty: Type::Error,
+                },
+                span.clone(),
+                &mut arm_instrs,
+            )?;
+            self.blocks.push(Block {
+                id: arm_id,
+                instrs: arm_instrs,
+                term: Terminator::Jump {
+                    target: Target {
+                        block: cont_id,
+                        moves: vec![],
+                    },
+                    span: span.clone(),
+                },
+            });
+            if i + 1 == arms.len() {
+                self.blocks.push(Block {
+                    id: fail_id,
+                    instrs: vec![],
+                    term: Terminator::Panic {
+                        message: "error discriminant is not a variant".into(),
+                        span: span.clone(),
+                    },
+                });
+            }
+            next_test = fail_id;
+        }
+        Ok(Some(cont_id))
+    }
+
+    fn set_alias(&mut self, local: MirLocal, alias: Alias) {
+        let dest_ty = self.body.locals()[local].ty;
+        let alias = match alias {
+            Alias::Guard(_) if is_ref_ty(dest_ty) => Alias::GuardRef,
+            other => other,
+        };
+        let writes = self.alias_writes.entry(local).or_insert(0);
+        *writes += 1;
+        if *writes > 1 {
+            self.ambiguous_aliases.insert(local);
+        }
+        self.aliases.insert(local, alias);
+    }
+
+    fn reject_ambiguous(&self, local: MirLocal) -> Result<(), String> {
+        if self.ambiguous_aliases.contains(&local) {
+            return Err("a reference assigned on more than one path is not modelled".into());
+        }
+        Ok(())
+    }
+
     fn panic_message(&self, args: &[Operand]) -> String {
         for arg in args {
             if let Some(p) = operand_place(arg)
@@ -1544,6 +1773,7 @@ impl<'a> Translator<'a> {
         span: Span,
         instrs: &mut Vec<Instr>,
     ) -> Result<(), String> {
+        self.reject_ambiguous(place.local)?;
         if place.projection.is_empty() {
             let lty = self.body.locals()[place.local].ty;
             if lty.kind().is_unit() {
@@ -1648,6 +1878,7 @@ impl<'a> Translator<'a> {
         instrs: &mut Vec<Instr>,
         span: &Span,
     ) -> Result<Expr, String> {
+        self.reject_ambiguous(place.local)?;
         if let Some((local, idx)) = tuple_proj(place) {
             let dst = self.fresh_reg(self.local_ty_tuple(local, idx)?);
             instrs.push(Instr {
@@ -1939,6 +2170,7 @@ impl<'a> Translator<'a> {
     }
 
     fn alias_of_place(&self, place: &MirPlace) -> Result<Option<Alias>, String> {
+        self.reject_ambiguous(place.local)?;
         if place.projection.is_empty() {
             return Ok(self.aliases.get(&place.local).cloned());
         }
@@ -1959,7 +2191,7 @@ impl<'a> Translator<'a> {
                     }
                     return Ok(self.flatten.outer.get(&idx).cloned().map(Alias::Field));
                 }
-                Some(Alias::InnerRef) => {
+                Some(Alias::InnerRef) | Some(Alias::GuardRef) => {
                     return Ok(self.flatten.data.get(&idx).cloned().map(Alias::Field));
                 }
                 _ => {}
@@ -2570,30 +2802,62 @@ fn method_type_name(name: &str) -> Option<String> {
     Some(prev.clone())
 }
 
+fn field_enum_defs(type_def: AdtDef) -> Vec<AdtDef> {
+    let mut out = Vec::new();
+    let mut push = |ty: Ty| {
+        if let Some(def) = adt_of(ty)
+            && def.kind() == AdtKind::Enum
+            && def.variants().iter().all(|v| v.fields().is_empty())
+            && !out.contains(&def)
+        {
+            out.push(def);
+        }
+        if let Some(inner) = mutex_inner_ty(ty)
+            && inner.kind() == AdtKind::Struct
+        {
+            for variant in inner.variants() {
+                for field in variant.fields() {
+                    if let Some(def) = adt_of(field.ty())
+                        && def.kind() == AdtKind::Enum
+                        && def.variants().iter().all(|v| v.fields().is_empty())
+                        && !out.contains(&def)
+                    {
+                        out.push(def);
+                    }
+                }
+            }
+        }
+    };
+    for variant in type_def.variants() {
+        for field in variant.fields() {
+            push(field.ty());
+        }
+    }
+    out
+}
+
 fn collect_enums_and_errors_in(
     dir: &Path,
-    field_enums: &[String],
+    field_enums: &[AdtDef],
     constants: &mut Vec<Constant>,
     errors: &mut Vec<ErrorDecl>,
     diags: &mut Vec<Diagnostic>,
 ) {
     let _ = errors;
     let mut owners: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for def in local_crate().adts() {
-        if def.kind() != AdtKind::Enum {
-            continue;
-        }
-        let fieldless = def.variants().iter().all(|v| v.fields().is_empty());
-        if !fieldless {
-            continue;
-        }
+    for def in field_enums {
+        let def = *def;
         let name = short_name(&def.name());
-        // Only enums stored in the target state become contract constants.
-        if !field_enums.iter().any(|n| n == &name) {
-            continue;
-        }
         for v in def.variants() {
-            let discr = discr_of(def, v.idx()).unwrap_or(0);
+            let Ok(discr) = discr_of(def, v.idx()) else {
+                diags.push(diag(
+                    "rust.unsupported.construct",
+                    format!("discriminant of {}::{} is not known", name, v.name()),
+                    span_of(def.span(), dir),
+                    None,
+                ));
+                continue;
+            };
             constants.push(Constant {
                 name: format!("{name}::{}", v.name()),
                 ty: Type::Int {
@@ -3196,7 +3460,7 @@ fn saturating_expr(op: BinOp, ty: Type, l: Expr, r: Expr) -> Result<Expr, String
 }
 
 fn wrapping_expr(op: BinOp, ty: Type, l: Expr, r: Expr) -> Expr {
-    let Type::Int { bits, signed, .. } = ty.clone() else {
+    let Type::Int { bits, .. } = ty.clone() else {
         return Expr::Binary {
             op,
             ty,
@@ -3204,9 +3468,13 @@ fn wrapping_expr(op: BinOp, ty: Type, l: Expr, r: Expr) -> Expr {
             rhs: Box::new(r),
         };
     };
+    // Widen to a signed 64-bit integer so the mathematical result is not an
+    // unsigned overflow. Convert then wraps to the original type, and that
+    // wrap is not a NoOverflow violation.
+    let _ = bits;
     let wide = Type::Int {
-        bits: 64.max(bits),
-        signed,
+        bits: 64,
+        signed: true,
         name: None,
     };
     let widen = |e: Expr| Expr::Convert {
@@ -3476,24 +3744,15 @@ fn default_discriminant(def: AdtDef, dir: &Path) -> Option<i128> {
         if adt_of(self_ty) != Some(def) {
             continue;
         }
-        // A hand-written Default is not the language default. The contract
-        // starts omitted enum fields at a derived Default, or refuses them.
-        if impl_is_hand_written(imp, dir, "Default") {
-            continue;
-        }
+        // Only a Default body that is a single constant is applied. A body
+        // with control flow is not evaluated and not read as its first value.
+        let _ = dir;
         for item in imp.associated_items() {
             let fname = item.def_id.name();
             if path_last(&fname) != "default" {
                 continue;
             }
             let func = FnDef(item.def_id.def_id());
-            if func.constness().is_const()
-                && let Ok(inst) = Instance::resolve(func, &rustc_public::ty::GenericArgs(vec![]))
-                && let Ok(alloc) = inst.try_const_eval(def.ty())
-                && let Some(discr) = decode_enum_alloc(def, &alloc)
-            {
-                return Some(discr);
-            }
             if let Some(discr) = default_from_body(def, func) {
                 return Some(discr);
             }
@@ -3504,21 +3763,142 @@ fn default_discriminant(def: AdtDef, dir: &Path) -> Option<i128> {
 
 fn default_from_body(def: AdtDef, func: FnDef) -> Option<i128> {
     let body = func.body()?;
+    let mut found = None;
     for block in &body.blocks {
+        match &block.terminator.kind {
+            TerminatorKind::Goto { .. } | TerminatorKind::Return => {}
+            _ => return None,
+        }
         for stmt in &block.statements {
-            let StatementKind::Assign(
-                _,
-                Rvalue::Aggregate(AggregateKind::Adt(adt, variant, _, _, _), _),
-            ) = &stmt.kind
-            else {
-                continue;
-            };
-            if *adt == def {
-                return discr_of(def, *variant).ok();
+            match &stmt.kind {
+                StatementKind::StorageLive(_)
+                | StatementKind::StorageDead(_)
+                | StatementKind::Nop
+                | StatementKind::FakeRead(_, _)
+                | StatementKind::ConstEvalCounter
+                | StatementKind::AscribeUserType { .. } => {}
+                StatementKind::Assign(
+                    _,
+                    Rvalue::Aggregate(AggregateKind::Adt(adt, variant, _, _, _), ops),
+                ) if *adt == def && ops.is_empty() => {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = discr_of(def, *variant).ok();
+                }
+                StatementKind::Assign(_, Rvalue::Use(Operand::Copy(p) | Operand::Move(p), _))
+                    if p.projection.is_empty() => {}
+                _ => return None,
             }
         }
     }
-    None
+    found
+}
+
+/// Struct fields omitted from `initial` start at zero. A Default that is not
+/// that zero value must be reported, including a single constant such as 5.
+fn struct_default_is_not_model_zero(def: AdtDef) -> bool {
+    for imp in all_trait_impls() {
+        let trait_ref = imp.trait_impl().value;
+        if path_last(&trait_ref.def_id.name()) != "Default" || !is_std_crate(trait_ref.def_id) {
+            continue;
+        }
+        if adt_of(trait_ref.self_ty()) != Some(def) {
+            continue;
+        }
+        for item in imp.associated_items() {
+            if path_last(&item.def_id.name()) != "default" {
+                continue;
+            }
+            let func = FnDef(item.def_id.def_id());
+            if !struct_default_body_is_zero(def, func) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn struct_default_body_is_zero(def: AdtDef, func: FnDef) -> bool {
+    let Some(body) = func.body() else {
+        return false;
+    };
+    let mut seen = false;
+    for block in &body.blocks {
+        match &block.terminator.kind {
+            TerminatorKind::Goto { .. } | TerminatorKind::Return => {}
+            _ => return false,
+        }
+        for stmt in &block.statements {
+            match &stmt.kind {
+                StatementKind::StorageLive(_)
+                | StatementKind::StorageDead(_)
+                | StatementKind::Nop
+                | StatementKind::FakeRead(_, _)
+                | StatementKind::ConstEvalCounter
+                | StatementKind::AscribeUserType { .. } => {}
+                StatementKind::Assign(
+                    _,
+                    Rvalue::Aggregate(AggregateKind::Adt(adt, _, _, _, _), ops),
+                ) if *adt == def => {
+                    if seen {
+                        return false;
+                    }
+                    seen = true;
+                    for op in ops {
+                        if !operand_is_model_zero(op) {
+                            return false;
+                        }
+                    }
+                }
+                StatementKind::Assign(_, Rvalue::Use(Operand::Copy(p) | Operand::Move(p), _))
+                    if p.projection.is_empty() => {}
+                _ => return false,
+            }
+        }
+    }
+    seen
+}
+
+fn operand_is_model_zero(op: &Operand) -> bool {
+    let Operand::Constant(c) = op else {
+        return false;
+    };
+    match c.const_.kind() {
+        ConstantKind::ZeroSized => true,
+        ConstantKind::Allocated(alloc) => {
+            if let Ok(v) = alloc.read_bool() {
+                return !v;
+            }
+            alloc.read_uint().ok() == Some(0)
+        }
+        _ => false,
+    }
+}
+
+fn default_requires_initial(def: AdtDef) -> bool {
+    if def.kind() != AdtKind::Enum {
+        return false;
+    }
+    for imp in all_trait_impls() {
+        let trait_ref = imp.trait_impl().value;
+        if path_last(&trait_ref.def_id.name()) != "Default" || !is_std_crate(trait_ref.def_id) {
+            continue;
+        }
+        if adt_of(trait_ref.self_ty()) != Some(def) {
+            continue;
+        }
+        for item in imp.associated_items() {
+            if path_last(&item.def_id.name()) != "default" {
+                continue;
+            }
+            let func = FnDef(item.def_id.def_id());
+            if default_from_body(def, func).is_none() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn decode_enum_alloc(def: AdtDef, alloc: &Allocation) -> Option<i128> {
@@ -3628,14 +4008,26 @@ fn result_parts(ty: Ty, value: &Expr) -> Result<(Expr, Expr, Expr), String> {
                 },
             ))
         }
-        other => Ok((
-            const_int(&tag_ty, 1),
-            other.clone(),
-            Expr::Const {
-                value: Value::Error(Some(String::new())),
-                ty: Type::Error,
-            },
-        )),
+        Expr::Const {
+            value: Value::Error(Some(variant)),
+            ..
+        } if !variant.is_empty() => {
+            let discr = err
+                .variants()
+                .into_iter()
+                .find(|v| v.name() == *variant)
+                .and_then(|v| discr_of(err, v.idx()).ok())
+                .ok_or_else(|| format!("error variant {variant} is not declared"))?;
+            Ok((
+                const_int(&tag_ty, 1),
+                const_int(&err_ty, discr),
+                Expr::Const {
+                    value: Value::Error(Some(variant.clone())),
+                    ty: Type::Error,
+                },
+            ))
+        }
+        _ => Err("error variant is not known".into()),
     }
 }
 
@@ -3699,8 +4091,9 @@ fn operand_peeled_ty(locals: &[rustc_public::mir::LocalDecl], op: &Operand) -> R
 fn partial_eq_is_derived(ty: Ty, dir: &Path) -> bool {
     match ty.kind().rigid() {
         Some(RigidTy::Bool | RigidTy::Int(_) | RigidTy::Uint(_)) => true,
-        Some(RigidTy::Adt(def, _)) => {
-            implements_structural_peq(ty) && partial_eq_impl_is_derived(*def, dir)
+        Some(RigidTy::Adt(_, _)) => {
+            let _ = dir;
+            implements_structural_peq(ty)
         }
         _ => false,
     }
@@ -3711,24 +4104,6 @@ fn implements_structural_peq(ty: Ty) -> bool {
         let trait_ref = imp.trait_impl().value;
         path_last(&trait_ref.def_id.name()) == "StructuralPartialEq" && trait_ref.self_ty() == ty
     })
-}
-
-fn partial_eq_impl_is_derived(def: AdtDef, dir: &Path) -> bool {
-    let mut found = false;
-    for imp in all_trait_impls() {
-        let trait_ref = imp.trait_impl().value;
-        if path_last(&trait_ref.def_id.name()) != "PartialEq" {
-            continue;
-        }
-        if adt_of(trait_ref.self_ty()) != Some(def) {
-            continue;
-        }
-        found = true;
-        if impl_is_hand_written(imp, dir, "PartialEq") {
-            return false;
-        }
-    }
-    found
 }
 
 fn has_drop_impl(def: AdtDef) -> bool {
@@ -3749,12 +4124,23 @@ fn note_hand_written_default(def: AdtDef, dir: &Path, diags: &mut Vec<Diagnostic
         if adt_of(trait_ref.self_ty()) != Some(def) {
             continue;
         }
-        if impl_is_hand_written(imp, dir, "Default") {
+        if default_requires_initial(def) {
+            diags.push(Diagnostic {
+                code: "rust.default.requires_initial".into(),
+                severity: Severity::Note,
+                message: format!(
+                    "{} has a Default that is not a single constant; initial is required for an omitted field",
+                    short_name(&def.name())
+                ),
+                span: span_of(def.span(), dir),
+                procedure: None,
+            });
+        } else if def.kind() == AdtKind::Struct && struct_default_is_not_model_zero(def) {
             diags.push(Diagnostic {
                 code: "rust.default.handwritten".into(),
                 severity: Severity::Note,
                 message: format!(
-                    "{} has a hand-written Default; omitted initial fields do not start from Default::default()",
+                    "{} has a Default that is not a single constant; omitted initial fields do not start from Default::default()",
                     short_name(&def.name())
                 ),
                 span: span_of(def.span(), dir),
@@ -3764,20 +4150,68 @@ fn note_hand_written_default(def: AdtDef, dir: &Path, diags: &mut Vec<Diagnostic
     }
 }
 
-/// A derived impl is attributed to the `derive` attribute. A hand-written
-/// impl's span covers the `impl Trait for Type` item in the crate source.
-fn impl_is_hand_written(imp: rustc_public::ty::ImplDef, dir: &Path, trait_name: &str) -> bool {
-    let span = span_of(imp.span(), dir);
-    if span.file.is_empty() || span.line == 0 {
-        return true;
+fn needs_user_drop(ty: Ty) -> bool {
+    if is_ref_ty(ty) || ty.kind().is_unit() {
+        return false;
     }
-    let Ok(text) = std::fs::read_to_string(dir.join(&span.file)) else {
-        return true;
-    };
-    let Some(line) = text.lines().nth(span.line.saturating_sub(1) as usize) else {
-        return true;
-    };
-    line.contains("impl") && line.contains(trait_name)
+    match ty.kind().rigid() {
+        Some(RigidTy::Adt(def, args)) => {
+            if def.krate().name != "core"
+                && def.krate().name != "std"
+                && def.krate().name != "alloc"
+                && has_drop_impl(*def)
+            {
+                return true;
+            }
+            for variant in def.variants() {
+                for field in variant.fields() {
+                    if needs_user_drop(field.ty()) {
+                        return true;
+                    }
+                }
+            }
+            for arg in &args.0 {
+                if let Some(inner) = arg.ty()
+                    && needs_user_drop(*inner)
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        Some(RigidTy::Array(elem, _)) => needs_user_drop(*elem),
+        Some(RigidTy::Tuple(fields)) => {
+            for field in fields {
+                if needs_user_drop(*field) {
+                    return true;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn refuse_shared_enum_names(field_enums: &[AdtDef], dir: &Path, diags: &mut Vec<Diagnostic>) {
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    for def in field_enums {
+        let short = short_name(&def.name());
+        let full = def.name();
+        if let Some(previous) = seen.get(&short) {
+            if previous != &full {
+                diags.push(diag(
+                    "rust.ambiguous.enum",
+                    format!(
+                        "enum {short} is declared by {previous} and {full}; the short name is ambiguous"
+                    ),
+                    span_of(def.span(), dir),
+                    None,
+                ));
+            }
+        } else {
+            seen.insert(short, full);
+        }
+    }
 }
 
 fn is_std_arguments_from_str(def: FnDef) -> bool {

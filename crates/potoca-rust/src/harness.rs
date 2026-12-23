@@ -158,6 +158,13 @@ fn rust_mod_path(package: &str) -> String {
     package.trim_start_matches("./").replace('/', "::")
 }
 
+fn snapshot_read(m: &Module, name: &str, expr: &str) -> String {
+    match field_ty(m, name).and_then(enum_name) {
+        Some(enum_ty) => format!("potoca_from_{enum_ty}(&{expr})"),
+        None => expr.to_string(),
+    }
+}
+
 fn enum_name(ty: &Type) -> Option<&str> {
     match ty {
         Type::Int {
@@ -245,7 +252,7 @@ fn module_helpers(m: &Module) -> Result<String, RustError> {
         );
         let _ = writeln!(s, "    }}");
         let _ = writeln!(s, "}}\n");
-        let _ = writeln!(s, "fn potoca_from_{name}(v: {name}) -> i64 {{");
+        let _ = writeln!(s, "fn potoca_from_{name}(v: &{name}) -> i64 {{");
         let _ = writeln!(s, "    match v {{");
         for (variant, discr) in &variants {
             let _ = writeln!(s, "        {name}::{variant} => {discr},");
@@ -407,7 +414,11 @@ fn inject_helpers(src: &str, m: &Module, layout: &Layout) -> Result<String, Rust
         .iter()
         .map(|name| {
             let ty = field_ty(m, name).expect("field");
-            rust_field_ty(ty)
+            if enum_name(ty).is_some() {
+                "i64".into()
+            } else {
+                rust_field_ty(ty)
+            }
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -420,8 +431,13 @@ fn inject_helpers(src: &str, m: &Module, layout: &Layout) -> Result<String, Rust
         let reads = layout
             .inner
             .iter()
-            .map(|n| format!("potoca_guard.{n}"))
-            .chain(layout.outer.iter().map(|n| format!("self.{n}")))
+            .map(|n| snapshot_read(m, n, &format!("potoca_guard.{n}")))
+            .chain(
+                layout
+                    .outer
+                    .iter()
+                    .map(|n| snapshot_read(m, n, &format!("self.{n}"))),
+            )
             .collect::<Vec<_>>()
             .join(", ");
         let _ = writeln!(helper, "        ({reads})");
@@ -429,7 +445,7 @@ fn inject_helpers(src: &str, m: &Module, layout: &Layout) -> Result<String, Rust
         let reads = layout
             .outer
             .iter()
-            .map(|n| format!("self.{n}"))
+            .map(|n| snapshot_read(m, n, &format!("self.{n}")))
             .collect::<Vec<_>>()
             .join(", ");
         let _ = writeln!(helper, "        ({reads})");
@@ -498,11 +514,6 @@ fn generate_test(
         let fty = field_ty(m, name)
             .ok_or_else(|| RustError::Refused(format!("state field {name} has no type")))?;
         let expr = match fty {
-            Type::Int {
-                name: Some(enum_ty),
-                ..
-            } => format!("super::potoca_from_{enum_ty}({bind}).to_string()"),
-            Type::Int { signed: false, .. } => format!("({bind} as i64).to_string()"),
             Type::Array { .. } => format!("format!(\"{{:?}}\", {bind})"),
             _ => format!("{bind}.to_string()"),
         };
@@ -707,9 +718,26 @@ pub fn run(
         cmd.arg("--release");
     }
     cmd.args(["--", "--exact", &test_name]);
+    let manifest = std::fs::read_to_string(crate_dir.join("Cargo.toml"))?;
+    let table: toml::Table =
+        toml::from_str(&manifest).map_err(|e| RustError::Refused(format!("Cargo.toml: {e}")))?;
+    let (overflow, debug) = crate::resolve_profile_flags(crate_dir, &table, profile)?;
+    let profile_key = if profile == "release" {
+        "RELEASE"
+    } else {
+        "TEST"
+    };
     cmd.env("POTOCA_HARNESS_OUT", &out_file)
         .env("CARGO_TARGET_DIR", tmp.path().join("target"))
-        .env("CARGO_TERM_COLOR", "never");
+        .env("CARGO_TERM_COLOR", "never")
+        .env(
+            format!("CARGO_PROFILE_{profile_key}_OVERFLOW_CHECKS"),
+            if overflow { "true" } else { "false" },
+        )
+        .env(
+            format!("CARGO_PROFILE_{profile_key}_DEBUG_ASSERTIONS"),
+            if debug { "true" } else { "false" },
+        );
     let out = process::run(cmd, timeout + Duration::from_secs(30), Some(tmp.path()))?;
     if out.timed_out {
         return Err(RustError::Timeout(timeout));

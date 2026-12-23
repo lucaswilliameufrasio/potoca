@@ -282,6 +282,10 @@ impl Frontend {
         if !cargo.features.is_empty() {
             cmd.arg("--features").arg(cargo.features.join(","));
         }
+        let rustflags = cargo_rustflags(dir)?;
+        if !rustflags.is_empty() {
+            cmd.arg("--rustflags").arg(rustflags.join("\u{1f}"));
+        }
         if !methods.is_empty() {
             cmd.arg("--methods").arg(methods.join(","));
         }
@@ -356,16 +360,24 @@ pub fn gate_execution(
 }
 
 fn cargo_config_program(dir: &Path) -> Result<Option<String>, RustError> {
-    for name in [".cargo/config.toml", ".cargo/config"] {
-        let path = dir.join(name);
-        if !path.is_file() {
-            continue;
+    // Cargo reads `.cargo/config.toml` from the crate and from every parent.
+    // Extraction already applies those parent rustflags, so the gate must too.
+    let mut cur = dir.to_path_buf();
+    loop {
+        for name in [".cargo/config.toml", ".cargo/config"] {
+            let path = cur.join(name);
+            if !path.is_file() {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path)?;
+            let value: toml::Value =
+                toml::from_str(&text).map_err(|e| RustError::Refused(format!("{name}: {e}")))?;
+            if let Some(key) = find_program_key(&value) {
+                return Ok(Some(format!("{name} {key}")));
+            }
         }
-        let text = std::fs::read_to_string(&path)?;
-        let value: toml::Value =
-            toml::from_str(&text).map_err(|e| RustError::Refused(format!("{name}: {e}")))?;
-        if let Some(key) = find_program_key(&value) {
-            return Ok(Some(format!("{name} {key}")));
+        if !cur.pop() {
+            break;
         }
     }
     Ok(None)
@@ -407,10 +419,78 @@ fn find_program_key(value: &toml::Value) -> Option<String> {
 
 fn rustflags_name_linker(value: &toml::Value) -> bool {
     match value {
-        toml::Value::String(s) => s.contains("linker"),
+        toml::Value::String(s) => s.contains("linker") || s.starts_with('@'),
         toml::Value::Array(items) => items.iter().any(rustflags_name_linker),
         _ => false,
     }
+}
+
+/// Rustflags Cargo would pass to rustc, with `@file` expanded.
+pub(crate) fn cargo_rustflags(dir: &Path) -> Result<Vec<String>, RustError> {
+    let mut dirs = Vec::new();
+    let mut cur = dir.to_path_buf();
+    loop {
+        dirs.push(cur.clone());
+        if !cur.pop() {
+            break;
+        }
+    }
+    dirs.reverse();
+    let mut flags = Vec::new();
+    for dir in dirs {
+        let config = dir.join(".cargo/config.toml");
+        if config.is_file() {
+            let text = std::fs::read_to_string(&config)?;
+            let v: toml::Table = toml::from_str(&text)
+                .map_err(|e| RustError::Refused(format!("{}: {e}", config.display())))?;
+            if let Some(value) = v.get("build").and_then(|b| b.get("rustflags")) {
+                collect_rustflags(value, &dir, &mut flags)?;
+            }
+        }
+    }
+    Ok(flags)
+}
+
+fn collect_rustflags(
+    value: &toml::Value,
+    dir: &Path,
+    out: &mut Vec<String>,
+) -> Result<(), RustError> {
+    match value {
+        toml::Value::String(s) => {
+            for part in s.split_whitespace() {
+                push_rustflag(part, dir, out)?;
+            }
+            Ok(())
+        }
+        toml::Value::Array(items) => {
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return Err(RustError::Refused("Cargo rustflags must be strings".into()));
+                };
+                push_rustflag(s, dir, out)?;
+            }
+            Ok(())
+        }
+        _ => Err(RustError::Refused(
+            "Cargo rustflags must be a string or an array of strings".into(),
+        )),
+    }
+}
+
+fn push_rustflag(flag: &str, dir: &Path, out: &mut Vec<String>) -> Result<(), RustError> {
+    if let Some(name) = flag.strip_prefix('@') {
+        let path = dir.join(name);
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            RustError::Refused(format!("rustflags response file {}: {e}", path.display()))
+        })?;
+        for part in text.split_whitespace() {
+            push_rustflag(part, dir, out)?;
+        }
+        return Ok(());
+    }
+    out.push(flag.to_string());
+    Ok(())
 }
 
 fn custom_build_script(manifest: &str) -> Option<String> {
@@ -503,7 +583,7 @@ fn cargo_extract_config(dir: &Path, profile: &str) -> Result<CargoExtract, RustE
     let edition = resolve_edition(dir, pkg)?;
     let lib_path = resolve_lib_path(dir, &v)?;
     let features = resolve_default_features(&v)?;
-    let (overflow_checks, debug_assertions) = resolve_profile_flags(&v, profile)?;
+    let (overflow_checks, debug_assertions) = resolve_profile_flags(dir, &v, profile)?;
     Ok(CargoExtract {
         crate_name: name,
         edition,
@@ -561,10 +641,31 @@ fn resolve_lib_path(dir: &Path, manifest: &toml::Table) -> Result<String, RustEr
         .and_then(|l| l.get("path"))
         .and_then(|p| p.as_str())
         .unwrap_or("src/lib.rs");
+    let rel = Path::new(path);
+    if rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(RustError::Refused(format!(
+            "library root {path} is outside the crate"
+        )));
+    }
     let full = dir.join(path);
     if !full.is_file() {
         return Err(RustError::Refused(format!(
             "library root {path} was not found"
+        )));
+    }
+    let root = dir
+        .canonicalize()
+        .map_err(|e| RustError::Refused(format!("crate directory: {e}")))?;
+    let canon = full
+        .canonicalize()
+        .map_err(|e| RustError::Refused(format!("library root {path}: {e}")))?;
+    if !canon.starts_with(&root) {
+        return Err(RustError::Refused(format!(
+            "library root {path} is outside the crate"
         )));
     }
     Ok(path.replace('\\', "/"))
@@ -575,6 +676,11 @@ fn resolve_default_features(manifest: &toml::Table) -> Result<Vec<String>, RustE
         return Ok(Vec::new());
     };
     let mut enabled = Vec::new();
+    // Cargo enables the feature named `default` when that feature is declared,
+    // including `default = []`.
+    if features.contains_key("default") {
+        enabled.push("default".into());
+    }
     let mut stack: Vec<String> = features
         .get("default")
         .and_then(|d| d.as_array())
@@ -613,7 +719,11 @@ fn resolve_default_features(manifest: &toml::Table) -> Result<Vec<String>, RustE
     Ok(enabled)
 }
 
-fn resolve_profile_flags(manifest: &toml::Table, profile: &str) -> Result<(bool, bool), RustError> {
+pub(crate) fn resolve_profile_flags(
+    dir: &Path,
+    manifest: &toml::Table,
+    profile: &str,
+) -> Result<(bool, bool), RustError> {
     let (base, inherit) = if profile == "release" {
         ("release", None)
     } else {
@@ -621,11 +731,38 @@ fn resolve_profile_flags(manifest: &toml::Table, profile: &str) -> Result<(bool,
     };
     let mut overflow = profile != "release";
     let mut debug = profile != "release";
+    if let Some(root) = workspace_manifest(dir)? {
+        if let Some(parent) = inherit {
+            apply_profile_table(&root, parent, &mut overflow, &mut debug)?;
+        }
+        apply_profile_table(&root, base, &mut overflow, &mut debug)?;
+    }
     if let Some(parent) = inherit {
         apply_profile_table(manifest, parent, &mut overflow, &mut debug)?;
     }
     apply_profile_table(manifest, base, &mut overflow, &mut debug)?;
     Ok((overflow, debug))
+}
+
+fn workspace_manifest(dir: &Path) -> Result<Option<toml::Table>, RustError> {
+    let mut cur = dir.to_path_buf();
+    if !cur.pop() {
+        return Ok(None);
+    }
+    loop {
+        let manifest = cur.join("Cargo.toml");
+        if manifest.is_file() {
+            let text = std::fs::read_to_string(&manifest)?;
+            let v: toml::Table = toml::from_str(&text)
+                .map_err(|e| RustError::Refused(format!("{}: {e}", manifest.display())))?;
+            if v.get("workspace").is_some() {
+                return Ok(Some(v));
+            }
+        }
+        if !cur.pop() {
+            return Ok(None);
+        }
+    }
 }
 
 fn apply_profile_table(
@@ -654,6 +791,28 @@ fn apply_profile_table(
     Ok(())
 }
 
+fn contains_macro(text: &str, name: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while let Some(at) = text[start..].find(name) {
+        let idx = start + at;
+        let before_ok = idx == 0 || !is_ident_byte(bytes[idx - 1]);
+        let mut end = idx + name.len();
+        while end < bytes.len() && bytes[end].is_ascii_whitespace() {
+            end += 1;
+        }
+        if before_ok && end < bytes.len() && bytes[end] == b'!' {
+            return true;
+        }
+        start = idx + name.len();
+    }
+    false
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
 fn refuse_compile_time_reads(dir: &Path) -> Result<(), RustError> {
     let mut files = Vec::new();
     collect_crate_files(dir, dir, &mut files)?;
@@ -663,15 +822,15 @@ fn refuse_compile_time_reads(dir: &Path) -> Result<(), RustError> {
         }
         let text = std::fs::read_to_string(dir.join(&rel))?;
         for needle in [
-            "include!",
-            "include_str!",
-            "include_bytes!",
-            "env!",
-            "option_env!",
+            "include",
+            "include_str",
+            "include_bytes",
+            "env",
+            "option_env",
         ] {
-            if text.contains(needle) {
+            if contains_macro(&text, needle) {
                 return Err(RustError::Refused(format!(
-                    "{rel} uses {needle}, which reads a file or environment value outside the hashed crate inputs"
+                    "{rel} uses {needle}!, which reads a file or environment value outside the hashed crate inputs"
                 )));
             }
         }

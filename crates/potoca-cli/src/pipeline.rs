@@ -267,6 +267,20 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
         apply_rust_enum_defaults(&parsed, &module, &mut resolved);
         check_rust_enum_initials(&parsed, &module, &resolved)
             .map_err(|e| invalid(&name, &target, e, diags.clone()))?;
+        check_rust_default_initials(&parsed, &module)
+            .map_err(|e| invalid(&name, &target, e, diags.clone()))?;
+        if module
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "rust.ambiguous.enum")
+        {
+            return Err(invalid(
+                &name,
+                &target,
+                "two state enums share a short name; the model cannot tell them apart".into(),
+                diags.clone(),
+            ));
+        }
         warn_hand_written_default(&parsed, &module, &mut resolved);
     }
     if resolved.callers > 1 {
@@ -356,6 +370,42 @@ fn check_rust_enum_initials(
             "initial.{} is required: {enum_name} has no zero discriminant, and the model does not invent one",
             field.name
         ));
+    }
+    Ok(())
+}
+
+fn check_rust_default_initials(parsed: &ContractFile, module: &Module) -> Result<(), String> {
+    let required: Vec<&str> = module
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "rust.default.requires_initial")
+        .map(|d| d.message.as_str())
+        .collect();
+    if required.is_empty() {
+        return Ok(());
+    }
+    for field in &module.state.fields {
+        if parsed.initial.contains_key(&field.name) {
+            continue;
+        }
+        let FieldKind::Data {
+            ty: Type::Int {
+                name: Some(enum_name),
+                ..
+            },
+        } = &field.kind
+        else {
+            continue;
+        };
+        if required
+            .iter()
+            .any(|message| message.starts_with(enum_name))
+        {
+            return Err(format!(
+                "initial.{} is required: {enum_name} has a Default that is not a single constant",
+                field.name
+            ));
+        }
     }
     Ok(())
 }
@@ -525,8 +575,15 @@ pub fn assumptions(p: &Prepared) -> Vec<String> {
             .find(|d| d.code == "rust.assumption.profile")
             .map(|d| d.message.clone())
             .unwrap_or_else(|| "debug".into());
+        let overflow = if profile.contains("overflow-checks=on") {
+            "overflow-checks are on, so plain +, - and * panic on overflow; that panic is NoPanic and the overflow is also NoOverflow"
+        } else if profile.contains("overflow-checks=off") {
+            "overflow-checks are off, so plain +, - and * wrap; that overflow is NoOverflow"
+        } else {
+            "the effective overflow-checks flag was not recorded"
+        };
         a.push(format!(
-            "Assumed Rust profile: {profile}. Debug panics on overflow, division by zero and out-of-range indexes; release wraps plain +, - and * and reports that overflow as NoOverflow, and still panics on division by zero and out-of-range indexes. Only wrapping_* is exempt from NoOverflow."
+            "Assumed Rust profile: {profile}. {overflow}. Division by zero and out-of-range indexes panic. Only wrapping_* is exempt from NoOverflow."
         ));
     } else {
         a.push("Integers follow Go's fixed-width semantics; a value outside TLC's 32-bit range stops the run with an INCONCLUSIVE verdict.".into());

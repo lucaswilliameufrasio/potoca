@@ -16,7 +16,7 @@ with the stable toolchain it already uses. See
 
 | Area | Supported |
 |---|---|
-| State | Fields of the target struct: signed and unsigned integers of every width, `bool`, fixed-size arrays of integers or booleans, fieldless enums stored as integers, and one `std::sync::Mutex<T>` whose inner struct has the field types above. The mutex is flattened: contracts read the inner fields, not the lock. |
+| State | Fields of the target struct: signed and unsigned integers of every width, `bool`, fixed-size arrays of integers or booleans, fieldless enums stored as integers, and one `std::sync::Mutex<T>` whose payload is a struct with the field types above. A union or enum payload is refused. The mutex is flattened: contracts read the inner fields, not the lock. |
 | Methods | `&self` and `&mut self`; parameters of the types above; `()` or `Result<(), E>` where `E` is a fieldless error enum |
 | Constants | Fieldless enum variants of enums stored in the state (usable in contracts when the bare variant name belongs to only one of those enums); named integer `const` items |
 | Errors | Fieldless error enums; returning `Ok(())` or `Err(E::Variant)` |
@@ -25,25 +25,26 @@ with the stable toolchain it already uses. See
 | Casts | Integer-to-integer `as`; `bool as` integer (false is 0, true is 1) |
 | Arrays and tuples | Array literals and repeats assigned to a modelled array field; tuple locals and tuple assignment such as `(self.n, self.m) = (self.m, self.n)` |
 | Indexing | Array index with a bounds-check panic |
-| Concurrency | `mutex.lock().unwrap()` on the modelled mutex field; the guard unlocks on every return, on unwind, and on `drop(guard)`. Concurrent callers use `model.callers`. |
+| Concurrency | `mutex.lock().unwrap()` on the modelled mutex field; the owned guard unlocks on return and on `drop(guard)`. A panic stops the model, as an unrecovered panic does, and unwind cleanup is not a later step. Dropping a reference to the guard does not unlock. Concurrent callers use `model.callers`. |
 | Panics | `panic!`, `assert!`, `unreachable!` and `debug_assert!` with a constant message; overflow in debug; division by zero; index out of bounds; `unwrap` of a poisoned mutex lock |
 
 ## Integer profile
 
-Rust panics on overflow in debug builds and wraps in release builds. Every
-Rust verdict records the assumed profile (`debug` by default, or
-`rust.profile` / the `[rust] profile` key). Debug extraction keeps the
-overflow asserts from MIR. Release extraction compiles with
-`overflow-checks=off`, so the same `+` wraps.
+Rust panics on overflow when overflow checks are on and wraps when they are
+off. Cargo's defaults are checks on for `debug` and off for `release`, and a
+profile table can override either. Every Rust verdict records the profile
+and the `overflow-checks` and `debug-assertions` flags that Cargo resolved
+for that profile. Extraction uses those flags.
 
 `wrapping_*` always wraps, in both profiles, and is not reported as
 `NoOverflow`. The programmer asked for wrapping.
 
-Plain `+`, `-` and `*` follow the profile. In debug they panic on overflow,
-and that panic is `NoPanic`, including an unsigned subtraction whose
-mathematical result is negative. In release they wrap in the model, and
-that overflow is a `NoOverflow` violation: a property named `NoOverflow`
-cannot hold when an overflow happens. Only explicit `wrapping_*` is exempt.
+Plain `+`, `-` and `*` follow the resolved overflow checks. When the checks
+are on they panic on overflow, and that panic is `NoPanic`, including an
+unsigned subtraction whose mathematical result is negative. When the checks
+are off they wrap in the model, and that overflow is a `NoOverflow`
+violation: a property named `NoOverflow` cannot hold when an overflow
+happens. Only explicit `wrapping_*` is exempt.
 A wrapped `u32` or `u64` value above TLC's 32-bit integers is
 `INCONCLUSIVE`, never a wrong verdict.
 
@@ -78,11 +79,12 @@ These inputs name a program or a toolchain and are refused unless
 
 - `rust.frontend` in `potoca.toml`;
 - `rust-toolchain.toml` or `rust-toolchain` in the crate;
-- `.cargo/config.toml` or `.cargo/config` keys `build.rustc-wrapper`,
-  `build.rustc-workspace-wrapper`, `build.rustc`, `target.*.runner` and
-  `target.*.linker`;
+- `.cargo/config.toml` or `.cargo/config` in the crate or a parent directory,
+  for the keys `build.rustc-wrapper`, `build.rustc-workspace-wrapper`,
+  `build.rustc`, `target.*.runner` and `target.*.linker`;
 - `[env] RUSTC_WRAPPER` or `RUSTC_WORKSPACE_WRAPPER`;
-- `rustflags` that contain a linker (`-C linker` or `-Clinker`);
+- `rustflags` that contain a linker (`-C linker` or `-Clinker`), including a
+  response file named with `@`;
 - `include`, which can pull in another Cargo configuration.
 
 These inputs execute crate code and are refused unless `--exec` is set:
@@ -133,13 +135,16 @@ The target type, and the mutex payload when there is one, must implement
 `Default`. Replay itself needs `--exec`.
 
 The model does not start from `Default::default()`. Fields missing from
-`initial` start at zero, except an enum field whose enum has a derived
-`Default`: that field starts at the derived default. If the state type or the
-mutex payload has a hand-written `Default` and the contract omits a field,
-Potoca warns and names the omitted fields. An enum field whose discriminants
-do not include 0 needs an explicit `initial` value. `initial` accepts the
+`initial` start at zero, except an enum field whose `Default` body is a
+single constant: that field starts at that constant. A `Default` body with
+control flow is not evaluated and is not read as its first value; the
+contract must give `initial`. If the state type or the mutex payload has a
+`Default` that is not the zero value and the contract omits a field, Potoca
+warns and names the omitted fields. An enum field whose discriminants do not
+include 0 needs an explicit `initial` value. `initial` accepts the
 discriminant or the variant name (`Blue`, or `Hue::Blue` when the bare name
-belongs to more than one enum).
+belongs to more than one enum). Two state enums with the same short name are
+refused.
 
 Const evaluation is therefore not a way to start a program. A crate that
 panics or loops in const evaluation can still deny a verdict.
@@ -149,7 +154,10 @@ panics or loops in const evaluation can still deny a verdict.
 | Construct | Diagnostic |
 |---|---|
 | Calls to other functions or methods, except the modelled mutex lock/unlock, `wrapping_*`, `drop` of a modelled guard, and `PartialEq` only when that impl is derived | `rust.unsupported.construct` |
-| Hand-written `PartialEq`, `Drop` on the state type or the mutex payload, and `Clone`, `Deref` or `Ord` impls other than the modelled standard ones | `rust.unsupported.construct` |
+| Hand-written `PartialEq`, a user `Drop` on the state type, the mutex payload, a local, or `mem::drop`, and `Clone`, `Deref` or `Ord` impls other than the modelled standard ones | `rust.unsupported.construct` |
+| `Mutex` payload that is a union or an enum | `rust.unmodelled.field` |
+| A reference assigned on more than one path | `rust.unsupported.construct` |
+| The same error variant name declared by two error enums | `rust.unsupported.construct` |
 | `match` with a guard, range patterns, labelled loops, `loop` that yields a value, `for` over a range, bitwise `&` `\|` `^` `<<`, `min`/`max`/`abs` | `rust.unsupported.construct` |
 | Whole local-array indexing, references other than the modelled receiver and mutex guard | `rust.unsupported.construct` |
 | `Option`, `checked_*`, `saturating_*`, slices, `Vec`, `String`, maps, nested structs other than the flattened mutex payload | `rust.unsupported.construct`, `rust.unmodelled.field` |
@@ -158,7 +166,7 @@ panics or loops in const evaluation can still deny a verdict.
 | `build.rs`, `package.build`, proc-macros, dependencies | refused unless `--exec` is passed |
 | `include!`, `include_str!`, `include_bytes!`, `env!`, `option_env!` | refused |
 | A bare enum variant name declared by two state enums | `rust.ambiguous.constant` |
-| An omitted `initial` for an enum field whose discriminants do not include 0 and that has no derived `Default` | contract error: `initial` is required |
+| An omitted `initial` for an enum field whose discriminants do not include 0, or whose `Default` is not a single constant | contract error: `initial` is required |
 | An `initial` discriminant that the enum does not declare | contract error |
 | `rust-toolchain.toml`, Cargo `rustc-wrapper` / `runner` / `linker` / `build.rustc` / `[env] RUSTC_WRAPPER` / linker `rustflags` / `include` | refused unless `--trust-project-tools` |
 

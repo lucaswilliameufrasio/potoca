@@ -74,6 +74,7 @@ fn parse_args(args: &[String]) -> Result<ExtractRequest, String> {
     let mut edition = "2015".to_string();
     let mut crate_root = "src/lib.rs".to_string();
     let mut features = Vec::new();
+    let mut rustflags = Vec::new();
     let mut overflow_checks = None;
     let mut debug_assertions = None;
     let mut i = 1;
@@ -110,6 +111,13 @@ fn parse_args(args: &[String]) -> Result<ExtractRequest, String> {
                     .map(str::to_string)
                     .collect();
             }
+            "--rustflags" => {
+                rustflags = take("--rustflags")?
+                    .split('\u{1f}')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
             "--overflow-checks" => overflow_checks = Some(take("--overflow-checks")?),
             "--debug-assertions" => debug_assertions = Some(take("--debug-assertions")?),
             other => return Err(format!("unknown argument {other}")),
@@ -133,6 +141,7 @@ fn parse_args(args: &[String]) -> Result<ExtractRequest, String> {
         edition,
         crate_root,
         features,
+        rustflags,
         overflow_checks: match overflow_checks.as_deref() {
             Some("on") => true,
             Some("off") => false,
@@ -181,6 +190,9 @@ fn rustc_args_for(req: &ExtractRequest) -> Vec<String> {
     for feature in &req.features {
         args.push("--cfg".into());
         args.push(format!("feature=\"{feature}\""));
+    }
+    for flag in &req.rustflags {
+        args.push(flag.clone());
     }
     if !sysroot.is_empty() {
         args.insert(1, sysroot);

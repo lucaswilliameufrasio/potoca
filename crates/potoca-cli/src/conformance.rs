@@ -47,8 +47,24 @@ fn seed_for(name: &str) -> u64 {
 fn canon_state(s: &State, p: &Prepared) -> BTreeMap<String, String> {
     s.fields
         .iter()
-        .map(|(k, v)| (k.clone(), harness::canon(&s.deep(v), &p.module)))
+        .map(|(k, v)| (k.clone(), canon_value(&s.deep(v), p)))
         .collect()
+}
+
+fn canon_value(v: &Value, p: &Prepared) -> String {
+    if p.parsed.target.language == "rust" {
+        potoca_rust::harness::canon(v, &p.module)
+    } else {
+        harness::canon(v, &p.module)
+    }
+}
+
+fn values_agree(p: &Prepared, model: &str, observed: &str) -> bool {
+    if p.parsed.target.language == "rust" {
+        model == observed
+    } else {
+        harness::matches(model, observed)
+    }
 }
 
 /// Whether a model panic and an implementation panic describe the same failure.
@@ -515,12 +531,9 @@ fn differs(
             return Some(format!("implementation panics ({b}), model returns"));
         }
         (Outcome::Returned(vals), None) => {
-            let ret: Vec<String> = vals.iter().map(|v| harness::canon(v, &p.module)).collect();
+            let ret: Vec<String> = vals.iter().map(|v| canon_value(v, p)).collect();
             let agree = ret.len() == obs.ret.len()
-                && ret
-                    .iter()
-                    .zip(&obs.ret)
-                    .all(|(a, b)| harness::matches(a, b));
+                && ret.iter().zip(&obs.ret).all(|(a, b)| values_agree(p, a, b));
             if !agree {
                 return Some(format!(
                     "model returns {ret:?}, implementation {:?}",
@@ -538,7 +551,7 @@ fn differs(
     let state = canon_state(after, p);
     data_fields.iter().find_map(|f| {
         let (a, b) = (state.get(*f), obs.state.get(*f));
-        let same = matches!((a, b), (Some(a), Some(b)) if harness::matches(a, b));
+        let same = matches!((a, b), (Some(a), Some(b)) if values_agree(p, a, b));
         (!same).then(|| format!("{f} is {a:?} in the model but {b:?} in the implementation"))
     })
 }

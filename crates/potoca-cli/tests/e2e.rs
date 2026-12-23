@@ -4135,3 +4135,786 @@ fn rust_discover_and_suggest_are_refused() {
     );
     assert!(!text.contains("potoca-go-frontend"), "{text}");
 }
+
+/// `return Err(Kind::Left)` and `Err(local)` keep the variant the compiled
+/// program returns. An empty error id is not a match.
+#[test]
+fn rust_err_variant_is_kept_for_early_return_and_local_payload() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind { Left, Right }
+#[derive(Default)]
+pub struct Cell { pub n: i64 }
+impl Cell {
+    pub fn early(&mut self, k: i64) -> Result<(), Kind> {
+        if k == 0 { return Err(Kind::Left); }
+        if k == 1 { return Err(Kind::Right); }
+        Ok(())
+    }
+    pub fn local(&mut self, k: i64) -> Result<(), Kind> {
+        let e = if k == 0 { Kind::Left } else { Kind::Right };
+        Err(e)
+    }
+}
+"#;
+    let printed = compiled_rust_out(
+        lib,
+        r#"
+fn main() {
+    let mut s = probe::Cell::default();
+    println!("{:?}", s.early(0));
+    let mut s = probe::Cell::default();
+    println!("{:?}", s.local(1));
+}
+"#,
+        false,
+    );
+    assert_eq!(printed.trim(), "Err(Left)\nErr(Right)");
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: early\n    params: { k: { range: [0, 2] } }\n    ensures: [{ name: R, assert: \"(k == 0 => result == Left) && (k == 1 => result == Right) && (k == 2 => result == nil)\" }]\n  - name: local\n    params: { k: { range: [0, 1] } }\n    ensures: [{ name: L, assert: \"(k == 0 => result == Left) && (k == 1 => result == Right)\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec", "--conformance"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "R")["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "L")["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+    assert_eq!(
+        prop(&rs[0], "Conformance")["status"],
+        "PROPERTY_TESTED",
+        "{}",
+        rs[0]
+    );
+}
+
+/// Unsigned wrapping is the modular result, including subtraction below zero,
+/// and it is not a NoOverflow violation.
+#[test]
+fn rust_unsigned_wrapping_matches_every_width_and_operation() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Default)]
+pub struct Cell {
+    pub a8: u8, pub s8: u8, pub m8: u8,
+    pub a16: u16, pub s16: u16, pub m16: u16,
+    pub a32: u32, pub s32: u32, pub m32: u32,
+}
+impl Cell {
+    pub fn wrap(&mut self) {
+        self.a8 = 255u8.wrapping_add(1);
+        self.s8 = 0u8.wrapping_sub(1);
+        self.m8 = 255u8.wrapping_mul(2);
+        self.a16 = 65535u16.wrapping_add(1);
+        self.s16 = 0u16.wrapping_sub(1);
+        self.m16 = 65535u16.wrapping_mul(2);
+        self.a32 = 1u32.wrapping_add(2);
+        self.s32 = 0u32.wrapping_sub(1);
+        self.m32 = 3u32.wrapping_mul(4);
+    }
+}
+"#;
+    let printed = compiled_rust_out(
+        lib,
+        r#"
+fn main() {
+    let mut s = probe::Cell::default();
+    s.wrap();
+    println!("{} {} {} {} {} {} {} {} {}", s.a8, s.s8, s.m8, s.a16, s.s16, s.m16, s.a32, s.s32, s.m32);
+}
+"#,
+        false,
+    );
+    assert_eq!(printed.trim(), "0 255 254 0 65535 65534 3 4294967295 12");
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: wrap\n    ensures: [{ name: R, assert: \"a8 == 0 && s8 == 255 && m8 == 254 && a16 == 0 && s16 == 65535 && m16 == 65534 && a32 == 3 && m32 == 12\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify"]);
+    assert_ne!(
+        prop(&rs[0], "NoOverflow")["status"],
+        "VIOLATED",
+        "{}",
+        rs[0]
+    );
+    // u32::MAX is outside TLC integers, so that field may stop the run.
+    // The widths TLC can represent must stay exact.
+    let status = rs[0]["status"].as_str().unwrap_or("");
+    assert!(
+        status == "BOUNDED_VERIFIED" || status == "INCONCLUSIVE",
+        "{}",
+        rs[0]
+    );
+    if status == "BOUNDED_VERIFIED" {
+        assert_eq!(code, 0, "{}", rs[0]);
+        assert_eq!(prop(&rs[0], "R")["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+    }
+}
+
+/// Cargo enables the feature named `default` when that feature is declared.
+#[test]
+fn rust_feature_named_default_matches_the_cargo_build() {
+    if !ready_rust() {
+        return;
+    }
+    let dir = rust_project_files(
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"defcrate\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[features]\ndefault = []\n[dependencies]\n\n[workspace]\n",
+            ),
+            (
+                "src/lib.rs",
+                "#[derive(Default)]\npub struct Cell { pub n: i64 }\nimpl Cell {\n    pub fn mark(&mut self) { self.n = if cfg!(feature = \"default\") { 1 } else { 2 }; }\n}\n",
+            ),
+        ],
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: mark\n    ensures: [{ name: R, assert: \"n == 1\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec", "--conformance"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+}
+
+/// Dropping a reference to a mutex guard does not unlock the mutex.
+#[test]
+fn rust_drop_of_a_guard_reference_does_not_unlock() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+use std::sync::Mutex;
+#[derive(Default)]
+pub struct In { pub left: i64 }
+#[derive(Default)]
+pub struct Lock { pub st: Mutex<In> }
+impl Lock {
+    pub fn hold(&self) {
+        let mut g = self.st.lock().unwrap();
+        let r = &g;
+        drop(r);
+        g.left = 1;
+    }
+}
+"#;
+    let printed = compiled_rust_out(
+        lib,
+        r#"
+fn main() {
+    let s = probe::Lock::default();
+    s.hold();
+    println!("{}", s.st.lock().unwrap().left);
+}
+"#,
+        false,
+    );
+    assert_eq!(printed.trim(), "1");
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Lock }\nactions: [hold]\ninvariants: [{ name: Left, assert: \"left == 0\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 1, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "VIOLATED", "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "Left")["status"], "VIOLATED", "{}", rs[0]);
+    assert_ne!(prop(&rs[0], "NoPanic")["status"], "VIOLATED", "{}", rs[0]);
+}
+
+/// A Default body with control flow is not read as its first aggregate.
+#[test]
+fn rust_control_flow_default_requires_initial() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode { Idle, Off }
+fn yes() -> bool { true }
+impl Default for Mode {
+    fn default() -> Self {
+        let mut m = Mode::Idle;
+        if yes() { m = Mode::Off; }
+        m
+    }
+}
+#[derive(Default)]
+pub struct Cell { pub mode: Mode, pub n: i64 }
+impl Cell {
+    pub fn keep(&mut self) { self.n = self.mode as i64; }
+}
+"#;
+    let printed = compiled_rust_out(
+        lib,
+        r#"
+fn main() {
+    let m = probe::Mode::default();
+    println!("{}", m as i64);
+}
+"#,
+        false,
+    );
+    assert_eq!(printed.trim(), "1");
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: keep\n    ensures: [{ name: R, assert: \"n == 0\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, out, err) = potoca_in(dir.path().into(), &["check"]);
+    let text = format!("{out}{err}");
+    assert_ne!(code, 0, "{text}");
+    assert!(
+        text.contains("initial"),
+        "omitted initial must be refused when Default is not a single constant: {text}"
+    );
+}
+
+/// A user Drop that panics is not ignored on a local or on `mem::drop`.
+#[test]
+fn rust_user_drop_is_not_ignored() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Debug, PartialEq, Eq)]
+pub enum Flag { On }
+impl Drop for Flag { fn drop(&mut self) { panic!("flag dropped"); } }
+#[derive(Default)]
+pub struct Cell { pub n: i64 }
+impl Cell {
+    pub fn local(&mut self) { let _f = Flag::On; self.n = 1; }
+    pub fn explicit(&mut self) { std::mem::drop(Flag::On); self.n = 1; }
+}
+"#;
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: local\n    ensures: [{ name: R, assert: \"n == 1\" }]\n  - name: explicit\n    ensures: [{ name: E, assert: \"n == 1\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (_code, rs) = json_in(dir.path().into(), &["verify"]);
+    assert_eq!(rs[0]["status"], "UNSUPPORTED", "{}", rs[0]);
+    if let Some(props) = rs[0]["properties"].as_array() {
+        for prop in props {
+            if prop["name"] == "NoPanic" {
+                assert_ne!(prop["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+            }
+        }
+    }
+}
+
+/// `Mutex<union>` and `Mutex<enum>` are not flattened as independent struct fields.
+#[test]
+fn rust_mutex_union_and_enum_payloads_are_refused() {
+    if !ready_rust() {
+        return;
+    }
+    let union_lib = r#"
+use std::sync::Mutex;
+#[derive(Clone, Copy)]
+pub union Bits { pub a: u8, pub b: u8 }
+impl Default for Bits { fn default() -> Self { Bits { a: 0 } } }
+pub struct Cell { pub m: Mutex<Bits> }
+impl Default for Cell { fn default() -> Self { Self { m: Mutex::new(Bits::default()) } } }
+impl Cell {
+    pub fn seta(&self) { let mut g = self.m.lock().unwrap(); g.a = 1; }
+}
+"#;
+    let printed = compiled_rust_out(
+        union_lib,
+        r#"
+fn main() {
+    let s = probe::Cell::default();
+    s.seta();
+    let g = s.m.lock().unwrap();
+    println!("{}", unsafe { g.b });
+}
+"#,
+        false,
+    );
+    assert_eq!(printed.trim(), "1");
+    let dir = rust_project(
+        union_lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions: [seta]\ninvariants: [{ name: B0, assert: \"b == 0\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (_code, rs) = json_in(dir.path().into(), &["verify"]);
+    assert_ne!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+    assert_ne!(rs[0]["status"], "MODEL_CHECKED", "{}", rs[0]);
+
+    let enum_lib = r#"
+use std::sync::Mutex;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode { #[default] A, B }
+pub struct Cell { pub m: Mutex<Mode> }
+impl Default for Cell { fn default() -> Self { Self { m: Mutex::new(Mode::A) } } }
+impl Cell {
+    pub fn kind(&self) -> i64 {
+        let g = self.m.lock().unwrap();
+        match *g { Mode::A => 0, Mode::B => 1 }
+    }
+}
+"#;
+    let dir = rust_project(
+        enum_lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: kind\n    ensures: [{ name: R, assert: \"result == 0\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (_code, rs) = json_in(dir.path().into(), &["verify"]);
+    assert_ne!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+}
+
+/// `Deref::deref(&self)` returns `&Self`, so a later field read uses the outer field.
+#[test]
+fn rust_deref_of_receiver_reads_the_outer_field() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+use std::sync::Mutex;
+#[derive(Default)]
+pub struct In { pub left: i64 }
+#[derive(Default)]
+pub struct Cell { pub n: i64, pub st: Mutex<In> }
+impl Cell {
+    pub fn keep(&mut self) {
+        let r = std::ops::Deref::deref(&self);
+        self.n = r.n;
+    }
+}
+"#;
+    let printed = compiled_rust_out(
+        lib,
+        r#"
+fn main() {
+    let mut s = probe::Cell { n: 5, st: std::sync::Mutex::new(probe::In { left: 9 }) };
+    s.keep();
+    println!("{}", s.n);
+}
+"#,
+        false,
+    );
+    assert_eq!(printed.trim(), "5");
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 5, left: 9 }\nactions:\n  - name: keep\n    ensures: [{ name: R, assert: \"n == 5 && left == 9\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+}
+
+/// Two error enums that share a variant name are not merged into one error.
+#[test]
+fn rust_shared_error_variant_names_are_refused() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum First { Failed }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Second { Failed, Other }
+#[derive(Default)]
+pub struct Cell { pub n: i64 }
+impl Cell {
+    pub fn one(&mut self) -> Result<(), First> { self.n = 1; Err(First::Failed) }
+    pub fn two(&mut self) -> Result<(), Second> { self.n = 2; Err(Second::Other) }
+}
+"#;
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: one\n    ensures: [{ name: R, assert: \"result == Failed\" }]\n  - name: two\n    ensures: [{ name: S, assert: \"result == Other\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, out, err) = potoca_in(dir.path().into(), &["check"]);
+    let text = format!("{out}{err}");
+    assert_ne!(code, 0, "{text}");
+    assert!(
+        text.contains("Failed") && (text.contains("ambiguous") || text.contains("more than one")),
+        "shared error variant must be refused: {text}"
+    );
+}
+
+/// A branch that binds different fields to one reference is not read as one field.
+#[test]
+fn rust_branch_selected_field_reference_is_exact_or_refused() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Default)]
+pub struct Cell { pub a: i64, pub b: i64, pub c: i64 }
+impl Cell {
+    pub fn pick(&mut self, k: i64) {
+        self.a = 1;
+        self.b = 2;
+        let r = if k == 0 { &self.a } else { &self.b };
+        self.c = *r;
+    }
+}
+"#;
+    let printed = compiled_rust_out(
+        lib,
+        r#"
+fn main() {
+    let mut s = probe::Cell::default();
+    s.pick(0);
+    let c0 = s.c;
+    let mut s = probe::Cell::default();
+    s.pick(1);
+    println!("{c0} {}", s.c);
+}
+"#,
+        false,
+    );
+    assert_eq!(printed.trim(), "1 2");
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: pick\n    params: { k: { range: [0, 1] } }\n    ensures: [{ name: R, assert: \"(k == 0 => c == 1) && (k == 1 => c == 2)\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (_code, rs) = json_in(dir.path().into(), &["verify"]);
+    let status = rs[0]["status"].as_str().unwrap_or("");
+    assert!(
+        status == "UNSUPPORTED" || status == "BOUNDED_VERIFIED",
+        "branch-selected reference must be exact or refused: {}",
+        rs[0]
+    );
+    if status == "BOUNDED_VERIFIED" {
+        assert_eq!(prop(&rs[0], "R")["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+    }
+}
+
+/// Replacing a state field whose type implements `Drop` runs that destructor.
+/// The model must not treat the replacement as a plain store.
+#[test]
+fn rust_user_drop_on_a_replaced_state_field_is_not_ignored() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Debug, PartialEq, Eq)]
+pub enum Flag { On }
+impl Drop for Flag { fn drop(&mut self) { panic!("flag dropped"); } }
+pub struct Cell { pub flag: Flag, pub n: i64 }
+impl Default for Cell { fn default() -> Self { Self { flag: Flag::On, n: 0 } } }
+impl Cell {
+    pub fn replace(&mut self) {
+        self.flag = Flag::On;
+        self.n = 1;
+    }
+}
+"#;
+    let printed = compiled_rust_out(
+        lib,
+        r#"
+fn main() {
+    let mut s = probe::Cell::default();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.replace())).is_err();
+    println!("{panicked} {}", s.n);
+    std::mem::forget(s);
+}
+"#,
+        false,
+    );
+    assert_eq!(printed.trim(), "true 0");
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { flag: 0, n: 0 }\nactions:\n  - name: replace\n    ensures: [{ name: R, assert: \"n == 1\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (_code, rs) = json_in(dir.path().into(), &["verify"]);
+    assert_ne!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+    assert_ne!(rs[0]["status"], "MODEL_CHECKED", "{}", rs[0]);
+}
+
+/// A workspace `[profile.dev]` applies to a member. Overflow wraps, and
+/// `NoOverflow` is violated.
+#[test]
+fn rust_workspace_profile_overflow_matches_the_member_build() {
+    if !ready_rust() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    std::fs::create_dir_all(member.join("src")).unwrap();
+    std::fs::create_dir_all(member.join(".potoca/contracts")).unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"member\"]\n[profile.dev]\noverflow-checks = false\n[profile.test]\noverflow-checks = false\n",
+    )
+    .unwrap();
+    std::fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        member.join("src/lib.rs"),
+        "#[derive(Default)]\npub struct Cell { pub n: i8 }\nimpl Cell { pub fn inc(&mut self) { self.n += 1; } }\n",
+    )
+    .unwrap();
+    std::fs::write(member.join("potoca.toml"), "version = 1\n").unwrap();
+    std::fs::write(
+        member.join(".potoca/contracts/inc.proof.yaml"),
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 127 }\nactions: [inc]\ninvariants: [{ name: N, assert: \"n == 127\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    )
+    .unwrap();
+    // 127 + 1 wraps to -128 when the workspace disables overflow checks.
+    let bin = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(bin.path().join("src")).unwrap();
+    std::fs::write(
+        bin.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"member\"]\n[profile.dev]\noverflow-checks = false\n[profile.test]\noverflow-checks = false\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(bin.path().join("member/src")).unwrap();
+    std::fs::write(
+        bin.path().join("member/Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[[bin]]\nname = \"show\"\npath = \"src/show.rs\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        bin.path().join("member/src/lib.rs"),
+        "#[derive(Default)]\npub struct Cell { pub n: i8 }\nimpl Cell { pub fn inc(&mut self) { self.n += 1; } }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        bin.path().join("member/src/show.rs"),
+        "fn main() { let mut c = member::Cell { n: 127 }; c.inc(); println!(\"{}\", c.n); }\n",
+    )
+    .unwrap();
+    let out = Command::new("cargo")
+        .args(["run", "--offline", "--quiet", "--bin", "show"])
+        .current_dir(bin.path().join("member"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "-128");
+    let (code, rs) = json_in(member, &["verify", "--exec"]);
+    assert_eq!(code, 1, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "VIOLATED", "{}", rs[0]);
+    assert_eq!(
+        prop(&rs[0], "NoOverflow")["status"],
+        "VIOLATED",
+        "{}",
+        rs[0]
+    );
+}
+
+/// Non-linker rustflags, including `--cfg`, reach extraction.
+#[test]
+fn rust_non_linker_rustflags_cfg_matches_the_cargo_build() {
+    if !ready_rust() {
+        return;
+    }
+    let dir = rust_project_files(
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"rflag\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n",
+            ),
+            (
+                ".cargo/config.toml",
+                "[build]\nrustflags = [\"--cfg\", \"potoca_probe\"]\n",
+            ),
+            (
+                "src/lib.rs",
+                "#[derive(Default)]\npub struct Cell { pub n: i64 }\nimpl Cell { pub fn mark(&mut self) { self.n = if cfg!(potoca_probe) { 1 } else { 2 }; } }\n",
+            ),
+        ],
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions:\n  - name: mark\n    ensures: [{ name: R, assert: \"n == 1\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec", "--conformance"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+}
+
+/// A non-Copy enum field is replayed by discriminant, and the violation is confirmed.
+#[test]
+fn rust_non_copy_enum_replay_confirms_the_counterexample() {
+    if !ready_rust() {
+        return;
+    }
+    let dir = rust_project(
+        r#"
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode { A, B }
+pub struct Cell { pub mode: Mode }
+impl Default for Cell { fn default() -> Self { Self { mode: Mode::A } } }
+impl Cell { pub fn flip(&mut self) { self.mode = Mode::B; } }
+"#,
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { mode: A }\nactions: [flip]\ninvariants: [{ name: M, assert: \"mode == A\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 1, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "VIOLATED", "{}", rs[0]);
+    assert_eq!(
+        prop(&rs[0], "M")["replay"]["outcome"],
+        "confirmed",
+        "{}",
+        rs[0]
+    );
+}
+
+/// `include_str !` with a space is still a compile-time read and is refused.
+#[test]
+fn rust_include_str_with_a_space_is_refused() {
+    if !ready_rust() {
+        return;
+    }
+    let dir = rust_project_files(
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"inc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n",
+            ),
+            ("n.txt", "4"),
+            (
+                "src/lib.rs",
+                "#[derive(Default)]\npub struct Cell { pub n: i64 }\nimpl Cell { pub fn mark(&mut self) { self.n = include_str ! (\"../n.txt\").parse().unwrap(); } }\n",
+            ),
+        ],
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions: [mark]\ninvariants: [{ name: Z, assert: \"n == 0\" }]\nchecks: { vacuity: false }\n",
+    );
+    let (code, out, err) = potoca_in(dir.path().into(), &["check"]);
+    let text = format!("{out}{err}");
+    assert_ne!(code, 0, "{text}");
+    assert!(text.contains("include_str"), "{text}");
+}
+
+/// A rustflags response file that names a linker is refused without trust.
+#[test]
+fn rust_rustflags_response_file_names_a_linker() {
+    if !ready_rust() {
+        return;
+    }
+    let dir = rust_project_files(
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"atfile\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n",
+            ),
+            (".cargo/config.toml", "[build]\nrustflags = [\"@flags\"]\n"),
+            ("flags", "-C\nlinker=./missing-ld\n"),
+            (
+                "src/lib.rs",
+                "#[derive(Default)]\npub struct Cell { pub n: i64 }\nimpl Cell { pub fn hold(&mut self) { self.n += 0; } }\n",
+            ),
+        ],
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions: [hold]\ninvariants: [{ name: N, assert: \"n == 0\" }]\nchecks: { vacuity: false }\n",
+    );
+    let (code, out, err) = potoca_in(dir.path().into(), &["check"]);
+    let text = format!("{out}{err}");
+    assert_ne!(code, 0, "{text}");
+    assert!(text.contains("--trust-project-tools"), "{text}");
+}
+
+/// A parent Cargo configuration is part of the analysed build. A response
+/// file there that names a linker is refused without trust.
+#[test]
+fn rust_parent_rustflags_response_file_names_a_linker() {
+    if !ready_rust() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    std::fs::create_dir_all(member.join("src")).unwrap();
+    std::fs::create_dir_all(member.join(".potoca/contracts")).unwrap();
+    std::fs::create_dir_all(dir.path().join(".cargo")).unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"member\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join(".cargo/config.toml"),
+        "[build]\nrustflags = [\"@flags\"]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("flags"), "-C\nlinker=./missing-ld\n").unwrap();
+    std::fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        member.join("src/lib.rs"),
+        "#[derive(Default)]\npub struct Cell { pub n: i64 }\nimpl Cell { pub fn hold(&mut self) { self.n += 0; } }\n",
+    )
+    .unwrap();
+    std::fs::write(member.join("potoca.toml"), "version = 1\n").unwrap();
+    std::fs::write(
+        member.join(".potoca/contracts/hold.proof.yaml"),
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\nactions: [hold]\ninvariants: [{ name: N, assert: \"n == 0\" }]\nchecks: { vacuity: false }\n",
+    )
+    .unwrap();
+    let (code, out, err) = potoca_in(member, &["check"]);
+    let text = format!("{out}{err}");
+    assert_ne!(code, 0, "{text}");
+    assert!(text.contains("--trust-project-tools"), "{text}");
+}
+
+/// `[profile.release] overflow-checks = true` panics on overflow. The
+/// assumption must name that flag instead of saying release wraps.
+#[test]
+fn rust_release_overflow_checks_are_named_in_the_assumption() {
+    if !ready_rust() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::create_dir_all(dir.path().join(".potoca/contracts")).unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"prof\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[profile.release]\noverflow-checks = true\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("src/lib.rs"),
+        "#[derive(Default)]\npub struct Cell { pub n: i8 }\nimpl Cell { pub fn bump(&mut self) { self.n = self.n + 1; } }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("src/main.rs"),
+        "fn main() { let mut c = prof::Cell { n: 127 }; let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.bump())).is_err(); println!(\"{panicked} {}\", c.n); }\n",
+    )
+    .unwrap();
+    let out = Command::new("cargo")
+        .args(["run", "--offline", "--quiet", "--release"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let printed = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        printed.contains("true 127"),
+        "compiled release build must panic and leave n at 127, stdout={printed:?} stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::write(
+        dir.path().join("potoca.toml"),
+        "version = 1\n\n[rust]\nprofile = \"release\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join(".potoca/contracts/bump.proof.yaml"),
+        "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 127 }\nactions:\n  - name: bump\n    ensures: [{ name: R, assert: \"n == -128\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    )
+    .unwrap();
+    let (_code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(prop(&rs[0], "NoPanic")["status"], "VIOLATED", "{}", rs[0]);
+    let assumptions = rs[0]["assumptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        assumptions.contains("overflow-checks=on"),
+        "assumption must name the Cargo overflow flag:\n{assumptions}"
+    );
+    assert!(
+        !assumptions.contains("release wraps"),
+        "assumption must not say this release build wraps:\n{assumptions}"
+    );
+}
