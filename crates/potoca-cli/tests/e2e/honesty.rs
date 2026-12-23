@@ -347,3 +347,14 @@ fn checking_a_contract_handles_every_literal() {
     let (_, out, _) = potoca_in(dir.path().into(), &["check"]);
     assert!(!out.contains("is false for every"), "{out}");
 }
+
+#[test]
+fn a_panic_that_mentions_sync_is_compared() {
+    if !ready() {
+        return;
+    }
+    let go = "type S struct{ N int }\n\nfunc (s *S) Do() {\n\ts.N = 1\n\tpanic(\"sync: mine\")\n}";
+    let (_, r) = verify_small(go, "actions: [Do]", &["--exec", "--conformance"]);
+    let p = prop(&r, "Conformance");
+    assert_eq!(p["status"], "PROPERTY_TESTED", "{p}");
+}

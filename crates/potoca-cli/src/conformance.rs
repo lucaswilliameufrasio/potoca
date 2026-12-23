@@ -80,6 +80,13 @@ pub fn normalize_panic(msg: &str) -> String {
     }
 }
 
+/// Errors that end a Go process: `recover` does not see them.
+const FATAL: [&str; 3] = [
+    interp::UNLOCK_OF_UNLOCKED,
+    interp::UNLOCK_OF_UNLOCKED_RW,
+    interp::RUNLOCK_OF_UNLOCKED,
+];
+
 /// Steps an interpreted call may take.
 const FUEL: usize = 100_000;
 /// Outcomes of one call, or states after it, worth comparing.
@@ -201,8 +208,7 @@ pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Sample {
             };
             let stop = match outcome {
                 Outcome::Returned(_) => false,
-                // Unlocking an unlocked mutex is a fatal, unrecoverable error in Go.
-                Outcome::Panicked { message, .. } if message.starts_with("sync:") => {
+                Outcome::Panicked { message, .. } if FATAL.contains(&message.as_str()) => {
                     out.cut += 1;
                     break;
                 }
