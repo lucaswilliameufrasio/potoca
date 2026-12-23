@@ -47,12 +47,18 @@ pub fn go_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command
 }
 
 /// Source directory of the frontend in a development checkout.
+#[cfg(debug_assertions)]
 fn dev_source_dir() -> Option<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/go");
     dir.join("go.mod")
         .is_file()
         .then(|| dir.canonicalize().ok())
         .flatten()
+}
+
+#[cfg(not(debug_assertions))]
+fn dev_source_dir() -> Option<PathBuf> {
+    None
 }
 
 fn cache_dir() -> PathBuf {

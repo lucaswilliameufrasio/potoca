@@ -1,0 +1,134 @@
+# Release binaries for Linux and macOS (amd64 and arm64).
+#
+# Tag push (v*): builds, checksums, provenance attestations, GitHub release.
+# workflow_dispatch: build and smoke-test only (nothing published).
+#
+# Actions pinned to full commit SHAs, checked on 2026-12-23.
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+          - runner: macos-15
+            platform: darwin-arm64
+          - runner: macos-15-intel
+            platform: darwin-amd64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      POTOCA_PLATFORM: ${{ matrix.platform }}
+      POTOCA_HOME: ${{ github.workspace }}/.potoca-home
+      SOURCE_DATE_EPOCH: "1700000000"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: frontends/go/go.mod
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: Install cargo-about
+        run: cargo install cargo-about --version 0.9.0 --locked
+      - name: Check THIRD_PARTY_NOTICES.txt
+        run: make third-party-notices-check
+      - name: Install TLC for smoke test
+        run: cargo run --locked -q -p potoca-cli -- tools install tlc
+      - name: make dist
+        run: make dist
+      - name: Smoke-test archive
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          chmod +x scripts/smoke-dist.sh
+          ./scripts/smoke-dist.sh dist/potoca-*-${{ matrix.platform }}.tar.gz
+      - id: archive
+        name: Archive path
+        run: |
+          f="$(ls dist/potoca-*-${{ matrix.platform }}.tar.gz)"
+          echo "path=$f" >>"$GITHUB_OUTPUT"
+          echo "name=$(basename "$f")" >>"$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        with:
+          subject-name: ${{ steps.archive.outputs.name }}
+          subject-path: ${{ steps.archive.outputs.path }}
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024b # v7.0.0
+        with:
+          name: potoca-${{ matrix.platform }}
+          path: |
+            dist/potoca-*-${{ matrix.platform }}.tar.gz
+            dist/potoca-*-${{ matrix.platform }}.tar.gz.sha256
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify tag matches potoca-cli version
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [[ -z "$ver" ]]; then
+            echo "could not read workspace version from Cargo.toml" >&2
+            exit 1
+          fi
+          if [[ "$tag" != "v${ver}" ]]; then
+            echo "tag $tag does not match potoca-cli version v${ver}" >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Aggregate checksums
+        run: |
+          shopt -s nullglob
+          mkdir -p release
+          cp artifacts/*.tar.gz release/
+          (cd release && sha256sum potoca-*.tar.gz | tee SHA256SUMS.txt)
+          ls -la release/
+      - uses: softprops/action-gh-release@c95fe1489396fe8a9eb87c0abf8aa5b2ef267fda # v2.2.1
+        with:
+          files: |
+            release/potoca-*.tar.gz
+            release/SHA256SUMS.txt
+          generate_release_notes: true

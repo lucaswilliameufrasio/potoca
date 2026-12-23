@@ -4,7 +4,7 @@ PREFIX ?= $(or $(CARGO_HOME),$(HOME)/.cargo)
 BINDIR := $(PREFIX)/bin
 GO_ENV := CGO_ENABLED=0 GOTOOLCHAIN=local
 
-.PHONY: all build frontend install check fmt fmt-check lint test test-unit test-e2e go-check rust-examples examples examples-tickets examples-subset
+.PHONY: all build frontend install check fmt fmt-check lint test test-unit test-e2e go-check rust-examples examples examples-tickets examples-subset third-party-notices third-party-notices-check dist smoke-dist
 
 all: build frontend
 
@@ -66,3 +66,24 @@ examples-subset: build frontend
 	grep -q '26 contract(s): 9 MODEL_CHECKED, 8 BOUNDED_VERIFIED, 9 VIOLATED' target/examples-subset.txt
 
 check: fmt-check lint go-check rust-examples test
+
+# Regenerates THIRD_PARTY_NOTICES.txt (requires cargo-about).
+third-party-notices:
+	chmod +x scripts/assemble-third-party-notices.sh
+	./scripts/assemble-third-party-notices.sh
+
+# Fails when the committed notices file is out of date.
+third-party-notices-check: third-party-notices
+	chmod +x scripts/check-go-third-party-notices.sh
+	./scripts/check-go-third-party-notices.sh
+	git diff --exit-code -- THIRD_PARTY_NOTICES.txt
+
+# Host release archive under dist/ (see scripts/dist.sh). Uses committed notices.
+dist:
+	chmod +x scripts/dist.sh
+	./scripts/dist.sh
+
+# Smoke-test a dist archive (needs Go, Java, TLC on PATH; default: latest dist/*.tar.gz).
+smoke-dist:
+	chmod +x scripts/smoke-dist.sh
+	./scripts/smoke-dist.sh dist/potoca-*-*.tar.gz
