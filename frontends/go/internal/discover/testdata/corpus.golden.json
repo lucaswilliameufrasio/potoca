@@ -133,14 +133,14 @@
         {
           "name": "Touch",
           "reasons": [
-            "call to (time.Time).Before is not supported (calls are not inlined yet; supported: sync.Mutex Lock/Unlock, errors.New with a constant message)",
-            "field ExpiresAt is not modelled: type time.Time is not supported (only integers, bool, error and arrays of them)",
-            "parameter now: type time.Time is not supported (only integers, bool, error and arrays of them)"
+            "call to (time.Time).Before is not supported: only functions of the main module are inlined (besides locking and unlocking sync.Mutex and sync.RWMutex, sync.WaitGroup, sync/atomic, errors.New, errors.Is and fmt.Errorf)",
+            "field ExpiresAt is not modelled: type time.Time is declared outside the main module",
+            "parameter now: type time.Time is declared outside the main module"
           ]
         }
       ],
       "support_notes": [
-        "field ExpiresAt is not modelled: type time.Time is not supported (only integers, bool, error and arrays of them); any action that touches it is unsupported"
+        "field ExpiresAt is not modelled: type time.Time is declared outside the main module; any action that touches it is unsupported"
       ]
     },
     {
@@ -167,22 +167,12 @@
           ]
         }
       ],
-      "support": "unsupported",
-      "supported_methods": [],
-      "unsupported_methods": [
-        {
-          "name": "Apply",
-          "reasons": [
-            "field Seen is not modelled: type map[string]bool is not supported (only integers, bool, error and arrays of them)",
-            "instruction \"t1[key]\" (*ssa.Lookup) is not supported",
-            "instruction \"t5[key] = true:bool\" (*ssa.MapUpdate) is not supported",
-            "parameter key: type string is not supported (only integers, bool, error and arrays of them)"
-          ]
-        }
+      "support": "supported",
+      "supported_methods": [
+        "Apply"
       ],
-      "support_notes": [
-        "field Seen is not modelled: type map[string]bool is not supported (only integers, bool, error and arrays of them); any action that touches it is unsupported"
-      ]
+      "unsupported_methods": [],
+      "support_notes": []
     },
     {
       "language": "go",
@@ -211,13 +201,15 @@
       ],
       "support": "partial",
       "supported_methods": [
+        "BumpViaHelper",
         "Inc"
       ],
       "unsupported_methods": [
         {
-          "name": "BumpViaHelper",
+          "name": "Notify",
           "reasons": [
-            "call to github.com/lucaswilliameufrasio/potoca/frontends/go/internal/discover/testdata/corpus.helperBump is not supported (calls are not inlined yet; supported: sync.Mutex Lock/Unlock, errors.New with a constant message)"
+            "instruction \"send ch \u003c- t1\" (*ssa.Send) is not supported",
+            "parameter ch: type chan int is not supported (only integers, bool, string, error, and structs, arrays, slices and maps of them)"
           ]
         }
       ],
@@ -230,7 +222,7 @@
       "type": "AtomicFlag",
       "location": {
         "file": "testdata/corpus/corpus.go",
-        "line": 136,
+        "line": 140,
         "column": 6
       },
       "category": "mutex",
@@ -247,19 +239,12 @@
           ]
         }
       ],
-      "support": "unsupported",
-      "supported_methods": [],
-      "unsupported_methods": [
-        {
-          "name": "Mark",
-          "reasons": [
-            "call to (*sync/atomic.Bool).Store is not supported (calls are not inlined yet; supported: sync.Mutex Lock/Unlock, errors.New with a constant message)"
-          ]
-        }
+      "support": "supported",
+      "supported_methods": [
+        "Mark"
       ],
-      "support_notes": [
-        "field ready is not modelled: type sync/atomic.Bool is not supported (only integers, bool, error and arrays of them); any action that touches it is unsupported"
-      ]
+      "unsupported_methods": [],
+      "support_notes": []
     }
   ]
 }

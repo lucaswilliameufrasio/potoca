@@ -85,7 +85,7 @@ func (w *Wallet) Release(amount int) error {
 	return nil
 }
 
-// LeaseCache exercises time_expiry with time.Time (unsupported in V0.1).
+// LeaseCache exercises time_expiry with time.Time (unsupported).
 type LeaseCache struct {
 	ExpiresAt time.Time
 	Active    bool
@@ -99,7 +99,7 @@ func (l *LeaseCache) Touch(now time.Time) error {
 	return nil
 }
 
-// DedupStore exercises idempotency with a map (unsupported in V0.1).
+// DedupStore exercises idempotency with a map (supported in V0.2).
 type DedupStore struct {
 	Seen map[string]bool
 }
@@ -112,7 +112,7 @@ func (d *DedupStore) Apply(key string) error {
 	return nil
 }
 
-// PartialCounter exercises partial support (one supported method, one calling helper).
+// PartialCounter exercises partial support (supported direct and helper-call methods, plus an unsupported channel method).
 type PartialCounter struct {
 	Count int
 	Limit int
@@ -132,7 +132,11 @@ func (c *PartialCounter) BumpViaHelper() {
 	c.Count = helperBump(c.Count)
 }
 
-// AtomicFlag exercises mutex/atomic detection (unsupported in V0.1).
+func (c *PartialCounter) Notify(ch chan int) {
+	ch <- c.Count
+}
+
+// AtomicFlag exercises sync/atomic detection (supported in V0.2).
 type AtomicFlag struct {
 	ready atomic.Bool
 }

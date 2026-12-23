@@ -591,6 +591,12 @@ func inspectMethod(
 							fu.lockOps[method] = true
 						}
 					}
+					if isWaitGroupType(fu.field.Type()) {
+						switch callee {
+						case "Add", "Done", "Wait", "Go":
+							fu.lockOps[method] = true
+						}
+					}
 					if isAtomicType(fu.field.Type()) {
 						fu.lockOps[method] = true
 						fu.writes[method] = true
@@ -610,6 +616,11 @@ func inspectMethod(
 							if isMutexLike(fu.field.Type()) {
 								switch callee {
 								case "Lock", "Unlock", "RLock", "RUnlock", "TryLock", "TryRLock":
+									fu.lockOps[method] = true
+								}
+							} else if isWaitGroupType(fu.field.Type()) {
+								switch callee {
+								case "Add", "Done", "Wait", "Go":
 									fu.lockOps[method] = true
 								}
 							} else if isAtomicType(fu.field.Type()) {
@@ -760,13 +771,7 @@ func matchMutex(sum *structSummary) (Match, bool) {
 	for _, name := range sum.fieldOrder {
 		fu := sum.fields[name]
 		t := fu.field.Type()
-		if isMutexLike(t) {
-			fields = append(fields, name)
-			kinds = append(kinds, fmt.Sprintf("%s (%s)", name, shortType(t)))
-			for m := range fu.lockOps {
-				methods[m] = true
-			}
-		} else if isAtomicType(t) {
+		if isMutexLike(t) || isWaitGroupType(t) || isAtomicType(t) {
 			fields = append(fields, name)
 			kinds = append(kinds, fmt.Sprintf("%s (%s)", name, shortType(t)))
 			for m := range fu.lockOps {
@@ -1062,15 +1067,10 @@ func assessSupport(absDir, relPkg string, sum *structSummary, cand *Candidate) {
 		cand.SupportNotes = []string{"generic struct types are not supported yet"}
 		return
 	}
-	if len(sum.ptrMethods) == 0 {
+	mset := types.NewMethodSet(types.NewPointer(sum.named))
+	if mset.Len() == 0 {
 		cand.Support = "unsupported"
-		if len(sum.valMethods) > 0 {
-			cand.SupportNotes = []string{
-				fmt.Sprintf("only value-receiver methods (%s); Potoca verifies pointer-receiver methods", strings.Join(sum.valMethods, ", ")),
-			}
-		} else {
-			cand.SupportNotes = []string{"no pointer-receiver methods declared on this type"}
-		}
+		cand.SupportNotes = []string{"no methods declared on this type"}
 		return
 	}
 
@@ -1186,6 +1186,11 @@ func isMutexLike(t types.Type) bool {
 		return false
 	}
 	return n.Obj().Name() == "Mutex" || n.Obj().Name() == "RWMutex"
+}
+
+func isWaitGroupType(t types.Type) bool {
+	n, ok := types.Unalias(t).(*types.Named)
+	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "sync" && n.Obj().Name() == "WaitGroup"
 }
 
 func isAtomicType(t types.Type) bool {

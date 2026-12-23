@@ -48,14 +48,15 @@ func TestCorpusGolden(t *testing.T) {
 		}
 	}
 
-	// Verify positives and support levels.
+	// Verify positives and support levels under the V0.2 Go subset
+	// (static calls, maps, strings and sync/atomic are supported; channels and time.Time are not).
 	wantSupport := map[string]string{
 		"RetryWorker":    "supported",
 		"Wallet":         "supported",
 		"PartialCounter": "partial",
 		"LeaseCache":     "unsupported",
-		"DedupStore":     "unsupported",
-		"AtomicFlag":     "unsupported",
+		"DedupStore":     "supported",
+		"AtomicFlag":     "supported",
 	}
 	for name, sup := range wantSupport {
 		c, ok := found[name]
@@ -295,7 +296,7 @@ func (e *EmbeddedMutex) Bump() {
 		}
 	}
 
-	// Value-receiver-only and no-methods mutex structs must be unsupported.
+	// Value-receiver-only copying a sync.Mutex is unsupported; no-methods is unsupported.
 	if c, ok := byType["ValueOnlyMutex"]; !ok || c.Support != "unsupported" {
 		t.Errorf("ValueOnlyMutex: expected unsupported, got %+v", c)
 	}
