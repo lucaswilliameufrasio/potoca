@@ -18,7 +18,9 @@ ignores `.potoca/out/`). It never overwrites existing files.
 
 Checks every prerequisite and prints where each one was found: the
 configuration, Go, the Go frontend, Java (11 or newer), TLC (with digest
-verification) and the network sandbox. Exits 0 only if verification can run.
+verification) and the network sandbox. Exits 0 only if verification can run,
+and 4 otherwise, also outside a project. A missing sandbox
+is a failure only with `backends.tlc.sandbox = "required"`.
 
 ### `potoca tools install [tlc]`
 

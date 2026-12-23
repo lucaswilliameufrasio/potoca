@@ -251,6 +251,60 @@ fn contract_paths_are_relative_to_the_given_directory() {
 }
 
 #[test]
+fn doctor_fails_when_verification_cannot_run() {
+    if !ready() {
+        return;
+    }
+    let empty = tempfile::tempdir().unwrap();
+    let (code, out, _) = potoca_in(empty.path().into(), &["doctor"]);
+    assert_eq!(code, 4, "{out}");
+    assert!(out.contains("FAIL potoca.toml"), "{out}");
+    assert!(out.contains("potoca init"), "{out}");
+
+    let dir = project(COUNTER, COUNTER_CONTRACT);
+    assert_eq!(potoca_in(dir.path().into(), &["doctor"]).0, 0);
+    let bin = empty.path().join("bin");
+    executable(&bin.join("go"), "echo broken >&2; exit 1");
+    let mut path = vec![bin];
+    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let path = std::env::join_paths(path).unwrap();
+    let (code, out, _) = run_env(dir.path(), &["doctor"], &[("PATH", Path::new(&path))]);
+    assert_eq!(code, 4, "{out}");
+    assert!(out.contains("FAIL go "), "{out}");
+    assert!(out.contains("broken"), "{out}");
+
+    // `verify` refuses to run without a sandbox that is required.
+    let required = "version = 1\n[backends.tlc]\nsandbox = \"required\"\n";
+    std::fs::write(dir.path().join("potoca.toml"), required).unwrap();
+    let only = empty.path().join("only");
+    let go = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join("go"))
+        .find(|p| p.is_file())
+        .unwrap();
+    executable(&only.join("go"), &format!("exec '{}' \"$@\"", go.display()));
+    let java = real_java();
+    let home = java.parent().unwrap().parent().unwrap();
+    let env = [("PATH", only.as_path()), ("JAVA_HOME", home)];
+    let (code, out, _) = run_env(dir.path(), &["doctor"], &env);
+    assert_eq!(code, 4, "{out}");
+    assert!(out.contains("FAIL network sandbox"), "{out}");
+    assert_eq!(out.matches("FAIL").count(), 1, "{out}");
+    std::fs::write(dir.path().join("potoca.toml"), "version = 1\n").unwrap();
+    assert_eq!(run_env(dir.path(), &["doctor"], &env).0, 0);
+
+    // A jar that cannot be read is not a custom one.
+    use std::os::unix::fs::PermissionsExt;
+    let jar = empty.path().join("tlc.jar");
+    std::fs::write(&jar, "x").unwrap();
+    std::fs::set_permissions(&jar, PermissionsExt::from_mode(0o000)).unwrap();
+    if std::fs::read(&jar).is_err() {
+        let (code, out, _) = run_env(dir.path(), &["doctor"], &[("POTOCA_TLC_JAR", &jar)]);
+        assert_eq!(code, 4, "{out}");
+        assert!(out.contains("FAIL tlc"), "{out}");
+    }
+}
+
+#[test]
 fn a_repository_cannot_ask_for_unlimited_execution() {
     let dir = project(COUNTER, COUNTER_CONTRACT);
     let load = |setting: &str| {

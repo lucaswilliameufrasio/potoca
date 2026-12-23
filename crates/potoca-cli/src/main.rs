@@ -375,7 +375,11 @@ fn doctor(cwd: &Path, trust: bool) -> Result<u8, Failure> {
             p.root.join(config::CONFIG_FILE).display().to_string(),
         ),
         Some(Err(e)) => line(false, "potoca.toml", e.clone()),
-        None => println!("--   potoca.toml      not in a Potoca project (run `potoca init`)"),
+        None => line(
+            false,
+            "potoca.toml",
+            "not in a Potoca project (run `potoca init`)".into(),
+        ),
     }
     let p = match project {
         Some(Ok(p)) => p,
@@ -392,10 +396,19 @@ fn doctor(cwd: &Path, trust: bool) -> Result<u8, Failure> {
         Some(go) => {
             let mut cmd = potoca_core::process::command(&go);
             cmd.arg("version");
-            let v = potoca_core::process::run(cmd, Duration::from_secs(20), None)
-                .map(|o| o.stdout.trim().to_string())
-                .unwrap_or_default();
-            line(true, "go", v);
+            match potoca_core::process::run(cmd, Duration::from_secs(20), None) {
+                Ok(o) if o.success() => line(true, "go", o.stdout.trim().to_string()),
+                Ok(o) => {
+                    let why = if o.timed_out {
+                        "timed out"
+                    } else {
+                        o.stderr.trim()
+                    };
+                    let what = format!("`{} version` failed: {why}", go.display());
+                    line(false, "go", what);
+                }
+                Err(e) => line(false, "go", e.to_string()),
+            }
         }
         None => line(
             false,
@@ -443,9 +456,9 @@ fn doctor(cwd: &Path, trust: bool) -> Result<u8, Failure> {
         ),
     }
     match tools::locate_jar(programs.jar.as_deref()) {
-        Some(j) => {
-            let digest = tools::sha256_file(&j).unwrap_or_default();
-            if digest == potoca_tlaplus::tlc::TLC_SHA256 {
+        Some(j) => match tools::sha256_file(&j) {
+            Err(e) => line(false, "tlc", format!("cannot read {}: {e}", j.display())),
+            Ok(digest) if digest == potoca_tlaplus::tlc::TLC_SHA256 => {
                 line(
                     true,
                     "tlc",
@@ -455,7 +468,8 @@ fn doctor(cwd: &Path, trust: bool) -> Result<u8, Failure> {
                         potoca_tlaplus::tlc::TLC_VERSION
                     ),
                 );
-            } else {
+            }
+            Ok(digest) => {
                 line(
                     true,
                     "tlc",
@@ -466,24 +480,23 @@ fn doctor(cwd: &Path, trust: bool) -> Result<u8, Failure> {
                     ),
                 );
             }
-        }
+        },
         None => line(
             false,
             "tlc",
             "not installed: run `potoca tools install tlc`".into(),
         ),
     }
-    let sandbox = potoca_tlaplus::tlc::sandbox_available();
-    println!(
-        "{} {:<16} {}",
-        if sandbox { "ok  " } else { "--  " },
-        "network sandbox",
-        if sandbox {
-            "unshare -rn available: TLC runs without network"
-        } else {
-            "unavailable: TLC runs without network isolation"
-        }
-    );
+    let what = "network sandbox";
+    if potoca_tlaplus::tlc::sandbox_available() {
+        let detail = "unshare -rn available: TLC runs without network";
+        line(true, what, detail.into());
+    } else if p.config.backends.tlc.sandbox == config::Sandbox::Required {
+        let detail = "unavailable, and backends.tlc.sandbox = \"required\"";
+        line(false, what, detail.into());
+    } else {
+        println!("--   {what:<16} unavailable: TLC runs without network isolation");
+    }
     Ok(if ok { 0 } else { EXIT_TOOL })
 }
 
