@@ -326,3 +326,38 @@ func (e *EmbeddedMutex) Bump() {
 		t.Errorf("EmbeddedMutex: expected promoted method Bump in mutex match, got %+v", c.Matches)
 	}
 }
+
+func TestFindTypesIncludesNonHeuristicAndAmbiguousTypes(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/ft\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a", "a.go"), []byte("package a\ntype Plain struct{ On bool }\ntype Shared struct{ On bool }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b", "b.go"), []byte("package b\nimport \"sync\"\ntype Shared struct{ mu sync.Mutex; N int }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	plain, err := FindTypes(Options{Dir: dir}, "Plain")
+	if err != nil {
+		t.Fatalf("FindTypes(Plain): %v", err)
+	}
+	if len(plain.Matches) != 1 || plain.Matches[0].Package != "./a" {
+		t.Fatalf("expected 1 match ./a for Plain, got %+v", plain.Matches)
+	}
+
+	shared, err := FindTypes(Options{Dir: dir}, "Shared")
+	if err != nil {
+		t.Fatalf("FindTypes(Shared): %v", err)
+	}
+	if len(shared.Matches) != 2 || shared.Matches[0].Package != "./a" || shared.Matches[1].Package != "./b" {
+		t.Fatalf("expected 2 matches [./a, ./b] for Shared, got %+v", shared.Matches)
+	}
+}

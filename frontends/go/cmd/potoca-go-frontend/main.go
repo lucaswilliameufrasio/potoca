@@ -5,6 +5,7 @@
 //	potoca-go-frontend extract -dir DIR -package PATTERN -type NAME [-methods A,B]
 //	potoca-go-frontend mutants -dir DIR -package PATTERN -type NAME [-methods A,B]
 //	potoca-go-frontend discover -dir DIR [PATTERN...]
+//	potoca-go-frontend find-type -dir DIR -type NAME [PATTERN...]
 //
 // Exit codes: 0 success, 2 the package could not be analysed, 64 usage error.
 package main
@@ -57,9 +58,35 @@ func main() {
 			fail(err)
 		}
 		writeJSON(rep)
+	case "find-type":
+		opts, typeName := parseFindType()
+		res, err := discover.FindTypes(opts, typeName)
+		if err != nil {
+			fail(err)
+		}
+		writeJSON(res)
 	default:
 		usage()
 	}
+}
+
+func parseFindType() (discover.Options, string) {
+	fs := flag.NewFlagSet("find-type", flag.ExitOnError)
+	dir := fs.String("dir", ".", "module directory")
+	typ := fs.String("type", "", "struct type name")
+	_ = fs.Parse(os.Args[2:])
+	if *typ == "" {
+		fmt.Fprintln(os.Stderr, "-type is required")
+		os.Exit(64)
+	}
+	abs, err := filepath.Abs(*dir)
+	if err != nil {
+		fail(err)
+	}
+	return discover.Options{
+		Dir:      abs,
+		Patterns: fs.Args(),
+	}, *typ
 }
 
 func parseDiscover() discover.Options {

@@ -166,6 +166,82 @@ func Run(opts Options) (*Report, error) {
 	}, nil
 }
 
+type TypeMatch struct {
+	Package string `json:"package"`
+	PkgPath string `json:"pkg_path"`
+	Type    string `json:"type"`
+}
+
+type TypeLookup struct {
+	FormatVersion int         `json:"format_version"`
+	Matches       []TypeMatch `json:"matches"`
+}
+
+// FindTypes lists all package-level struct types named typeName across
+// opts.Patterns under opts.Dir, regardless of whether they match discovery
+// heuristics. Nothing in the analysed packages is executed.
+func FindTypes(opts Options, typeName string) (*TypeLookup, error) {
+	patterns := opts.Patterns
+	if len(patterns) == 0 {
+		patterns = []string{"./..."}
+	}
+	absDir, err := filepath.Abs(opts.Dir)
+	if err != nil {
+		return nil, err
+	}
+	cfg := &packages.Config{
+		Mode:  packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedTypes,
+		Dir:   absDir,
+		Tests: false,
+	}
+	pkgs, err := packages.Load(cfg, patterns...)
+	if err != nil {
+		return nil, fmt.Errorf("loading packages %v: %w", patterns, err)
+	}
+	var errs []string
+	packages.Visit(pkgs, nil, func(p *packages.Package) {
+		for _, e := range p.Errors {
+			errs = append(errs, e.Error())
+		}
+	})
+	if len(errs) > 0 {
+		sort.Strings(errs)
+		return nil, fmt.Errorf("packages did not type-check:\n  %s", strings.Join(errs, "\n  "))
+	}
+
+	seenPkg := map[string]bool{}
+	matches := []TypeMatch{}
+	for _, pkg := range pkgs {
+		if pkg == nil || pkg.Types == nil || len(pkg.GoFiles) == 0 || seenPkg[pkg.PkgPath] {
+			continue
+		}
+		seenPkg[pkg.PkgPath] = true
+		obj := pkg.Types.Scope().Lookup(typeName)
+		tn, ok := obj.(*types.TypeName)
+		if !ok || tn.IsAlias() {
+			continue
+		}
+		if _, isStruct := tn.Type().Underlying().(*types.Struct); !isStruct {
+			continue
+		}
+		matches = append(matches, TypeMatch{
+			Package: packagePattern(absDir, pkg),
+			PkgPath: pkg.PkgPath,
+			Type:    typeName,
+		})
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].Package != matches[j].Package {
+			return matches[i].Package < matches[j].Package
+		}
+		return matches[i].PkgPath < matches[j].PkgPath
+	})
+	return &TypeLookup{
+		FormatVersion: FormatVersion,
+		Matches:       matches,
+	}, nil
+}
+
 func packagePattern(absDir string, pkg *packages.Package) string {
 	if len(pkg.GoFiles) == 0 {
 		return pkg.PkgPath
