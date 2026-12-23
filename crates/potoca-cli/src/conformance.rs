@@ -557,6 +557,10 @@ fn run_implementation(
             &rust_seqs,
             timeout,
             &env.project.config.rust.profile,
+            potoca_rust::Permission {
+                allow_exec: env.allow_exec,
+                trust_project_tools: env.trust_project_tools,
+            },
         )
         .map_err(|e| e.to_string())?;
         Ok(runs

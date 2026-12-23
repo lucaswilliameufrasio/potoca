@@ -1,4 +1,4 @@
-//! Translate rustc_public MIR of one type's methods into IR protocol v1.
+//! Translate rustc_public MIR of one type's methods into IR protocol v2.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use rustc_public::mir::{
     UnOp as MirUnOp,
 };
 use rustc_public::ty::{
-    AdtDef, AdtKind, ConstantKind, FnDef, IntTy, RigidTy, Span as MirSpan, Ty, UintTy,
+    AdtDef, AdtKind, ConstantKind, FnDef, IntTy, RigidTy, Span as MirSpan, Ty, TyConstKind, UintTy,
 };
 use rustc_public::{CrateDef, CrateDefType, local_crate};
 
@@ -160,6 +160,7 @@ fn state_fields(
         fields.push(Field {
             name: mutex_name,
             kind: FieldKind::Mutex,
+            atomic: false,
             span: span_of(def.span(), dir),
         });
         let inner_fields = inner
@@ -175,6 +176,7 @@ fn state_fields(
                     fields.push(Field {
                         name: f.name.clone(),
                         kind: FieldKind::Data { ty },
+                        atomic: false,
                         span: span_of(f.span(), dir),
                     });
                 }
@@ -195,6 +197,7 @@ fn state_fields(
                 fields.push(Field {
                     name: f.name.clone(),
                     kind: FieldKind::Data { ty },
+                    atomic: false,
                     span: span_of(f.span(), dir),
                 });
             }
@@ -235,6 +238,9 @@ fn translate_method(
         }],
         span: span.clone(),
         supported: false,
+        calls: vec![],
+        defers_effects: false,
+        unordered_reads: vec![],
     };
     let Some(body) = item.body() else {
         diags.push(diag(
@@ -338,6 +344,9 @@ impl<'a> Translator<'a> {
             blocks: self.blocks,
             span: span_of(self.body.span, &self.req.dir),
             supported: true,
+            calls: vec![],
+            defers_effects: false,
+            unordered_reads: vec![],
         })
     }
 
@@ -469,6 +478,13 @@ impl<'a> Translator<'a> {
             return Ok(vec![Type::Error]);
         }
         if let Some(t) = map_value_ty(ty) {
+            if !self.locals.iter().any(|l| l.id == local_id(0)) {
+                self.locals.push(Local {
+                    id: local_id(0),
+                    name: local_id(0),
+                    ty: t.clone(),
+                });
+            }
             return Ok(vec![t]);
         }
         Err(format!(
@@ -512,11 +528,17 @@ impl<'a> Translator<'a> {
         );
         match &st.kind {
             StatementKind::Assign(place, rv) => self.assign(place, rv, span, instrs),
+            StatementKind::PlaceMention(place) => {
+                // An unused `arr[i]` still panics when `i` is out of range.
+                if self.shared_index(place, instrs, &span)?.is_some() {
+                    let _ = self.read_place(place, instrs, &span)?;
+                }
+                Ok(())
+            }
             StatementKind::StorageLive(_)
             | StatementKind::StorageDead(_)
             | StatementKind::Nop
             | StatementKind::FakeRead(_, _)
-            | StatementKind::PlaceMention(_)
             | StatementKind::ConstEvalCounter
             | StatementKind::AscribeUserType { .. } => Ok(()),
             StatementKind::SetDiscriminant { .. } => Err("SetDiscriminant is not supported".into()),
@@ -620,6 +642,10 @@ impl<'a> Translator<'a> {
             }
             Rvalue::Aggregate(kind, ops) => {
                 let value = self.aggregate(kind, ops, instrs, &span)?;
+                self.write_place(place, value, span, instrs)
+            }
+            Rvalue::Len(p) => {
+                let value = self.array_len(p)?;
                 self.write_place(place, value, span, instrs)
             }
             Rvalue::Cast(_, op, dest_ty) => {
@@ -1082,6 +1108,7 @@ impl<'a> Translator<'a> {
         instrs.push(Instr {
             kind: InstrKind::StoreLocal {
                 local: tuple_id(place.local, 0),
+                path: vec![],
                 value,
             },
             span: span.clone(),
@@ -1089,6 +1116,7 @@ impl<'a> Translator<'a> {
         instrs.push(Instr {
             kind: InstrKind::StoreLocal {
                 local: tuple_id(place.local, 1),
+                path: vec![],
                 value: overflow,
             },
             span,
@@ -1131,6 +1159,7 @@ impl<'a> Translator<'a> {
             instrs.push(Instr {
                 kind: InstrKind::StoreLocal {
                     local: local_id(place.local),
+                    path: vec![],
                     value,
                 },
                 span,
@@ -1147,10 +1176,22 @@ impl<'a> Translator<'a> {
             });
             return Ok(());
         }
+        if let Some((field, index, len)) = self.shared_index(place, instrs, &span)? {
+            self.bounds_check(&index, len, &span, instrs);
+            instrs.push(Instr {
+                kind: InstrKind::Store {
+                    place: IrPlace::Index { field, index },
+                    value,
+                },
+                span,
+            });
+            return Ok(());
+        }
         if let Some((local, idx)) = tuple_proj(place) {
             instrs.push(Instr {
                 kind: InstrKind::StoreLocal {
                     local: tuple_id(local, idx),
+                    path: vec![],
                     value,
                 },
                 span,
@@ -1172,6 +1213,7 @@ impl<'a> Translator<'a> {
                 kind: InstrKind::LoadLocal {
                     dst: dst.clone(),
                     local: tuple_id(local, idx),
+                    path: vec![],
                 },
                 span: span.clone(),
             });
@@ -1184,6 +1226,24 @@ impl<'a> Translator<'a> {
                 kind: InstrKind::Load {
                     dst: dst.clone(),
                     place: IrPlace::Field { field },
+                },
+                span: span.clone(),
+            });
+            return Ok(Expr::Reg { id: dst });
+        }
+        if let Some((field, index, len)) = self.shared_index(place, instrs, span)? {
+            self.bounds_check(&index, len, span, instrs);
+            let ty = match self.field_ty(&field)? {
+                Type::Array { elem, .. } => *elem,
+                other => {
+                    return Err(format!("index of a non-array field {field}: {other:?}"));
+                }
+            };
+            let dst = self.fresh_reg(ty);
+            instrs.push(Instr {
+                kind: InstrKind::Load {
+                    dst: dst.clone(),
+                    place: IrPlace::Index { field, index },
                 },
                 span: span.clone(),
             });
@@ -1206,6 +1266,7 @@ impl<'a> Translator<'a> {
                 kind: InstrKind::LoadLocal {
                     dst: dst.clone(),
                     local: local_id(place.local),
+                    path: vec![],
                 },
                 span: span.clone(),
             });
@@ -1314,6 +1375,13 @@ impl<'a> Translator<'a> {
                         Type::Array { .. } => {
                             return Err("array constants are not modelled".into());
                         }
+                        Type::String { .. }
+                        | Type::Struct { .. }
+                        | Type::Slice { .. }
+                        | Type::Map { .. }
+                        | Type::Keys { .. } => {
+                            return Err("constant of an unmodelled type".into());
+                        }
                     };
                     return Ok(Expr::Const { value, ty: ir });
                 }
@@ -1334,7 +1402,14 @@ impl<'a> Translator<'a> {
                         return Ok(v);
                     }
                 }
-                _ => {}
+                ConstantKind::Ty(_) | ConstantKind::Param(_) => {
+                    if let Some(v) = int_const_from_mir(c, &ir) {
+                        return Ok(v);
+                    }
+                }
+            }
+            if let Some(v) = int_const_from_mir(c, &ir) {
+                return Ok(v);
             }
         }
         if is_ref_ty(ty)
@@ -1429,6 +1504,119 @@ impl<'a> Translator<'a> {
             }
         }
         Ok(None)
+    }
+
+    fn shared_array_field(&self, place: &MirPlace) -> Result<Option<(String, u32)>, String> {
+        if place.projection.len() == 2
+            && matches!(place.projection[0], ProjectionElem::Deref)
+            && let ProjectionElem::Field(idx, _) = place.projection[1]
+        {
+            let name = match self.aliases.get(&place.local) {
+                Some(Alias::InnerRef) => self.flatten.data.get(&idx).cloned(),
+                Some(Alias::SelfRef) if self.flatten.mutex.is_none() => {
+                    self.flatten.data.get(&idx).cloned()
+                }
+                _ => None,
+            };
+            if let Some(name) = name
+                && let Type::Array { len, .. } = self.field_ty(&name)?
+            {
+                return Ok(Some((name, len)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn shared_index(
+        &mut self,
+        place: &MirPlace,
+        instrs: &mut Vec<Instr>,
+        span: &Span,
+    ) -> Result<Option<(String, Expr, u32)>, String> {
+        if place.projection.len() != 3 || !matches!(place.projection[0], ProjectionElem::Deref) {
+            return Ok(None);
+        }
+        let ProjectionElem::Field(idx, _) = place.projection[1] else {
+            return Ok(None);
+        };
+        let name = match self.aliases.get(&place.local) {
+            Some(Alias::InnerRef) => self.flatten.data.get(&idx).cloned(),
+            Some(Alias::SelfRef) if self.flatten.mutex.is_none() => {
+                self.flatten.data.get(&idx).cloned()
+            }
+            _ => None,
+        };
+        let Some(field) = name else {
+            return Ok(None);
+        };
+        let Type::Array { len, .. } = self.field_ty(&field)? else {
+            return Ok(None);
+        };
+        let index = match place.projection[2] {
+            ProjectionElem::Index(local) => {
+                let p = MirPlace {
+                    local,
+                    projection: vec![],
+                };
+                self.read_place(&p, instrs, span)?
+            }
+            ProjectionElem::ConstantIndex {
+                offset, from_end, ..
+            } => {
+                let i = if from_end {
+                    i128::from(len) - i128::from(offset)
+                } else {
+                    i128::from(offset)
+                };
+                Expr::Const {
+                    value: Value::Int(i),
+                    ty: Type::Int {
+                        bits: 64,
+                        signed: false,
+                        name: None,
+                    },
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some((field, index, len)))
+    }
+
+    fn array_len(&self, place: &MirPlace) -> Result<Expr, String> {
+        let Some((_, len)) = self.shared_array_field(place)? else {
+            return Err("Len of a place that is not a modelled array field".into());
+        };
+        Ok(Expr::Const {
+            value: Value::Int(i128::from(len)),
+            ty: Type::Int {
+                bits: 64,
+                signed: false,
+                name: None,
+            },
+        })
+    }
+
+    fn bounds_check(&mut self, index: &Expr, len: u32, span: &Span, instrs: &mut Vec<Instr>) {
+        let idx_ty = Type::Int {
+            bits: 64,
+            signed: false,
+            name: None,
+        };
+        instrs.push(Instr {
+            kind: InstrKind::PanicIf {
+                cond: Expr::Binary {
+                    op: BinOp::Ge,
+                    ty: idx_ty.clone(),
+                    lhs: Box::new(index.clone()),
+                    rhs: Box::new(Expr::Const {
+                        value: Value::Int(i128::from(len)),
+                        ty: idx_ty,
+                    }),
+                },
+                message: "index out of bounds".into(),
+            },
+            span: span.clone(),
+        });
     }
 
     fn mutex_field_index(&self) -> Option<usize> {
@@ -1759,6 +1947,40 @@ fn map_value_ty(ty: Ty) -> Option<Type> {
     }
 }
 
+/// Integer MIR constants that rustc stores as a type-level value (`usize`
+/// array lengths and index bounds) rather than as an allocated scalar.
+fn int_const_from_mir(c: &ConstOperand, ir: &Type) -> Option<Expr> {
+    let Type::Int { signed, .. } = ir else {
+        return None;
+    };
+    if !*signed && let Ok(n) = c.const_.eval_target_usize() {
+        return Some(Expr::Const {
+            value: Value::Int(i128::from(n)),
+            ty: ir.clone(),
+        });
+    }
+    if let ConstantKind::Ty(ty_const) = c.const_.kind() {
+        if !*signed && let Ok(n) = ty_const.eval_target_usize() {
+            return Some(Expr::Const {
+                value: Value::Int(i128::from(n)),
+                ty: ir.clone(),
+            });
+        }
+        if let TyConstKind::Value(_, alloc) = ty_const.kind() {
+            let value = if *signed {
+                Value::Int(alloc.read_int().ok()?)
+            } else {
+                Value::Int(alloc.read_uint().ok()? as i128)
+            };
+            return Some(Expr::Const {
+                value,
+                ty: ir.clone(),
+            });
+        }
+    }
+    None
+}
+
 fn int_bits(i: IntTy) -> u8 {
     (i.num_bytes() * 8) as u8
 }
@@ -1893,6 +2115,7 @@ fn span_of(span: MirSpan, dir: &Path) -> Span {
         file: rel,
         line,
         column: if line > 0 && column == 0 { 1 } else { column },
+        call: 0,
     }
 }
 

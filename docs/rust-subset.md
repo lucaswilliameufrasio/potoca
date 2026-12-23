@@ -35,23 +35,61 @@ overflow asserts from MIR. Release extraction compiles with
 
 `wrapping_*` always wraps. `checked_*` returns `Option`, which this subset
 does not model, and is diagnosed. `saturating_*` needs a select operator
-that IR protocol v1 does not have; it is diagnosed rather than approximated.
+that the IR does not have; it is diagnosed rather than approximated.
 Debug `*` uses a checked multiply whose overflow flag cannot be recovered
-from IR v1 without a widen operator, so that case is diagnosed.
+from the IR without a widen operator, so that case is diagnosed.
 
 ## Execution during extraction
 
-`rustc` runs `build.rs` and proc-macro crates while type-checking. Those
-steps execute project code. Extraction therefore refuses a crate that has a
-`build.rs`, declares a proc-macro, or has a non-empty `[dependencies]`,
-`[dev-dependencies]` or `[build-dependencies]` table, unless
-`execution.allow` or `--exec` is set. Replay and conformance always need
-that permission: they compile and run a temporary copy of the crate.
+The analysed repository is untrusted. Extraction type-checks a temporary
+copy with the pinned nightly `rustc` (`rustc_public`); it does not invoke
+Cargo. Replay and conformance do invoke Cargo, on that copy.
 
-Const evaluation inside rustc can still run `const fn` code from the crate
-during extraction. That residual risk is recorded here; a crate that hides
-side effects in const evaluation is outside the threat model of a
-type-check of untrusted source.
+These inputs name a program or a toolchain and are refused unless
+`--trust-project-tools` is passed:
+
+- `rust.frontend` in `potoca.toml`;
+- `rust-toolchain.toml` or `rust-toolchain` in the crate;
+- `.cargo/config.toml` or `.cargo/config` keys `build.rustc-wrapper`,
+  `build.rustc-workspace-wrapper`, `build.rustc`, `target.*.runner` and
+  `target.*.linker`.
+
+These inputs execute crate code and are refused unless `execution.allow`
+or `--exec` is set:
+
+- `build.rs`;
+- a crate that declares a proc-macro;
+- a non-empty `[dependencies]`, `[dev-dependencies]` or
+  `[build-dependencies]` table.
+
+Symbolic links in the crate are refused and are not followed. Replay and
+conformance always need execution permission.
+
+### Const evaluation
+
+Type-checking evaluates constants: `const` items, `const fn` calls, array
+lengths and similar compile-time expressions. That evaluation runs the
+crate's own `const fn` bodies inside `rustc`.
+
+What can happen:
+
+- the `const fn` computes a value, which then appears as a constant in MIR;
+- it panics, and `rustc` reports a compile error (`E0080`); extraction then
+  fails and no verdict is produced;
+- it loops until the frontend timeout.
+
+What cannot happen, on the pinned nightly used here:
+
+- a `const fn` cannot call `std::fs::write` or any other non-`const`
+  function: `rustc` rejects the crate (`E0015`);
+- it cannot spawn a process, open a network connection, or read the
+  environment, because those APIs are not const;
+- a marker file written only from a `const fn` is not created: the write
+  does not compile, and a runtime `fn` that writes a file is not executed
+  by type-checking.
+
+Const evaluation is therefore not a way to run I/O or to start a program.
+A crate that panics or loops in const evaluation can still deny a verdict.
 
 ## Not supported in V0.2 (explicit diagnostics)
 
@@ -62,6 +100,7 @@ type-check of untrusted source.
 | More than one mutex field | `rust.unmodelled.field` |
 | `async`, traits other than the modelled comparisons, closures, macros that remain after type check | `rust.unsupported.construct` |
 | `build.rs`, proc-macros, dependencies | refused unless execution is allowed |
+| `rust-toolchain.toml`, Cargo `rustc-wrapper` / `runner` / `linker` / `build.rustc` | refused unless `--trust-project-tools` |
 
 A field of an unsupported type is reported, and a method that touches it is
 `UNSUPPORTED`.

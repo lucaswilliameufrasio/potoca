@@ -16,6 +16,14 @@ pub mod harness;
 /// Nightly that `frontends/rust/rust-toolchain.toml` pins.
 pub const NIGHTLY: &str = "nightly-2026-12-02";
 
+/// User permission to execute crate code and to run programs named by the
+/// analysed repository.
+#[derive(Debug, Clone, Copy)]
+pub struct Permission {
+    pub allow_exec: bool,
+    pub trust_project_tools: bool,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RustError {
     #[error(
@@ -194,15 +202,23 @@ pub struct Frontend {
     pub timeout: Duration,
     pub profile: String,
     pub allow_exec: bool,
+    pub trust_project_tools: bool,
 }
 
 impl Frontend {
-    pub fn new(binary: PathBuf, timeout: Duration, profile: String, allow_exec: bool) -> Self {
+    pub fn new(
+        binary: PathBuf,
+        timeout: Duration,
+        profile: String,
+        allow_exec: bool,
+        trust_project_tools: bool,
+    ) -> Self {
         Frontend {
             binary,
             timeout,
             profile,
             allow_exec,
+            trust_project_tools,
         }
     }
 
@@ -228,7 +244,7 @@ impl Frontend {
         methods: &[String],
     ) -> Result<Module, RustError> {
         let before = crate_fingerprint(dir)?;
-        gate_execution(dir, self.allow_exec)?;
+        gate_execution(dir, self.allow_exec, self.trust_project_tools)?;
         let tmp = tempfile::tempdir()?;
         copy_crate(dir, tmp.path())?;
         let (crate_name, edition) = crate_identity(tmp.path())?;
@@ -272,8 +288,26 @@ impl Frontend {
     }
 }
 
-/// Refuse crates whose extraction would execute project code, unless allowed.
-pub fn gate_execution(dir: &Path, allow_exec: bool) -> Result<(), RustError> {
+/// Refuse crates whose extraction or replay would run a program or toolchain
+/// named by the analysed repository, unless the user opted in.
+pub fn gate_execution(
+    dir: &Path,
+    allow_exec: bool,
+    trust_project_tools: bool,
+) -> Result<(), RustError> {
+    refuse_symlinks(dir, dir)?;
+    if !trust_project_tools {
+        if dir.join("rust-toolchain.toml").is_file() || dir.join("rust-toolchain").is_file() {
+            return Err(RustError::Refused(
+                "this crate has a rust-toolchain file, which names a toolchain from the analysed repository; pass --trust-project-tools if you trust this repository".into(),
+            ));
+        }
+        if let Some(key) = cargo_config_program(dir)? {
+            return Err(RustError::Refused(format!(
+                "this crate's Cargo configuration sets {key}, a program named by the analysed repository; pass --trust-project-tools if you trust this repository"
+            )));
+        }
+    }
     if allow_exec {
         return Ok(());
     }
@@ -292,6 +326,66 @@ pub fn gate_execution(dir: &Path, allow_exec: bool) -> Result<(), RustError> {
         return Err(RustError::Refused(
             "V0.2 extracts a crate with an empty [dependencies] table; a dependency graph can pull proc-macros that execute project code".into(),
         ));
+    }
+    Ok(())
+}
+
+fn cargo_config_program(dir: &Path) -> Result<Option<String>, RustError> {
+    for name in [".cargo/config.toml", ".cargo/config"] {
+        let path = dir.join(name);
+        if !path.is_file() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path)?;
+        let value: toml::Value =
+            toml::from_str(&text).map_err(|e| RustError::Refused(format!("{name}: {e}")))?;
+        if let Some(key) = find_program_key(&value) {
+            return Ok(Some(format!("{name} {key}")));
+        }
+    }
+    Ok(None)
+}
+
+fn find_program_key(value: &toml::Value) -> Option<String> {
+    match value {
+        toml::Value::Table(table) => {
+            for (key, child) in table {
+                if matches!(
+                    key.as_str(),
+                    "rustc-wrapper" | "rustc-workspace-wrapper" | "runner" | "linker" | "rustc"
+                ) {
+                    return Some(key.clone());
+                }
+                if let Some(found) = find_program_key(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        toml::Value::Array(items) => items.iter().find_map(find_program_key),
+        _ => None,
+    }
+}
+
+fn refuse_symlinks(root: &Path, dir: &Path) -> Result<(), RustError> {
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        let p = e.path();
+        let name = e.file_name();
+        if name == "target" || name == ".git" || name == ".potoca" {
+            continue;
+        }
+        let meta = std::fs::symlink_metadata(&p)?;
+        if meta.file_type().is_symlink() {
+            let rel = p.strip_prefix(root).unwrap_or(&p);
+            return Err(RustError::Refused(format!(
+                "symbolic link {} is not followed",
+                rel.display()
+            )));
+        }
+        if meta.is_dir() {
+            refuse_symlinks(root, &p)?;
+        }
     }
     Ok(())
 }
@@ -380,7 +474,14 @@ pub fn copy_crate(src: &Path, dst: &Path) -> Result<(), RustError> {
         }
         let from = e.path();
         let to = dst.join(&name);
-        if from.is_dir() {
+        let meta = std::fs::symlink_metadata(&from)?;
+        if meta.file_type().is_symlink() {
+            return Err(RustError::Refused(format!(
+                "symbolic link {} is not followed",
+                name.to_string_lossy()
+            )));
+        }
+        if meta.is_dir() {
             std::fs::create_dir_all(&to)?;
             copy_crate(&from, &to)?;
         } else {
@@ -403,9 +504,66 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.path().join("build.rs"), "fn main() {}\n").unwrap();
-        let err = gate_execution(dir.path(), false).unwrap_err();
+        let err = gate_execution(dir.path(), false, false).unwrap_err();
         assert!(err.to_string().contains("build.rs"));
-        gate_execution(dir.path(), true).unwrap();
+        gate_execution(dir.path(), true, false).unwrap();
+    }
+
+    fn empty_crate() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nedition = \"2021\"\n[dependencies]\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn refuses_a_repository_toolchain_unless_project_tools_are_trusted() {
+        let dir = empty_crate();
+        std::fs::write(
+            dir.path().join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"stable\"\n",
+        )
+        .unwrap();
+        let err = gate_execution(dir.path(), true, false).unwrap_err();
+        assert!(err.to_string().contains("rust-toolchain"));
+        gate_execution(dir.path(), true, true).unwrap();
+    }
+
+    #[test]
+    fn refuses_cargo_config_programs_unless_project_tools_are_trusted() {
+        for (key, body) in [
+            ("rustc-wrapper", "[build]\nrustc-wrapper = \"./wrap\"\n"),
+            (
+                "runner",
+                "[target.x86_64-unknown-linux-gnu]\nrunner = \"./run\"\n",
+            ),
+            (
+                "linker",
+                "[target.x86_64-unknown-linux-gnu]\nlinker = \"./ld\"\n",
+            ),
+            ("rustc", "[build]\nrustc = \"./rustc\"\n"),
+        ] {
+            let dir = empty_crate();
+            std::fs::create_dir(dir.path().join(".cargo")).unwrap();
+            std::fs::write(dir.path().join(".cargo/config.toml"), body).unwrap();
+            let err = gate_execution(dir.path(), true, false).unwrap_err();
+            assert!(err.to_string().contains(key), "{err}");
+            gate_execution(dir.path(), true, true).unwrap();
+        }
+    }
+
+    #[test]
+    fn refuses_symlinks_in_the_analysed_crate() {
+        let dir = empty_crate();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("Cargo.toml", dir.path().join("link.toml")).unwrap();
+            let err = gate_execution(dir.path(), true, true).unwrap_err();
+            assert!(err.to_string().contains("symbolic link"));
+        }
     }
 
     #[test]

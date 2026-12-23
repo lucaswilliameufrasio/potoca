@@ -29,6 +29,8 @@ pub struct Env {
     pub tlc: Result<TlcConfig, String>,
     pub tlc_fingerprint: String,
     pub allow_exec: bool,
+    pub trust_project_tools: bool,
+    pub rust_frontend: Result<PathBuf, String>,
     pub conformance: bool,
     pub vacuity: bool,
 }
@@ -307,9 +309,7 @@ fn describe_domain(d: &potoca_contracts::Domain) -> String {
 }
 
 fn extract_rust(env: &Env, parsed: &ContractFile, actions: &[String]) -> Result<Module, String> {
-    let binary =
-        potoca_rust::locate_frontend(env.project.config.rust.frontend.as_deref().map(Path::new))
-            .map_err(|e| e.to_string())?;
+    let binary = env.rust_frontend.clone()?;
     let profile = env.project.config.rust.profile.clone();
     if profile != "debug" && profile != "release" {
         return Err(format!(
@@ -321,6 +321,7 @@ fn extract_rust(env: &Env, parsed: &ContractFile, actions: &[String]) -> Result<
         Duration::from_secs(env.project.config.rust.timeout_seconds),
         profile,
         env.allow_exec,
+        env.trust_project_tools,
     );
     fe.extract(
         &env.project.root,

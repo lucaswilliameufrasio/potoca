@@ -896,6 +896,7 @@ fn programs_named_by_the_repository_do_not_run() {
     let absolute = program.to_str().unwrap();
     for (table, key) in [
         ("go", "frontend"),
+        ("rust", "frontend"),
         ("backends.tlc", "java"),
         ("backends.tlc", "jar"),
     ] {
@@ -2397,4 +2398,467 @@ fn rust_payment_variants_match_the_go_verdicts() {
         assert_eq!(go[0]["status"], want, "go {go_name}");
         assert_eq!(rust[0]["status"], want, "rust {rust_name}");
     }
+}
+
+fn rust_project(src: &str, contract: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::create_dir_all(dir.path().join(".potoca/contracts")).unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"small\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), src).unwrap();
+    std::fs::write(
+        dir.path().join("potoca.toml"),
+        "version = 1\n[execution]\nallow = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join(".potoca/contracts/small.proof.yaml"),
+        contract,
+    )
+    .unwrap();
+    dir
+}
+
+fn compiled_rust_main(lib: &str, main: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), lib).unwrap();
+    std::fs::write(dir.path().join("src/main.rs"), main).unwrap();
+    let out = Command::new("cargo")
+        .args(["run", "--offline", "--quiet"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Compiled Rust evaluates `n + inc()` left to right: 10 + 11 = 21, not 22.
+#[test]
+fn rust_evaluation_order_matches_the_compiled_program() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Default)]
+pub struct S { pub n: i64 }
+impl S {
+    pub fn inc(&mut self) -> i64 { self.n += 1; self.n }
+    pub fn read_then_inc(&mut self) -> i64 { self.n + self.inc() }
+    pub fn inc_then_read(&mut self) -> i64 { self.inc() + self.n }
+}
+"#;
+    let printed = compiled_rust_main(
+        lib,
+        r#"
+fn main() {
+    let mut s = small_probe();
+    println!("{}", s.read_then_inc());
+    let mut s = small_probe();
+    println!("{}", s.inc_then_read());
+}
+fn small_probe() -> probe::S { probe::S { n: 10 } }
+"#,
+    );
+    let mut lines = printed.lines();
+    let read_then_inc: i64 = lines.next().unwrap().parse().unwrap();
+    let inc_then_read: i64 = lines.next().unwrap().parse().unwrap();
+    assert_eq!(read_then_inc, 21);
+    assert_eq!(inc_then_read, 22);
+
+    // `old(n)` keeps the ensures true after the first call: from 10 the
+    // compiled program returns 21 then 23, and from 11 it returns 22 then 24.
+    for (method, compiled, other) in [
+        (
+            "read_then_inc",
+            "old(n) + old(n) + 1",
+            "old(n) + old(n) + 2",
+        ),
+        (
+            "inc_then_read",
+            "old(n) + old(n) + 2",
+            "old(n) + old(n) + 1",
+        ),
+    ] {
+        let dir = rust_project(
+            lib,
+            &format!(
+                "version: 1\ntarget: {{ language: rust, package: ., type: S }}\ninitial: {{ n: 10 }}\nmodel: {{ max_calls: 2 }}\nactions:\n  - name: {method}\n    ensures: [{{ name: Value, assert: \"result == {compiled}\" }}]\nchecks: {{ vacuity: false }}\n"
+            ),
+        );
+        let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+        let status = rs[0]["status"].as_str().unwrap();
+        assert_ne!(
+            status, "VIOLATED",
+            "{method}: model disagreed with compiled results {read_then_inc}/{inc_then_read}: {}",
+            rs[0]
+        );
+        if status == "MODEL_CHECKED" || status == "BOUNDED_VERIFIED" {
+            assert_eq!(code, 0, "{}", rs[0]);
+            let dir = rust_project(
+                lib,
+                &format!(
+                    "version: 1\ntarget: {{ language: rust, package: ., type: S }}\ninitial: {{ n: 10 }}\nmodel: {{ max_calls: 2 }}\nactions:\n  - name: {method}\n    ensures: [{{ name: Value, assert: \"result == {other}\" }}]\nchecks: {{ vacuity: false }}\n"
+                ),
+            );
+            let (_, rs) = json_in(dir.path().into(), &["verify"]);
+            assert_eq!(
+                rs[0]["status"], "VIOLATED",
+                "{method} must not accept {other}"
+            );
+        } else {
+            assert_eq!(status, "UNSUPPORTED", "{}", rs[0]);
+            let text = rs[0].to_string();
+            assert!(
+                text.contains("inc") || text.contains("outside the supported subset"),
+                "{method}: unsupported without a diagnostic about the call: {}",
+                rs[0]
+            );
+        }
+    }
+
+    // Sequential reads and writes of the same field are in the subset. The
+    // compiled values above are the oracle: a read before the write yields 21,
+    // a write before the read yields 22.
+    let sequential = r#"
+#[derive(Default)]
+pub struct S { pub n: i64 }
+impl S {
+    pub fn read_then_inc(&mut self) -> i64 {
+        let before = self.n;
+        self.n = self.n + 1;
+        before + self.n
+    }
+    pub fn inc_then_read(&mut self) -> i64 {
+        self.n = self.n + 1;
+        let after = self.n;
+        after + self.n
+    }
+}
+"#;
+    let printed = compiled_rust_main(
+        sequential,
+        r#"
+fn main() {
+    let mut s = probe::S { n: 10 };
+    println!("{}", s.read_then_inc());
+    let mut s = probe::S { n: 10 };
+    println!("{}", s.inc_then_read());
+}
+"#,
+    );
+    let mut lines = printed.lines();
+    assert_eq!(lines.next().unwrap().parse::<i64>().unwrap(), read_then_inc);
+    assert_eq!(lines.next().unwrap().parse::<i64>().unwrap(), inc_then_read);
+    for (method, compiled, other) in [
+        (
+            "read_then_inc",
+            "old(n) + old(n) + 1",
+            "old(n) + old(n) + 2",
+        ),
+        (
+            "inc_then_read",
+            "old(n) + old(n) + 2",
+            "old(n) + old(n) + 1",
+        ),
+    ] {
+        let dir = rust_project(
+            sequential,
+            &format!(
+                "version: 1\ntarget: {{ language: rust, package: ., type: S }}\ninitial: {{ n: 10 }}\nmodel: {{ max_calls: 2 }}\nactions:\n  - name: {method}\n    ensures: [{{ name: Value, assert: \"result == {compiled}\" }}]\nchecks: {{ vacuity: false }}\n"
+            ),
+        );
+        let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+        assert_eq!(code, 0, "{method}: {}", rs[0]);
+        assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "{method}: {}", rs[0]);
+        let dir = rust_project(
+            sequential,
+            &format!(
+                "version: 1\ntarget: {{ language: rust, package: ., type: S }}\ninitial: {{ n: 10 }}\nmodel: {{ max_calls: 2 }}\nactions:\n  - name: {method}\n    ensures: [{{ name: Value, assert: \"result == {other}\" }}]\nchecks: {{ vacuity: false }}\n"
+            ),
+        );
+        let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+        assert_eq!(code, 1, "{method} must not accept {other}: {}", rs[0]);
+        assert_eq!(rs[0]["status"], "VIOLATED", "{method}: {}", rs[0]);
+    }
+}
+
+/// Compiled Rust panics on `_ = a[i]` when `i` is out of range, and leaves `n` unchanged.
+#[test]
+fn rust_unused_index_keeps_the_bounds_panic() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Default)]
+pub struct S { pub n: i64, pub a: [i64; 2] }
+impl S {
+    pub fn unused_index(&mut self, i: usize) {
+        let _ = self.a[i];
+        self.n = 1;
+    }
+}
+"#;
+    let printed = compiled_rust_main(
+        lib,
+        r#"
+fn main() {
+    let mut s = probe::S { n: 0, a: [3, 4] };
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.unused_index(2))).is_err();
+    println!("{panicked} {}", s.n);
+    let mut s = probe::S { n: 0, a: [3, 4] };
+    s.unused_index(1);
+    println!("{}", s.n);
+}
+"#,
+    );
+    let mut lines = printed.lines();
+    assert_eq!(lines.next().unwrap(), "true 0");
+    assert_eq!(lines.next().unwrap(), "1");
+
+    let actions = |values: &str| {
+        format!(
+            "version: 1\ntarget: {{ language: rust, package: ., type: S }}\ninitial: {{ n: 0, a: [3, 4] }}\nactions:\n  - name: unused_index\n    params: {{ i: {{ values: {values} }} }}\ninvariants: [{{ name: Unchanged, assert: \"n == 0\" }}]\nchecks: {{ vacuity: false }}\n"
+        )
+    };
+    let dir = rust_project(lib, &actions("[2]"));
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 1, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "NoPanic")["status"], "VIOLATED");
+    assert_eq!(prop(&rs[0], "NoPanic")["replay"]["outcome"], "confirmed");
+
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: S }\ninitial: { n: 0, a: [3, 4] }\nactions:\n  - name: unused_index\n    params: { i: { values: [1] } }\n    ensures: [{ name: Set, assert: \"n == 1\" }]\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "MODEL_CHECKED");
+}
+
+fn write_marker_program(dir: &std::path::Path, mark: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let program = dir.join("mark");
+    std::fs::write(&program, format!("#!/bin/sh\ntouch {}\n", mark.display())).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
+
+#[cfg(unix)]
+#[test]
+fn rust_repository_programs_do_not_run_without_permission() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = "#[derive(Default)]\npub struct S { pub n: i64 }\nimpl S { pub fn set(&mut self) { self.n = 1; } }\n";
+    let contract = "version: 1\ntarget: { language: rust, package: ., type: S }\nactions: [set]\ninvariants: [{ name: One, assert: \"n == 1\" }]\nchecks: { vacuity: false }\n";
+
+    // rust.frontend is already covered with the other potoca.toml programs.
+    // Named programs and toolchains stay refused even when --exec is set.
+    let trusted: &[(&str, fn(&std::path::Path, &std::path::Path))] = &[
+        ("rust-toolchain.toml", |dir, mark| {
+            let root = dir.join("toolchain");
+            std::fs::create_dir_all(root.join("bin")).unwrap();
+            let rustc = root.join("bin/rustc");
+            std::fs::write(
+                &rustc,
+                format!("#!/bin/sh\ntouch {}\nexit 1\n", mark.display()),
+            )
+            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(
+                dir.join("rust-toolchain.toml"),
+                format!("[toolchain]\npath = {:?}\n", root.display()),
+            )
+            .unwrap();
+        }),
+        ("rustc-wrapper", |dir, mark| {
+            let program = write_marker_program(dir, mark);
+            std::fs::create_dir_all(dir.join(".cargo")).unwrap();
+            std::fs::write(
+                dir.join(".cargo/config.toml"),
+                format!("[build]\nrustc-wrapper = {:?}\n", program.display()),
+            )
+            .unwrap();
+        }),
+        ("rustc-workspace-wrapper", |dir, mark| {
+            let program = write_marker_program(dir, mark);
+            std::fs::create_dir_all(dir.join(".cargo")).unwrap();
+            std::fs::write(
+                dir.join(".cargo/config.toml"),
+                format!(
+                    "[build]\nrustc-workspace-wrapper = {:?}\n",
+                    program.display()
+                ),
+            )
+            .unwrap();
+        }),
+        ("runner", |dir, mark| {
+            let program = write_marker_program(dir, mark);
+            std::fs::create_dir_all(dir.join(".cargo")).unwrap();
+            std::fs::write(
+                dir.join(".cargo/config.toml"),
+                format!(
+                    "[target.x86_64-unknown-linux-gnu]\nrunner = {:?}\n",
+                    program.display()
+                ),
+            )
+            .unwrap();
+        }),
+        ("linker", |dir, mark| {
+            let program = write_marker_program(dir, mark);
+            std::fs::create_dir_all(dir.join(".cargo")).unwrap();
+            std::fs::write(
+                dir.join(".cargo/config.toml"),
+                format!(
+                    "[target.x86_64-unknown-linux-gnu]\nlinker = {:?}\n",
+                    program.display()
+                ),
+            )
+            .unwrap();
+        }),
+        ("build.rustc", |dir, mark| {
+            let program = write_marker_program(dir, mark);
+            std::fs::create_dir_all(dir.join(".cargo")).unwrap();
+            std::fs::write(
+                dir.join(".cargo/config.toml"),
+                format!("[build]\nrustc = {:?}\n", program.display()),
+            )
+            .unwrap();
+        }),
+    ];
+
+    for (name, setup) in trusted {
+        let dir = rust_project(lib, contract);
+        std::fs::write(dir.path().join("potoca.toml"), "version = 1\n").unwrap();
+        let mark = dir.path().join("ran");
+        setup(dir.path(), &mark);
+        for cmd in [
+            &["check"][..],
+            &["verify", "--no-exec"],
+            &["verify", "--exec"],
+            &["model-check"],
+        ] {
+            let (code, out, err) = potoca_in(dir.path().into(), cmd);
+            assert!(!mark.exists(), "{name} ran on {cmd:?}: {out}{err}");
+            assert_ne!(code, 0, "{name} {cmd:?}: {out}{err}");
+        }
+    }
+
+    // Build scripts and proc-macros execute crate code. --exec is the
+    // permission for that; without it the marker must stay unwritten.
+    let executed: &[(&str, fn(&std::path::Path, &std::path::Path))] = &[
+        ("build.rs", |dir, mark| {
+            std::fs::write(
+                dir.join("build.rs"),
+                format!(
+                    "fn main() {{ std::fs::write({:?}, b\"ran\").unwrap(); }}\n",
+                    mark.display()
+                ),
+            )
+            .unwrap();
+        }),
+        ("proc-macro", |dir, mark| {
+            std::fs::create_dir_all(dir.join("mac/src")).unwrap();
+            std::fs::write(
+                dir.join("mac/Cargo.toml"),
+                "[package]\nname = \"mac\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\nproc-macro = true\n[dependencies]\n",
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("mac/src/lib.rs"),
+                format!(
+                    "use proc_macro::TokenStream;\n#[proc_macro]\npub fn mark(_: TokenStream) -> TokenStream {{\n    let _ = std::fs::write({:?}, b\"ran\");\n    TokenStream::new()\n}}\n",
+                    mark.display()
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("Cargo.toml"),
+                "[package]\nname = \"small\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nmac = {{ path = \"mac\" }}\n\n[workspace]\nmembers = [\"mac\"]\n",
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("src/lib.rs"),
+                "mac::mark!();\n#[derive(Default)]\npub struct S { pub n: i64 }\nimpl S { pub fn set(&mut self) { self.n = 1; } }\n",
+            )
+            .unwrap();
+        }),
+    ];
+
+    for (name, setup) in executed {
+        let dir = rust_project(lib, contract);
+        std::fs::write(dir.path().join("potoca.toml"), "version = 1\n").unwrap();
+        let mark = dir.path().join("ran");
+        setup(dir.path(), &mark);
+        for cmd in [&["check"][..], &["verify", "--no-exec"], &["model-check"]] {
+            let (code, out, err) = potoca_in(dir.path().into(), cmd);
+            assert!(!mark.exists(), "{name} ran on {cmd:?}: {out}{err}");
+            assert_ne!(code, 0, "{name} {cmd:?}: {out}{err}");
+        }
+    }
+}
+
+#[test]
+fn rust_changed_notices_lockfile_profile_and_frontend() {
+    if !ready_rust() {
+        return;
+    }
+    let dir = rust_project(
+        "#[derive(Default)]\npub struct S { pub n: i64 }\nimpl S { pub fn set(&mut self) { self.n = 1; } }\n",
+        "version: 1\ntarget: { language: rust, package: ., type: S }\nactions: [set]\ninvariants: [{ name: One, assert: \"n == 1\" }]\nchecks: { vacuity: false }\n",
+    );
+    // Give the crate a lockfile so a later edit can change the cache key.
+    std::fs::write(dir.path().join("Cargo.lock"), "# lock v1\n").unwrap();
+    let id = || json_in(dir.path().into(), &["verify", "--changed"]).1[0]["id"].clone();
+    let first = id();
+    assert_eq!(id(), first);
+    std::fs::write(dir.path().join("Cargo.lock"), "# lock v2\n").unwrap();
+    let second = id();
+    assert_ne!(second, first, "Cargo.lock");
+    let cfg = std::fs::read_to_string(dir.path().join("potoca.toml")).unwrap();
+    std::fs::write(
+        dir.path().join("potoca.toml"),
+        format!("{cfg}\n[rust]\nprofile = \"release\"\n"),
+    )
+    .unwrap();
+    let third = id();
+    assert_ne!(third, second, "build profile");
+    let copy = dir.path().join("frontend-copy");
+    std::fs::copy(rust_frontend_bin(), &copy).unwrap();
+    // Same program, different bytes: the cache key hashes the frontend binary.
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&copy)
+        .unwrap();
+    file.write_all(b"\n").unwrap();
+    let mut cmd = cargo_bin_cmd!("potoca");
+    cmd.arg("-C")
+        .arg(dir.path())
+        .args(["verify", "--changed", "--format", "json"])
+        .env("POTOCA_RUST_FRONTEND", &copy);
+    let out = cmd.output().unwrap();
+    let rs: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "bad JSON ({e}): {}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    assert_ne!(rs[0]["id"], third, "Rust frontend identity");
 }

@@ -248,6 +248,11 @@ The keys `go.frontend`, `rust.frontend`, `backends.tlc.java` and
 run while one of them is set. Remove it and set the environment variable, or
 pass `--trust-project-tools` for a repository you trust.
 
+A Rust crate's `rust-toolchain.toml`, `rust-toolchain`, and Cargo
+configuration keys that name a compiler, wrapper, runner or linker are
+treated the same way: they are not used unless `--trust-project-tools` is
+passed. See [rust-subset.md](rust-subset.md).
+
 ## CI usage
 
 ```sh

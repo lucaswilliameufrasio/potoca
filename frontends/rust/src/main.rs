@@ -1,4 +1,4 @@
-//! `potoca-rust-frontend`: type-check one crate with rustc and emit IR protocol v1.
+//! `potoca-rust-frontend`: type-check one crate with rustc and emit IR protocol v2.
 //!
 //! Built only with the pinned nightly in `rust-toolchain.toml`. Potoca's own
 //! workspace does not compile this crate.

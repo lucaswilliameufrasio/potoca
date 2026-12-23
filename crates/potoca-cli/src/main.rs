@@ -37,7 +37,8 @@ struct Cli {
     #[arg(short = 'C', long, global = true, value_name = "DIR")]
     directory: Option<PathBuf>,
     /// Run the programs named in potoca.toml (go.frontend, rust.frontend,
-    /// backends.tlc.java, backends.tlc.jar). Only for repositories you trust.
+    /// backends.tlc.java, backends.tlc.jar) and a Rust crate's toolchain or
+    /// Cargo wrapper, runner and linker. Only for repositories you trust.
     #[arg(long, global = true)]
     trust_project_tools: bool,
     #[command(subcommand)]
@@ -448,6 +449,7 @@ fn doctor(cwd: &Path, trust: bool) -> Result<u8, Failure> {
                     Duration::from_secs(10),
                     p.config.rust.profile.clone(),
                     false,
+                    trust,
                 );
                 match fe.version() {
                     Ok(v) if v == potoca_ir::PROTOCOL_VERSION => line(
@@ -590,9 +592,9 @@ fn make_env(
     // Everything that can change a verdict or what a result contains is part
     // of the cache key used by `--changed`.
     let t = &project.config.backends.tlc;
-    let rust_frontend = potoca_rust::locate_frontend(programs.rust_frontend.as_deref()).ok();
+    let rust_frontend = potoca_rust::locate_frontend(programs.rust_frontend.as_deref());
     let fp = format!(
-        "{}|workers={}|heap={}|timeout={}|sandbox={:?}|exec={allow_exec}|exec-timeout={}|conformance={conformance}|samples={}|vacuity={vacuity}|frontend={}|go={}|java={}|rust_frontend={}|rust_nightly={}|rust_profile={}",
+        "{}|workers={}|heap={}|timeout={}|sandbox={:?}|exec={allow_exec}|exec-timeout={}|conformance={conformance}|samples={}|vacuity={vacuity}|frontend={}|go={}|java={}|rust_frontend={}|rust_nightly={}|rust_profile={}|rust_lock={}",
         fingerprint(jar.as_deref()),
         t.workers,
         t.heap_mb,
@@ -604,9 +606,10 @@ fn make_env(
         go_fingerprint(&project.root),
         java.as_deref()
             .map_or_else(|| "none".into(), tools::java_fingerprint),
-        fingerprint(rust_frontend.as_deref()),
+        fingerprint(rust_frontend.as_ref().ok().map(|p| p.as_path())),
         potoca_rust::NIGHTLY,
         project.config.rust.profile,
+        fingerprint(Some(project.root.join("Cargo.lock").as_path())),
     );
     let tlc = match (jar, java) {
         (Some(j), Some(java)) => Ok(pipeline::tlc_config(&project, j, java)),
@@ -619,6 +622,8 @@ fn make_env(
         tlc,
         tlc_fingerprint: fp,
         allow_exec,
+        trust_project_tools: trust,
+        rust_frontend: rust_frontend.map_err(|e| e.to_string()),
         conformance,
         vacuity,
     })

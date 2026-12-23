@@ -127,8 +127,15 @@ spans are dropped or `RUSTC_BOOTSTRAP` is used.
   `potoca tools install`).
 - The frontend is outside the Cargo workspace so `cargo build` of Potoca does
   not require nightly.
-- `build.rs` and proc-macro crates execute project code during extraction.
-  Extraction refuses them unless `execution.allow` / `--exec` is set.
+- `build.rs` and proc-macro crates execute project code. Extraction refuses
+  them unless `execution.allow` / `--exec` is set. A crate
+  `rust-toolchain` file and Cargo configuration that names a compiler,
+  wrapper, runner or linker are refused unless `--trust-project-tools` is
+  set. Const evaluation inside `rustc` can run a `const fn`; it cannot
+  perform I/O (docs/rust-subset.md).
+- The frontend emits IR protocol v2. Version 1 modules remain accepted by
+  the core. Rust fields use `atomic: false`; procedures leave
+  `unordered_reads` empty, because Rust specifies evaluation order.
 - Replay and conformance compile and run the crate in a temporary copy.
 - If `rustc_public` breaks on a later nightly, the pin stays until the
   frontend is ported; the ADR is revisited then.
