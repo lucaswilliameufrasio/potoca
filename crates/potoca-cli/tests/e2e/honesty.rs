@@ -142,3 +142,25 @@ fn a_tool_error_is_never_reused() {
     std::fs::write(&stored, error.to_string()).unwrap();
     assert_eq!(verify(None)["status"], "MODEL_CHECKED");
 }
+
+#[test]
+fn bad_flags_are_usage_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        &["verify", "--nope"][..],
+        &["nope"],
+        &["verify", "--format", "xml"],
+        &["verify", "--exec", "--no-exec"],
+        &["mutate"],
+        &[],
+    ] {
+        let (code, out, err) = potoca_in(dir.path().into(), args);
+        assert_eq!(code, 3, "{args:?}: {err}");
+        assert!(out.is_empty() && !err.is_empty(), "{args:?}: {out}");
+    }
+    for args in [&["--help"][..], &["--version"], &["verify", "--help"]] {
+        let (code, out, _) = potoca_in(dir.path().into(), args);
+        assert_eq!(code, 0, "{args:?}");
+        assert!(!out.is_empty(), "{args:?}");
+    }
+}
