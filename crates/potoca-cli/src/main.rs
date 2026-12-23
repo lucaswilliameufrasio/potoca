@@ -7,11 +7,13 @@
 
 mod config;
 mod conformance;
+mod discover;
 mod mutate;
 mod output;
 mod pipeline;
 mod render;
 mod replay;
+mod suggest;
 mod tools;
 
 use std::path::{Path, PathBuf};
@@ -47,6 +49,13 @@ enum Format {
     Human,
     Json,
     Sarif,
+}
+
+#[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
+enum OutputFormat {
+    #[value(alias = "text")]
+    Human,
+    Json,
 }
 
 #[derive(Args, Clone)]
@@ -99,6 +108,47 @@ enum Command {
         contracts: Vec<String>,
         #[arg(long, value_enum, default_value = "human")]
         format: Format,
+    },
+    /// Scan Go packages for stateful types worth verifying.
+    Discover {
+        /// Go package patterns to scan (default: `./...`).
+        packages: Vec<String>,
+        #[arg(long, value_enum, default_value = "human")]
+        format: OutputFormat,
+        /// Filter to candidates matching one or more categories.
+        #[arg(long = "category", value_name = "CATEGORY")]
+        categories: Vec<String>,
+        /// Only show candidates supported or partially supported by today's subset.
+        #[arg(long)]
+        supported_only: bool,
+    },
+    /// Generate an unreviewed draft contract with TLC-checked candidate invariants.
+    Suggest {
+        /// Target type: `<package>.<Type>` (e.g. `./correct/inventory.Inventory`) or `<Type>`.
+        target: String,
+        /// Go package pattern (overrides package part of TARGET when present).
+        #[arg(long, value_name = "PATTERN")]
+        package: Option<String>,
+        /// Where to write the draft file (default: `.potoca/suggestions/<slug>.draft.yaml`).
+        #[arg(short = 'o', long, value_name = "FILE")]
+        output: Option<PathBuf>,
+        #[arg(long, value_enum, default_value = "human")]
+        format: OutputFormat,
+        /// Concurrent callers in the draft model (1-8).
+        #[arg(long, default_value_t = 1)]
+        callers: u32,
+        /// Optional bound on total calls.
+        #[arg(long, value_name = "N")]
+        max_calls: Option<u32>,
+        /// Optional bound on slice and map lengths (1-32; auto-set when collections can grow).
+        #[arg(long, value_name = "N")]
+        max_len: Option<u32>,
+        /// Override the TLC timeout per check, in seconds.
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
+        /// Print the report without writing a draft file to disk.
+        #[arg(long)]
+        no_write: bool,
     },
     /// Verify contracts: extract, model check, replay counterexamples.
     Verify(RunArgs),
@@ -181,6 +231,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[derive(Debug)]
 struct Failure(u8, String);
 
 fn usage(msg: impl Into<String>) -> Failure {
@@ -218,6 +269,38 @@ fn run(cmd: Command, cwd: &Path, trust: bool) -> Result<u8, Failure> {
             Ok(0)
         }
         Command::Check { contracts, format } => check(cwd, trust, &contracts, format),
+        Command::Discover {
+            packages,
+            format,
+            categories,
+            supported_only,
+        } => run_discover(cwd, trust, &packages, format, &categories, supported_only),
+        Command::Suggest {
+            target,
+            package,
+            output,
+            format,
+            callers,
+            max_calls,
+            max_len,
+            timeout,
+            no_write,
+        } => run_suggest(
+            cwd,
+            trust,
+            suggest::SuggestOptions {
+                type_spec: target,
+                package,
+                output,
+                callers,
+                max_calls,
+                max_len,
+                no_write,
+                explicit_timeout: timeout.is_some(),
+            },
+            format,
+            timeout,
+        ),
         Command::Verify(args) => verify(cwd, trust, args, false),
         Command::ModelCheck(args) => verify(cwd, trust, args, true),
         Command::Explain { result, property } => explain(cwd, &result, property.as_deref()),
@@ -468,40 +551,93 @@ fn make_env(
     })
 }
 
+fn project_or_cwd(cwd: &Path) -> Result<Project, Failure> {
+    match config::find_project(cwd) {
+        Some(root) => config::load(&root).map_err(usage),
+        None => Ok(Project {
+            root: cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf()),
+            config: config::Config::default(),
+        }),
+    }
+}
+
+fn is_unreviewed_draft(p: &Project, path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if name.ends_with(".draft.yaml") || name.ends_with(".draft.yml") {
+        return true;
+    }
+    if let (Ok(suggestions_dir), Ok(resolved_path)) = (
+        suggest::resolve_kernel_path(&p.root.join(suggest::SUGGESTIONS_DIR)),
+        suggest::resolve_kernel_path(path),
+    ) && resolved_path.starts_with(&suggestions_dir)
+    {
+        return true;
+    }
+    if let Ok(text) = std::fs::read_to_string(path) {
+        for line in text.lines() {
+            // Only inspect top-level keys (unindented lines).
+            if line.starts_with(' ') || line.starts_with('\t') {
+                continue;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("draft:") {
+                let value = rest.split('#').next().unwrap_or("").trim();
+                if value == "true" {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Resolve contract arguments: files, names, or `./...` for all.
 fn select(p: &Project, args: &[String]) -> Result<Vec<PathBuf>, Failure> {
     let all = p.contract_files().map_err(|e| tool(e.to_string()))?;
-    if args.is_empty() || args.iter().any(|a| a == "./..." || a == "...") {
+    let selected = if args.is_empty() || args.iter().any(|a| a == "./..." || a == "...") {
         if all.is_empty() {
             return Err(usage(
                 "no contracts found (looked for *.proof.yaml in paths.contracts)",
             ));
         }
-        return Ok(all);
+        all
+    } else {
+        let mut out = Vec::new();
+        for a in args {
+            let as_path = p.root.join(a);
+            if as_path.is_file() {
+                out.push(as_path);
+                continue;
+            }
+            let cwd_path = std::env::current_dir()
+                .map(|d| d.join(a))
+                .unwrap_or_default();
+            if cwd_path.is_file() {
+                out.push(cwd_path);
+                continue;
+            }
+            match all
+                .iter()
+                .find(|f| potoca_contracts::default_name(&f.display().to_string()) == *a)
+            {
+                Some(f) => out.push(f.clone()),
+                None => return Err(usage(format!("no contract named or at {a}"))),
+            }
+        }
+        out
+    };
+    for path in &selected {
+        if is_unreviewed_draft(p, path) {
+            return Err(usage(format!(
+                "refusing to verify unreviewed draft `{}`: review it, remove `draft: true`, and save it as `.potoca/contracts/<name>.proof.yaml`",
+                p.relative(path)
+            )));
+        }
     }
-    let mut out = Vec::new();
-    for a in args {
-        let as_path = p.root.join(a);
-        if as_path.is_file() {
-            out.push(as_path);
-            continue;
-        }
-        let cwd_path = std::env::current_dir()
-            .map(|d| d.join(a))
-            .unwrap_or_default();
-        if cwd_path.is_file() {
-            out.push(cwd_path);
-            continue;
-        }
-        match all
-            .iter()
-            .find(|f| potoca_contracts::default_name(&f.display().to_string()) == *a)
-        {
-            Some(f) => out.push(f.clone()),
-            None => return Err(usage(format!("no contract named or at {a}"))),
-        }
-    }
-    Ok(out)
+    Ok(selected)
 }
 
 fn results_dir(p: &Project) -> PathBuf {
@@ -704,6 +840,78 @@ fn check(cwd: &Path, trust: bool, contracts: &[String], format: Format) -> Resul
         );
     }
     Ok(worst)
+}
+
+fn run_discover(
+    cwd: &Path,
+    trust: bool,
+    packages: &[String],
+    format: OutputFormat,
+    categories: &[String],
+    supported_only: bool,
+) -> Result<u8, Failure> {
+    for c in categories {
+        if !discover::KNOWN_CATEGORIES.contains(&c.as_str()) {
+            return Err(usage(format!(
+                "unknown category `{c}` (known: {})",
+                discover::KNOWN_CATEGORIES.join(", ")
+            )));
+        }
+    }
+    let p = project_or_cwd(cwd)?;
+    let programs = p.programs(trust).map_err(usage)?;
+    let frontend = potoca_go::locate_frontend(programs.frontend.as_deref())
+        .map(|b| potoca_go::Frontend::new(b, Duration::from_secs(p.config.go.timeout_seconds)))
+        .map_err(|e| tool(e.to_string()))?;
+    let pkgs = if packages.is_empty() {
+        vec!["./...".into()]
+    } else {
+        packages.to_vec()
+    };
+    let report = discover::run_go_discover(&frontend, &p.root, &pkgs).map_err(tool)?;
+    let report = discover::filter(report, categories, supported_only);
+    match format {
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| tool(e.to_string()))?
+            );
+        }
+        OutputFormat::Human => {
+            let st = render::Style::detect();
+            print!("{}", discover::render_human(&report, &st));
+        }
+    }
+    Ok(0)
+}
+
+fn run_suggest(
+    cwd: &Path,
+    trust: bool,
+    opts: suggest::SuggestOptions,
+    format: OutputFormat,
+    timeout: Option<u64>,
+) -> Result<u8, Failure> {
+    let p = project_or_cwd(cwd)?;
+    // Never execute analysed project code during suggest, regardless of potoca.toml.
+    let env = make_env(&p, trust, false, false, true, timeout)?;
+    let out = suggest::run(&env, &opts).map_err(|e| match e {
+        suggest::SuggestError::Usage(m) => usage(m),
+        suggest::SuggestError::Tool(m) => tool(m),
+    })?;
+    match format {
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&out.report).map_err(|e| tool(e.to_string()))?
+            );
+        }
+        OutputFormat::Human => {
+            let st = render::Style::detect();
+            print!("{}", suggest::render_human(&out.report, &st));
+        }
+    }
+    Ok(out.exit_code)
 }
 
 fn explain(cwd: &Path, which: &str, property: Option<&str>) -> Result<u8, Failure> {
@@ -943,4 +1151,48 @@ fn contracts_removed(p: &Project, commit: &str) -> Result<Vec<String>, Failure> 
         }
     }
     Ok(out.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_allows_repo_under_suggestions_ancestor_and_blocks_copied_drafts() {
+        let outer = tempfile::tempdir().unwrap();
+        let repo = outer.path().join("suggestions").join("my-service");
+        std::fs::create_dir_all(repo.join(".potoca/contracts")).unwrap();
+        let approved = repo.join(".potoca/contracts/stock.proof.yaml");
+        std::fs::write(
+            &approved,
+            "version: 1\ntarget: {language: go, package: ./x, type: T}\nactions: [A]\n",
+        )
+        .unwrap();
+        let p = Project {
+            root: repo.clone(),
+            config: config::Config::default(),
+        };
+        // Approved contract inside an ancestor folder named `suggestions` must be allowed.
+        assert_eq!(select(&p, &[]).unwrap(), vec![approved.clone()]);
+        assert_eq!(
+            select(&p, &["stock".into()]).unwrap(),
+            vec![approved.clone()]
+        );
+        assert_eq!(
+            select(&p, &[".potoca/contracts/stock.proof.yaml".into()]).unwrap(),
+            vec![approved]
+        );
+
+        // Copying a draft (even with trailing comment on `draft: true`) into `.potoca/contracts/`
+        // must be rejected via `./...`, name lookup, and explicit path.
+        let leaked = repo.join(".potoca/contracts/leaked.proof.yaml");
+        std::fs::write(
+            &leaked,
+            "draft: true # unreviewed\nversion: 1\ntarget: {language: go, package: ./x, type: T}\nactions: [A]\n",
+        )
+        .unwrap();
+        assert!(select(&p, &[]).is_err());
+        assert!(select(&p, &["leaked".into()]).is_err());
+        assert!(select(&p, &[".potoca/contracts/leaked.proof.yaml".into()]).is_err());
+    }
 }

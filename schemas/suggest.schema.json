@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/lucaswilliameufrasio/potoca/main/schemas/suggest.schema.json",
+  "title": "Potoca suggest report (`potoca suggest --format json`)",
+  "description": "Unreviewed draft contract suggestion report with TLC truth and vacuity outcomes for each candidate invariant.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format_version",
+    "draft",
+    "language",
+    "package",
+    "type",
+    "proposer",
+    "support",
+    "supported_methods",
+    "unsupported_methods",
+    "effective_actions",
+    "ineffective_actions",
+    "candidates",
+    "builtin_findings",
+    "notes",
+    "diagnostics"
+  ],
+  "properties": {
+    "format_version": { "const": 1 },
+    "draft": { "const": true, "description": "Always true: suggestions are unreviewed drafts, never approved contracts." },
+    "language": { "enum": ["go"] },
+    "package": { "type": "string", "minLength": 1 },
+    "type": { "type": "string", "minLength": 1 },
+    "proposer": { "type": "string", "minLength": 1 },
+    "support": { "enum": ["supported", "partial", "unsupported"] },
+    "draft_path": { "type": "string" },
+    "supported_methods": { "type": "array", "items": { "type": "string" } },
+    "unsupported_methods": { "type": "array", "items": { "type": "string" } },
+    "effective_actions": { "type": "array", "items": { "type": "string" } },
+    "ineffective_actions": { "type": "array", "items": { "type": "string" } },
+    "candidates": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/candidate_outcome" }
+    },
+    "builtin_findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/builtin_finding" }
+    },
+    "notes": { "type": "array", "items": { "type": "string" } },
+    "diagnostics": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/diagnostic" }
+    }
+  },
+  "$defs": {
+    "status": {
+      "enum": [
+        "PROVEN",
+        "MODEL_CHECKED",
+        "BOUNDED_VERIFIED",
+        "PROPERTY_TESTED",
+        "VIOLATED",
+        "INCONCLUSIVE",
+        "UNSUPPORTED",
+        "TIMEOUT",
+        "ERROR"
+      ]
+    },
+    "verdict": {
+      "enum": [
+        "confirmed",
+        "confirmed_bounded",
+        "does_not_hold",
+        "vacuous",
+        "vacuous_actions",
+        "vacuity_inconclusive",
+        "inconclusive",
+        "unchecked"
+      ]
+    },
+    "candidate_outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "assert", "kind", "rationale", "verdict", "status"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "assert": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "minLength": 1 },
+        "rationale": { "type": "string", "minLength": 1 },
+        "verdict": { "$ref": "#/$defs/verdict" },
+        "status": { "oneOf": [{ "$ref": "#/$defs/status" }, { "type": "null" }] },
+        "detail": { "type": "string" },
+        "counterexample_summary": { "type": "string" }
+      }
+    },
+    "builtin_finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "status", "message"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "status": { "$ref": "#/$defs/status" },
+        "message": { "type": "string", "minLength": 1 },
+        "counterexample_summary": { "type": "string" }
+      }
+    },
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "line", "column"],
+      "properties": {
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "column": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "severity", "message"],
+      "properties": {
+        "code": { "type": "string" },
+        "severity": { "type": "string" },
+        "message": { "type": "string" },
+        "location": { "$ref": "#/$defs/location" }
+      }
+    }
+  }
+}

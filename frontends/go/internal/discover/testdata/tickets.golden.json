@@ -1,0 +1,528 @@
+{
+  "format_version": 1,
+  "packages": [
+    "./..."
+  ],
+  "candidates": [
+    {
+      "language": "go",
+      "package": "./buggy/inventory",
+      "pkg_path": "github.com/lucaswilliameufrasio/potoca/examples/tickets/buggy/inventory",
+      "type": "Inventory",
+      "location": {
+        "file": "buggy/inventory/inventory.go",
+        "line": 17,
+        "column": 6
+      },
+      "category": "mutex",
+      "reason": "synchronisation field mu (sync.Mutex) used in Confirm, Expire, Refund, Reserve",
+      "matches": [
+        {
+          "category": "mutex",
+          "reason": "synchronisation field mu (sync.Mutex) used in Confirm, Expire, Refund, Reserve",
+          "fields": [
+            "mu"
+          ],
+          "methods": [
+            "Confirm",
+            "Expire",
+            "Refund",
+            "Reserve"
+          ]
+        },
+        {
+          "category": "counter_stock",
+          "reason": "stock transfer and counter fields (Available, Capacity, Refunded, Reserved, Sold) mutated in Confirm, Expire, Refund, Reserve",
+          "fields": [
+            "Available",
+            "Capacity",
+            "Refunded",
+            "Reserved",
+            "Sold"
+          ],
+          "methods": [
+            "Confirm",
+            "Expire",
+            "Refund",
+            "Reserve"
+          ]
+        }
+      ],
+      "support": "supported",
+      "supported_methods": [
+        "Confirm",
+        "Expire",
+        "Refund",
+        "Reserve"
+      ],
+      "unsupported_methods": [],
+      "support_notes": []
+    },
+    {
+      "language": "go",
+      "package": "./buggy/payment",
+      "pkg_path": "github.com/lucaswilliameufrasio/potoca/examples/tickets/buggy/payment",
+      "type": "Payment",
+      "location": {
+        "file": "buggy/payment/payment.go",
+        "line": 26,
+        "column": 6
+      },
+      "category": "state_machine",
+      "reason": "state transitions on State (payment.State with 4 enum constants) in Handle",
+      "matches": [
+        {
+          "category": "state_machine",
+          "reason": "state transitions on State (payment.State with 4 enum constants) in Handle",
+          "fields": [
+            "State"
+          ],
+          "methods": [
+            "Handle"
+          ]
+        },
+        {
+          "category": "counter_stock",
+          "reason": "stock transfer and counter fields (Balance, Captures, Refunds) mutated in Handle",
+          "fields": [
+            "Balance",
+            "Captures",
+            "Refunds"
+          ],
+          "methods": [
+            "Handle"
+          ]
+        },
+        {
+          "category": "idempotency",
+          "reason": "duplicate/stale guard and update on LastSeq in Handle",
+          "fields": [
+            "LastSeq"
+          ],
+          "methods": [
+            "Handle"
+          ]
+        },
+        {
+          "category": "money",
+          "reason": "money-like arithmetic on Balance, Captures, Refunds in Handle",
+          "fields": [
+            "Balance",
+            "Captures",
+            "Refunds"
+          ],
+          "methods": [
+            "Handle"
+          ]
+        }
+      ],
+      "support": "supported",
+      "supported_methods": [
+        "Handle"
+      ],
+      "unsupported_methods": [],
+      "support_notes": []
+    },
+    {
+      "language": "go",
+      "package": "./buggy/reservation",
+      "pkg_path": "github.com/lucaswilliameufrasio/potoca/examples/tickets/buggy/reservation",
+      "type": "Reservation",
+      "location": {
+        "file": "buggy/reservation/reservation.go",
+        "line": 28,
+        "column": 6
+      },
+      "category": "state_machine",
+      "reason": "state transitions on Status (reservation.Status with 7 enum constants) in ConfirmPayment, Expire, Hold, Refund, StartPayment, Use",
+      "matches": [
+        {
+          "category": "state_machine",
+          "reason": "state transitions on Status (reservation.Status with 7 enum constants) in ConfirmPayment, Expire, Hold, Refund, StartPayment, Use",
+          "fields": [
+            "Status"
+          ],
+          "methods": [
+            "ConfirmPayment",
+            "Expire",
+            "Hold",
+            "Refund",
+            "StartPayment",
+            "Use"
+          ]
+        },
+        {
+          "category": "counter_stock",
+          "reason": "stock transfer and counter fields (Charges, Refunds, TicketsIssued, Uses) mutated in ConfirmPayment, Refund, Use",
+          "fields": [
+            "Charges",
+            "Refunds",
+            "TicketsIssued",
+            "Uses"
+          ],
+          "methods": [
+            "ConfirmPayment",
+            "Refund",
+            "Use"
+          ]
+        },
+        {
+          "category": "time_expiry",
+          "reason": "time/expiry checks on HeldAt in Expire, Hold, StartPayment",
+          "fields": [
+            "HeldAt"
+          ],
+          "methods": [
+            "Expire",
+            "Hold",
+            "StartPayment"
+          ]
+        },
+        {
+          "category": "money",
+          "reason": "money-like arithmetic on Charges, Refunds in ConfirmPayment, Refund",
+          "fields": [
+            "Charges",
+            "Refunds"
+          ],
+          "methods": [
+            "ConfirmPayment",
+            "Refund"
+          ]
+        }
+      ],
+      "support": "supported",
+      "supported_methods": [
+        "ConfirmPayment",
+        "Expire",
+        "Hold",
+        "Refund",
+        "StartPayment",
+        "Use"
+      ],
+      "unsupported_methods": [],
+      "support_notes": []
+    },
+    {
+      "language": "go",
+      "package": "./correct/inventory",
+      "pkg_path": "github.com/lucaswilliameufrasio/potoca/examples/tickets/correct/inventory",
+      "type": "Inventory",
+      "location": {
+        "file": "correct/inventory/inventory.go",
+        "line": 19,
+        "column": 6
+      },
+      "category": "mutex",
+      "reason": "synchronisation field mu (sync.Mutex) used in Confirm, Expire, Refund, Reserve",
+      "matches": [
+        {
+          "category": "mutex",
+          "reason": "synchronisation field mu (sync.Mutex) used in Confirm, Expire, Refund, Reserve",
+          "fields": [
+            "mu"
+          ],
+          "methods": [
+            "Confirm",
+            "Expire",
+            "Refund",
+            "Reserve"
+          ]
+        },
+        {
+          "category": "counter_stock",
+          "reason": "stock transfer and counter fields (Available, Capacity, Refunded, Reserved, Sold) mutated in Confirm, Expire, Refund, Reserve",
+          "fields": [
+            "Available",
+            "Capacity",
+            "Refunded",
+            "Reserved",
+            "Sold"
+          ],
+          "methods": [
+            "Confirm",
+            "Expire",
+            "Refund",
+            "Reserve"
+          ]
+        }
+      ],
+      "support": "supported",
+      "supported_methods": [
+        "Confirm",
+        "Expire",
+        "Refund",
+        "Reserve"
+      ],
+      "unsupported_methods": [],
+      "support_notes": []
+    },
+    {
+      "language": "go",
+      "package": "./correct/payment",
+      "pkg_path": "github.com/lucaswilliameufrasio/potoca/examples/tickets/correct/payment",
+      "type": "Payment",
+      "location": {
+        "file": "correct/payment/payment.go",
+        "line": 27,
+        "column": 6
+      },
+      "category": "state_machine",
+      "reason": "state transitions on State (payment.State with 4 enum constants) in Handle",
+      "matches": [
+        {
+          "category": "state_machine",
+          "reason": "state transitions on State (payment.State with 4 enum constants) in Handle",
+          "fields": [
+            "State"
+          ],
+          "methods": [
+            "Handle"
+          ]
+        },
+        {
+          "category": "counter_stock",
+          "reason": "stock transfer and counter fields (Balance, Captures, Refunds) mutated in Handle",
+          "fields": [
+            "Balance",
+            "Captures",
+            "Refunds"
+          ],
+          "methods": [
+            "Handle"
+          ]
+        },
+        {
+          "category": "idempotency",
+          "reason": "duplicate/stale guard and update on LastSeq in Handle",
+          "fields": [
+            "LastSeq"
+          ],
+          "methods": [
+            "Handle"
+          ]
+        },
+        {
+          "category": "money",
+          "reason": "money-like arithmetic on Balance, Captures, Refunds in Handle",
+          "fields": [
+            "Balance",
+            "Captures",
+            "Refunds"
+          ],
+          "methods": [
+            "Handle"
+          ]
+        }
+      ],
+      "support": "supported",
+      "supported_methods": [
+        "Handle"
+      ],
+      "unsupported_methods": [],
+      "support_notes": []
+    },
+    {
+      "language": "go",
+      "package": "./correct/reservation",
+      "pkg_path": "github.com/lucaswilliameufrasio/potoca/examples/tickets/correct/reservation",
+      "type": "Reservation",
+      "location": {
+        "file": "correct/reservation/reservation.go",
+        "line": 29,
+        "column": 6
+      },
+      "category": "state_machine",
+      "reason": "state transitions on Status (reservation.Status with 7 enum constants) in ConfirmPayment, Expire, Hold, Refund, StartPayment, Use",
+      "matches": [
+        {
+          "category": "state_machine",
+          "reason": "state transitions on Status (reservation.Status with 7 enum constants) in ConfirmPayment, Expire, Hold, Refund, StartPayment, Use",
+          "fields": [
+            "Status"
+          ],
+          "methods": [
+            "ConfirmPayment",
+            "Expire",
+            "Hold",
+            "Refund",
+            "StartPayment",
+            "Use"
+          ]
+        },
+        {
+          "category": "counter_stock",
+          "reason": "stock transfer and counter fields (Charges, Refunds, TicketsIssued, Uses) mutated in ConfirmPayment, Refund, Use",
+          "fields": [
+            "Charges",
+            "Refunds",
+            "TicketsIssued",
+            "Uses"
+          ],
+          "methods": [
+            "ConfirmPayment",
+            "Refund",
+            "Use"
+          ]
+        },
+        {
+          "category": "time_expiry",
+          "reason": "time/expiry checks on HeldAt in Expire, Hold, StartPayment",
+          "fields": [
+            "HeldAt"
+          ],
+          "methods": [
+            "Expire",
+            "Hold",
+            "StartPayment"
+          ]
+        },
+        {
+          "category": "money",
+          "reason": "money-like arithmetic on Charges, Refunds in ConfirmPayment, Refund",
+          "fields": [
+            "Charges",
+            "Refunds"
+          ],
+          "methods": [
+            "ConfirmPayment",
+            "Refund"
+          ]
+        }
+      ],
+      "support": "supported",
+      "supported_methods": [
+        "ConfirmPayment",
+        "Expire",
+        "Hold",
+        "Refund",
+        "StartPayment",
+        "Use"
+      ],
+      "unsupported_methods": [],
+      "support_notes": []
+    },
+    {
+      "language": "go",
+      "package": "./correct/seats",
+      "pkg_path": "github.com/lucaswilliameufrasio/potoca/examples/tickets/correct/seats",
+      "type": "Map",
+      "location": {
+        "file": "correct/seats/seats.go",
+        "line": 20,
+        "column": 6
+      },
+      "category": "mutex",
+      "reason": "synchronisation field mu (sync.Mutex) used in Issue, Use",
+      "matches": [
+        {
+          "category": "mutex",
+          "reason": "synchronisation field mu (sync.Mutex) used in Issue, Use",
+          "fields": [
+            "mu"
+          ],
+          "methods": [
+            "Issue",
+            "Use"
+          ]
+        },
+        {
+          "category": "counter_stock",
+          "reason": "guarded counter/stock fields (Holder, Tickets, Used) mutated in Issue, Use",
+          "fields": [
+            "Holder",
+            "Tickets",
+            "Used"
+          ],
+          "methods": [
+            "Issue",
+            "Use"
+          ]
+        }
+      ],
+      "support": "supported",
+      "supported_methods": [
+        "Issue",
+        "Use"
+      ],
+      "unsupported_methods": [],
+      "support_notes": []
+    },
+    {
+      "language": "go",
+      "package": "./racy/inventory",
+      "pkg_path": "github.com/lucaswilliameufrasio/potoca/examples/tickets/racy/inventory",
+      "type": "Inventory",
+      "location": {
+        "file": "racy/inventory/inventory.go",
+        "line": 17,
+        "column": 6
+      },
+      "category": "counter_stock",
+      "reason": "stock transfer and counter fields (Available, Capacity, Refunded, Reserved, Sold) mutated in Confirm, Expire, Refund, Reserve",
+      "matches": [
+        {
+          "category": "counter_stock",
+          "reason": "stock transfer and counter fields (Available, Capacity, Refunded, Reserved, Sold) mutated in Confirm, Expire, Refund, Reserve",
+          "fields": [
+            "Available",
+            "Capacity",
+            "Refunded",
+            "Reserved",
+            "Sold"
+          ],
+          "methods": [
+            "Confirm",
+            "Expire",
+            "Refund",
+            "Reserve"
+          ]
+        }
+      ],
+      "support": "supported",
+      "supported_methods": [
+        "Confirm",
+        "Expire",
+        "Refund",
+        "Reserve"
+      ],
+      "unsupported_methods": [],
+      "support_notes": []
+    },
+    {
+      "language": "go",
+      "package": "./racy/seats",
+      "pkg_path": "github.com/lucaswilliameufrasio/potoca/examples/tickets/racy/seats",
+      "type": "Map",
+      "location": {
+        "file": "racy/seats/seats.go",
+        "line": 16,
+        "column": 6
+      },
+      "category": "counter_stock",
+      "reason": "guarded counter/stock fields (Holder, Tickets, Used) mutated in Issue, Use",
+      "matches": [
+        {
+          "category": "counter_stock",
+          "reason": "guarded counter/stock fields (Holder, Tickets, Used) mutated in Issue, Use",
+          "fields": [
+            "Holder",
+            "Tickets",
+            "Used"
+          ],
+          "methods": [
+            "Issue",
+            "Use"
+          ]
+        }
+      ],
+      "support": "supported",
+      "supported_methods": [
+        "Issue",
+        "Use"
+      ],
+      "unsupported_methods": [],
+      "support_notes": []
+    }
+  ]
+}

@@ -4,6 +4,8 @@
 //	potoca-go-frontend version
 //	potoca-go-frontend extract -dir DIR -package PATTERN -type NAME [-methods A,B]
 //	potoca-go-frontend mutants -dir DIR -package PATTERN -type NAME [-methods A,B]
+//	potoca-go-frontend discover -dir DIR [PATTERN...]
+//	potoca-go-frontend find-type -dir DIR -type NAME [PATTERN...]
 //
 // Exit codes: 0 success, 2 the package could not be analysed, 64 usage error.
 package main
@@ -16,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/lucaswilliameufrasio/potoca/frontends/go/internal/discover"
 	"github.com/lucaswilliameufrasio/potoca/frontends/go/internal/extract"
 	"github.com/lucaswilliameufrasio/potoca/frontends/go/internal/ir"
 	"github.com/lucaswilliameufrasio/potoca/frontends/go/internal/mutate"
@@ -48,8 +51,55 @@ func main() {
 			fail(err)
 		}
 		writeJSON(ms)
+	case "discover":
+		opts := parseDiscover()
+		rep, err := discover.Run(opts)
+		if err != nil {
+			fail(err)
+		}
+		writeJSON(rep)
+	case "find-type":
+		opts, typeName := parseFindType()
+		res, err := discover.FindTypes(opts, typeName)
+		if err != nil {
+			fail(err)
+		}
+		writeJSON(res)
 	default:
 		usage()
+	}
+}
+
+func parseFindType() (discover.Options, string) {
+	fs := flag.NewFlagSet("find-type", flag.ExitOnError)
+	dir := fs.String("dir", ".", "module directory")
+	typ := fs.String("type", "", "struct type name")
+	_ = fs.Parse(os.Args[2:])
+	if *typ == "" {
+		fmt.Fprintln(os.Stderr, "-type is required")
+		os.Exit(64)
+	}
+	abs, err := filepath.Abs(*dir)
+	if err != nil {
+		fail(err)
+	}
+	return discover.Options{
+		Dir:      abs,
+		Patterns: fs.Args(),
+	}, *typ
+}
+
+func parseDiscover() discover.Options {
+	fs := flag.NewFlagSet("discover", flag.ExitOnError)
+	dir := fs.String("dir", ".", "module directory")
+	_ = fs.Parse(os.Args[2:])
+	abs, err := filepath.Abs(*dir)
+	if err != nil {
+		fail(err)
+	}
+	return discover.Options{
+		Dir:      abs,
+		Patterns: fs.Args(),
 	}
 }
 
@@ -114,6 +164,6 @@ func fail(err error) {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: potoca-go-frontend version | extract | mutants -dir DIR -package PATTERN -type NAME [-methods A,B] [-overlay FILE]")
+	fmt.Fprintln(os.Stderr, "usage: potoca-go-frontend version | extract | mutants | discover ...")
 	os.Exit(64)
 }
