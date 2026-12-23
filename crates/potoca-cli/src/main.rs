@@ -616,6 +616,12 @@ fn verify(cwd: &Path, trust: bool, args: RunArgs, model_only: bool) -> Result<u8
                     std::fs::read_to_string(&cached)
                         .ok()
                         .and_then(|t| serde_json::from_str::<ContractResult>(&t).ok())
+                        // A replay or a differential test is something this
+                        // run was asked to do, not something to remember.
+                        .filter(|r| {
+                            let replayed = r.properties.iter().any(|x| x.replay.is_some());
+                            !allow || !(args.conformance || replayed)
+                        })
                 } else {
                     None
                 };

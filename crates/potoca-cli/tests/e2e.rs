@@ -1289,3 +1289,51 @@ fn the_ignored_setting_is_only_mentioned_when_it_is_true() {
     std::fs::write(&path, with("true")).unwrap();
     assert!(load().contains(IGNORED));
 }
+
+#[test]
+fn a_cached_result_does_not_stand_for_a_replay() {
+    if !ready() {
+        return;
+    }
+    let (dir, marker) = repository_that_wants_to_run();
+    let verify = |args: &[&str]| {
+        let all: Vec<&str> = ["verify", "--changed"]
+            .iter()
+            .chain(args)
+            .copied()
+            .collect();
+        let (_, rs) = json_in(dir.path().into(), &all);
+        let ran = marker.exists();
+        let _ = std::fs::remove_file(&marker);
+        let replay = prop(&rs[0], "Small")["replay"]["outcome"].clone();
+        (ran, replay, rs[0].clone())
+    };
+    // Each run with --exec replays, whatever is stored, and none without.
+    for (args, ran, outcome) in [
+        (&[][..], false, "not_run"),
+        (&["--exec"], true, "confirmed"),
+        (&["--exec"], true, "confirmed"),
+        (&[], false, "not_run"),
+        (&["--exec", "--conformance"], true, "confirmed"),
+        (&["--exec", "--conformance"], true, "confirmed"),
+    ] {
+        let got = verify(args);
+        assert_eq!((got.0, &got.1), (ran, &outcome.into()), "{args:?}");
+    }
+    // The same for a differential test of a contract that holds.
+    std::fs::write(
+        dir.path().join(".potoca/contracts/small.proof.yaml"),
+        COUNTER_CONTRACT,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert!(verify(&["--exec", "--conformance"]).0);
+    }
+    // Without anything to run, the stored result is as good as a new one.
+    let started = |r: &Value| r["exploration"]["duration_ms"].clone();
+    let (_, _, first) = verify(&["--exec"]);
+    let (ran, _, second) = verify(&["--exec"]);
+    assert!(!ran);
+    assert!(started(&first).is_number());
+    assert_eq!(started(&first), started(&second), "verified again");
+}
