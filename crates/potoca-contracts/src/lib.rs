@@ -59,7 +59,10 @@ pub struct TargetSpec {
 
 /// A literal value in YAML (initial state, argument domains).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(
+    untagged,
+    expecting = "expected a value; the keys of a mapping must differ even without quotes"
+)]
 pub enum Literal {
     Bool(bool),
     Int(i64),
@@ -84,30 +87,80 @@ where
         Str(String),
     }
     let entries = BTreeMap::<Key, Literal>::deserialize(d)?.into_iter();
-    let named = entries.map(|(k, v)| match k {
-        Key::Bool(b) => (b.to_string(), v),
-        Key::Int(i) => (i.to_string(), v),
-        Key::UInt(i) => (i.to_string(), v),
-        Key::Str(s) => (s, v),
-    });
-    Ok(named.collect())
+    let mut named = BTreeMap::new();
+    for (k, v) in entries {
+        let k = match k {
+            Key::Bool(b) => b.to_string(),
+            Key::Int(i) => i.to_string(),
+            Key::UInt(i) => i.to_string(),
+            Key::Str(s) => s,
+        };
+        if named.insert(k.clone(), v).is_some() {
+            return Err(serde::de::Error::custom(format!(
+                "the key {k} is given twice, with and without quotes"
+            )));
+        }
+    }
+    Ok(named)
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ActionSpec {
     Name(String),
     Full {
         name: String,
-        #[serde(default)]
         params: BTreeMap<String, DomainSpec>,
         /// Calls that do not satisfy this are not explored.
-        #[serde(default)]
         requires: Option<String>,
         /// Checked when the call returns.
-        #[serde(default)]
         ensures: Vec<InvariantSpec>,
     },
+}
+
+/// Written by hand because `untagged` would ignore unknown keys: a misspelt
+/// `ensures` must not go unnoticed.
+impl<'de> Deserialize<'de> for ActionSpec {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Full {
+            name: String,
+            #[serde(default)]
+            params: BTreeMap<String, DomainSpec>,
+            #[serde(default)]
+            requires: Option<String>,
+            #[serde(default)]
+            ensures: Vec<InvariantSpec>,
+        }
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = ActionSpec;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("the name of a method, or a mapping with `name`")
+            }
+
+            fn visit_str<E>(self, name: &str) -> Result<ActionSpec, E> {
+                Ok(ActionSpec::Name(name.into()))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<ActionSpec, A::Error> {
+                let map = serde::de::value::MapAccessDeserializer::new(map);
+                let a = Full::deserialize(map)?;
+                Ok(ActionSpec::Full {
+                    name: a.name,
+                    params: a.params,
+                    requires: a.requires,
+                    ensures: a.ensures,
+                })
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
 }
 
 impl ActionSpec {
@@ -342,11 +395,26 @@ impl Resolved {
     }
 }
 
+/// Built-in properties, as results name them.
+pub const BUILTIN_PROPERTIES: &[&str] = &[
+    "NoPanic",
+    "NoOverflow",
+    "NoDeadlock",
+    "NoLockLeak",
+    "NoDataRace",
+    "Conformance",
+];
+
 /// Invariants and postconditions share one set of names.
 fn check_name(name: &str, seen: &mut Vec<String>) -> Result<(), String> {
     if !is_identifier(name) {
         return Err(format!(
             "invariant name `{name}` must be an identifier (letters, digits, underscore)"
+        ));
+    }
+    if BUILTIN_PROPERTIES.contains(&name) {
+        return Err(format!(
+            "`{name}` is a built-in property: give the invariant another name"
         ));
     }
     if seen.iter().any(|x| x == name) {
@@ -563,7 +631,7 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
                     if lo > hi {
                         return Err(invalid(format!("{what}: empty range [{lo}, {hi}]")));
                     }
-                    if (hi - lo) as u64 >= MAX_DOMAIN as u64 {
+                    if i128::from(*hi) - i128::from(*lo) >= MAX_DOMAIN as i128 {
                         return Err(invalid(format!(
                             "{what}: range has more than {MAX_DOMAIN} values"
                         )));
@@ -824,6 +892,48 @@ invariants:
         );
         let c = parse("c.yaml", &text).map_err(|e| e.to_string())?;
         resolve("c.yaml", &c, &module()).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn unknown_keys_of_an_action_are_errors() {
+        let parsed = |action: &str| {
+            let base = "version: 1\ntarget: {language: go, package: ., type: T}\nactions:\n";
+            parse("c.yaml", &format!("{base}  - {action}\n")).map_err(|e| e.to_string())
+        };
+        assert!(parsed("Do").is_ok());
+        assert!(parsed("{ name: Do, requires: x > 0, ensures: [] }").is_ok());
+        for key in ["ensure", "require", "param", "Ensures"] {
+            let e = parsed(&format!("{{ name: Do, {key}: [] }}")).unwrap_err();
+            assert!(e.contains(key), "{e}");
+        }
+        assert!(parsed("{ ensures: [] }").is_err());
+        assert!(parsed("[Do]").is_err());
+    }
+
+    #[test]
+    fn built_in_properties_keep_their_names() {
+        let named = |name: &str| {
+            let rest = format!("invariants: [{{ name: {name}, assert: N > 0 }}]\n");
+            resolved("{}", "", &rest)
+        };
+        for name in BUILTIN_PROPERTIES {
+            assert!(named(name).unwrap_err().contains("built-in"), "{name}");
+        }
+        assert!(named("WithinBound").is_ok());
+    }
+
+    #[test]
+    fn keys_and_ranges_lose_nothing() {
+        let e = resolved("{ I: { 1: 2, '1': 3 } }", "", "").unwrap_err();
+        assert!(e.contains("must differ"), "{e}");
+        let wide = format!(
+            "version: 1\ntarget: {{ language: go, package: ., type: T }}\nactions:\n  - name: Do\n    params: {{ x: {{ range: [{}, {}] }} }}\n",
+            i64::MIN,
+            i64::MAX
+        );
+        let c = parse("c.yaml", &wide).unwrap();
+        let e = resolve("c.yaml", &c, &module()).unwrap_err().to_string();
+        assert!(e.contains("more than"), "{e}");
     }
 
     #[test]

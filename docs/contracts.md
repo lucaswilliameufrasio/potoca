@@ -72,7 +72,7 @@ assumptions:                         # recorded in every result, not checked
 | `model.callers` | no | Number of concurrent callers, 1 (default) to 8. With more than one, every interleaving of field accesses is explored. |
 | `model.max_calls` | no | Bound on the total number of calls. Results become `BOUNDED_VERIFIED`. |
 | `model.max_len` | when a slice or map can grow | Longest slice or map explored, 1 to 32. A behaviour that needs a longer one is cut there. If that happens, results become `BOUNDED_VERIFIED`; if it never does, the bound changes nothing. |
-| `invariants[]` | no | `name` (an identifier), `assert` (an expression), optional `description`. |
+| `invariants[]` | no | `name` (an identifier other than a built-in property such as `NoPanic`), `assert` (an expression), optional `description`. |
 | `checks` | no | Turn built-in properties off. Turning one off counts as weakening the contract. |
 | `assumptions` | no | Facts about the environment the verification relies on. They are listed in results. |
 
@@ -96,7 +96,7 @@ Invariants use a small, typed, side-effect-free language:
 | `+ - * / %` | Integer arithmetic, unbounded. Division truncates toward zero, and the divisor must be a non-zero literal. |
 | `== != < <= > >=` | Comparisons; strings only have `==` and `!=`. They do not chain: write `a <= b && b <= c`. |
 | `! && \|\| =>` | Logic, with `=>` for implication (lowest precedence, right-associative) |
-| `forall s in 0..NumSeats - 1: Tickets[s] <= 1` | Bounded quantifier over an inclusive integer range (`exists` too) |
+| `forall s in 0..NumSeats - 1: Tickets[s] <= 1` | Bounded quantifier over an inclusive integer range (`exists` too). It is evaluated from the lowest value up to the first that decides the result. |
 
 Expressions are checked against the extracted types before anything runs.
 Unknown names, type mismatches, comparisons of whole arrays or structs and quantifier
@@ -131,7 +131,7 @@ These expressions can also use:
 |---|---|
 | `bin` | A parameter. It hides a field of the same name. |
 | `self.limit` | Always the field |
-| `result`; `result0`, `result1`, ... | The result; with several results, each by position (`ensures` only) |
+| `result`; `result0`, `result1`, ... | The result; with several results, each by position (`ensures` only). A parameter with one of these names, or `self.x` with a parameter called `self`, is an error: rename the parameter |
 | `old(Bins[bin])` | An integer, boolean, string or error as it was when the call started (`ensures` only) |
 
 - `requires` is about the clients, so it **removes behaviours from the check**.

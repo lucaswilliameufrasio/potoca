@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 
-use crate::{ActionSpec, ContractFile, DomainSpec, Literal};
+use crate::{ActionSpec, ContractFile, DomainSpec, Literal, expr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -30,7 +30,7 @@ pub struct Change {
 
 fn domain_set(d: &DomainSpec) -> Option<BTreeSet<String>> {
     match (&d.range, &d.values) {
-        (Some([lo, hi]), None) if hi >= lo && (hi - lo) < 100_000 => {
+        (Some([lo, hi]), None) if hi >= lo && i128::from(*hi) - i128::from(*lo) < 100_000 => {
             Some((*lo..=*hi).map(|v| v.to_string()).collect())
         }
         (None, Some(vals)) => Some(vals.iter().map(lit).collect()),
@@ -50,7 +50,7 @@ fn lit(l: &Literal) -> String {
         Literal::Map(items) => {
             let parts: Vec<String> = items
                 .iter()
-                .map(|(k, v)| format!("{k}: {}", lit(v)))
+                .map(|(k, v)| format!("{}: {}", potoca_ir::text::quote(k), lit(v)))
                 .collect();
             format!("{{{}}}", parts.join(","))
         }
@@ -115,7 +115,7 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
                 Impact::Strengthening,
                 format!("action {}: precondition `{old}` removed", a.name()),
             ),
-            (Some(old), Some(new)) if normalize(old) != normalize(new) => push(
+            (Some(old), Some(new)) if !expr::same_text(old, new) => push(
                 Impact::Modified,
                 format!(
                     "action {}: precondition changed from `{old}` to `{new}`",
@@ -130,7 +130,7 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
                     Impact::Weakening,
                     format!("action {}: postcondition {} removed", a.name(), e.name),
                 ),
-                Some(n) if normalize(&n.assert) != normalize(&e.assert) => push(
+                Some(n) if !expr::same_text(&n.assert, &e.assert) => push(
                     Impact::Modified,
                     format!(
                         "action {}: postcondition {} changed from `{}` to `{}`",
@@ -152,6 +152,12 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
             }
         }
         let (pa, pb) = (params(a), params(b));
+        for p in pb.keys().filter(|p| !pa.contains_key(*p)) {
+            push(
+                Impact::Modified,
+                format!("action {}: domain of {p} added", a.name()),
+            );
+        }
         for (p, da) in &pa {
             let Some(db) = pb.get(p) else {
                 push(
@@ -185,6 +191,7 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
                         );
                     }
                 }
+                _ if (&da.range, &da.values) == (&db.range, &db.values) => {}
                 _ => push(
                     Impact::Modified,
                     format!("action {}: domain of {p} changed", a.name()),
@@ -264,7 +271,7 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
     for inv in &old.invariants {
         match new.invariants.iter().find(|n| n.name == inv.name) {
             None => push(Impact::Weakening, format!("invariant {} removed", inv.name)),
-            Some(n) if normalize(&n.assert) != normalize(&inv.assert) => push(
+            Some(n) if !expr::same_text(&n.assert, &inv.assert) => push(
                 Impact::Modified,
                 format!(
                     "invariant {} changed from `{}` to `{}`",
@@ -329,10 +336,6 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
     out
 }
 
-fn normalize(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,6 +357,26 @@ invariants:
 
     fn changes(new: &str) -> Vec<Change> {
         diff(&parse("a", BASE).unwrap(), &parse("b", new).unwrap())
+    }
+
+    #[test]
+    fn nothing_that_matters_is_normalised_away() {
+        let with = |from: &str, to: &str| {
+            assert!(BASE.contains(from));
+            BASE.replace(from, to)
+        };
+        let named = |text: &str| with("Sold <= 3", &format!("Name == \\\"{text}\\\""));
+        let between = |a: &str, b: &str| diff(&parse("a", a).unwrap(), &parse("b", b).unwrap());
+        assert_eq!(between(&named("a b"), &named("a  b")).len(), 1);
+        assert!(changes(&with("Sold <= 3", "Sold<=  3")).is_empty());
+        let wide = with("[1, 3]", &format!("[{}, {}]", i64::MIN, i64::MAX));
+        assert!(between(&wide, &wide).is_empty());
+        assert_eq!(changes(&wide).len(), 1);
+        let more = with("[1, 3] } }", "[1, 3] }, by: { values: [1] } }");
+        assert_eq!(changes(&more).len(), 1);
+        let values = |v: &str| with("range: [1, 3]", &format!("values: [{v}]"));
+        let (a, b) = (values("{a: 1, b: 2}"), values("{'a: 1,b': 2}"));
+        assert!(!between(&a, &b).is_empty());
     }
 
     #[test]

@@ -287,6 +287,15 @@ fn lex(src: &str) -> Result<Vec<(Tok, (usize, usize))>, ExprError> {
     Ok(out)
 }
 
+/// Whether two expressions differ at most in white space.
+pub fn same_text(a: &str, b: &str) -> bool {
+    let tokens = |s| lex(s).map(|t| t.into_iter().map(|(t, _)| t).collect::<Vec<_>>());
+    match (tokens(a), tokens(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
 // ---------------------------------------------------------------- parser
 
 /// Untyped syntax tree produced by the parser.
@@ -699,6 +708,10 @@ impl<'a> Names<'a> {
         {
             return Some((ExprKind::Param(name.into()), Ty::from_ir(&p.ty)));
         }
+        self.result(name)
+    }
+
+    fn result(&self, name: &str) -> Option<(ExprKind, Ty)> {
         let results = self.results.unwrap_or_default();
         let i = match (name.strip_prefix("result")?, results.len()) {
             ("", 1) => 0,
@@ -706,6 +719,15 @@ impl<'a> Names<'a> {
             _ => return None,
         };
         Some((ExprKind::Result(name.into(), i), Ty::from_ir(&results[i])))
+    }
+
+    /// Why a name of the call could be read in two ways.
+    fn ambiguous(&self, name: &str) -> Option<String> {
+        let mut params = self.params.unwrap_or_default().iter();
+        let param = params.any(|p| p.name == name);
+        (param && self.result(name).is_some()).then(|| {
+            format!("`{name}` is both a parameter and what the call returns; rename the parameter")
+        })
     }
 
     fn known(&self) -> String {
@@ -746,6 +768,16 @@ fn check(n: &Node, m: &Names, scope: &mut Vec<(String, Ty)>) -> Result<Expr, Exp
         Syn::Bool(b) => Ok(mk(ExprKind::Bool(*b), Ty::Bool)),
         Syn::Str(s) => Ok(mk(ExprKind::Str(s.clone()), Ty::Str)),
         Syn::Nil => Ok(mk(ExprKind::Nil, Ty::Error)),
+        Syn::Member(base, _)
+            if base.syn == Syn::Ident("self".into())
+                && m.of_call("self").is_some()
+                && !scope.iter().any(|(v, _)| v == "self") =>
+        {
+            err(
+                "`self` is both a parameter and the value the method is called on; rename the parameter",
+                n.span,
+            )
+        }
         Syn::Member(base, name)
             if m.params.is_some()
                 && base.syn == Syn::Ident("self".into())
@@ -849,6 +881,9 @@ fn check(n: &Node, m: &Names, scope: &mut Vec<(String, Ty)>) -> Result<Expr, Exp
             if let Some((_, ty)) = scope.iter().find(|(v, _)| v == name) {
                 return Ok(mk(ExprKind::Var(name.clone()), ty.clone()));
             }
+            if let Some(why) = m.ambiguous(name) {
+                return err(why, n.span);
+            }
             if let Some((kind, ty)) = m.of_call(name) {
                 return Ok(mk(kind, ty));
             }
@@ -858,6 +893,12 @@ fn check(n: &Node, m: &Names, scope: &mut Vec<(String, Ty)>) -> Result<Expr, Exp
                 (Some(_), Some(_)) => err(
                     format!(
                         "`{name}` is both a field and a constant of the package; rename one of them"
+                    ),
+                    n.span,
+                ),
+                (Some(_), None) if m.errors.iter().any(|e| &e.id == name) => err(
+                    format!(
+                        "`{name}` is both a field and an error of the package; rename one of them"
                     ),
                     n.span,
                 ),
@@ -1133,8 +1174,18 @@ impl std::fmt::Display for Val {
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
-#[error("{0}")]
-pub struct EvalError(pub String);
+pub enum EvalError {
+    /// The expression has no value in this state: an index is out of range.
+    #[error("{0}")]
+    NoValue(String),
+    /// It could not be evaluated, which says nothing about the state.
+    #[error("{0}")]
+    Limit(String),
+}
+
+fn overflow() -> EvalError {
+    EvalError::Limit("integer overflow in contract expression".into())
+}
 
 /// Upper bound on quantifier iterations, to keep evaluation total and cheap.
 const MAX_QUANT_RANGE: i128 = 100_000;
@@ -1252,17 +1303,17 @@ fn eval_in(
 ) -> Result<Val, EvalError> {
     let int = |v: Val| match v {
         Val::Int(i) => Ok(i),
-        other => Err(EvalError(format!("expected int, got {other}"))),
+        other => Err(EvalError::Limit(format!("expected int, got {other}"))),
     };
     let boolean = |v: Val| match v {
         Val::Bool(b) => Ok(b),
-        other => Err(EvalError(format!("expected bool, got {other}"))),
+        other => Err(EvalError::Limit(format!("expected bool, got {other}"))),
     };
     match &e.kind {
         ExprKind::Param(_) | ExprKind::Result(..) | ExprKind::Old(_) => {
             let v = slot(e).and_then(|k| st.get(&k));
             v.map(Val::from_ir)
-                .ok_or_else(|| EvalError(format!("{} has no value", render(e))))
+                .ok_or_else(|| EvalError::NoValue(format!("{} has no value", render(e))))
         }
         ExprKind::Int(i) => Ok(Val::Int(*i)),
         ExprKind::Bool(b) => Ok(Val::Bool(*b)),
@@ -1271,12 +1322,12 @@ fn eval_in(
         ExprKind::Len(x) => match eval_in(x, st, env)? {
             Val::List(items) => Ok(Val::Int(items.map_or(0, |v| v.len() as i128))),
             Val::Map(items) => Ok(Val::Int(items.map_or(0, |v| v.len() as i128))),
-            other => Err(EvalError(format!("{other} has no length"))),
+            other => Err(EvalError::Limit(format!("{other} has no length"))),
         },
         ExprKind::IsNil(x) => match eval_in(x, st, env)? {
             Val::List(items) => Ok(Val::Bool(items.is_none())),
             Val::Map(items) => Ok(Val::Bool(items.is_none())),
-            other => Err(EvalError(format!("{other} is not a slice or map"))),
+            other => Err(EvalError::Limit(format!("{other} is not a slice or map"))),
         },
         ExprKind::In(k, m) => {
             let k = eval_in(k, st, env)?;
@@ -1289,32 +1340,34 @@ fn eval_in(
             map,
             body,
         } => {
+            // Keys have no order, so the body needs a value for all of them.
             let keys = map_keys(eval_in(map, st, env)?)?;
+            let mut result = *forall;
             for k in keys {
                 env.insert(var.clone(), k);
                 let b = eval_in(body, st, env).and_then(boolean);
                 env.remove(var);
                 if b? != *forall {
-                    return Ok(Val::Bool(!*forall));
+                    result = !*forall;
                 }
             }
-            Ok(Val::Bool(*forall))
+            Ok(Val::Bool(result))
         }
         ExprKind::Member(b, name) => match eval_in(b, st, env)? {
             Val::Struct(mut fields) => fields
                 .remove(name)
-                .ok_or_else(|| EvalError(format!("no field {name}"))),
-            other => Err(EvalError(format!("{other} has no fields"))),
+                .ok_or_else(|| EvalError::Limit(format!("no field {name}"))),
+            other => Err(EvalError::Limit(format!("{other} has no fields"))),
         },
         ExprKind::Field(f) => st
             .get(f)
             .map(Val::from_ir)
-            .ok_or_else(|| EvalError(format!("state has no field {f}"))),
+            .ok_or_else(|| EvalError::Limit(format!("state has no field {f}"))),
         ExprKind::Constant(_, v) => Ok(Val::from_ir(v)),
         ExprKind::Var(v) => env
             .get(v)
             .cloned()
-            .ok_or_else(|| EvalError(format!("unbound variable {v}"))),
+            .ok_or_else(|| EvalError::Limit(format!("unbound variable {v}"))),
         ExprKind::Index(b, i) => {
             let base = eval_in(b, st, env)?;
             if let (Val::Map(items), Ty::Map(_, _, zero)) = (&base, &b.ty) {
@@ -1328,15 +1381,19 @@ fn eval_in(
                     .ok()
                     .and_then(|k| items.get(k).cloned())
                     .ok_or_else(|| {
-                        EvalError(format!(
+                        EvalError::NoValue(format!(
                             "index {idx} is out of bounds (length {})",
                             items.len()
                         ))
                     }),
-                other => Err(EvalError(format!("cannot index {other}"))),
+                other => Err(EvalError::Limit(format!("cannot index {other}"))),
             }
         }
-        ExprKind::Unary(UnaryOp::Neg, x) => Ok(Val::Int(-int(eval_in(x, st, env)?)?)),
+        ExprKind::Unary(UnaryOp::Neg, x) => {
+            let v = int(eval_in(x, st, env)?)?;
+            let negated = v.checked_neg().ok_or_else(overflow)?;
+            Ok(Val::Int(negated))
+        }
         ExprKind::Unary(UnaryOp::Not, x) => Ok(Val::Bool(!boolean(eval_in(x, st, env)?)?)),
         ExprKind::Binary(op, l, r) => {
             use BinaryOp::*;
@@ -1358,7 +1415,7 @@ fn eval_in(
                 _ => {
                     let a = int(eval_in(l, st, env)?)?;
                     let b = int(eval_in(r, st, env)?)?;
-                    let ovf = || EvalError("integer overflow in contract expression".into());
+                    let ovf = overflow;
                     Ok(match op {
                         Add => Val::Int(a.checked_add(b).ok_or_else(ovf)?),
                         Sub => Val::Int(a.checked_sub(b).ok_or_else(ovf)?),
@@ -1383,8 +1440,8 @@ fn eval_in(
         } => {
             let lo = int(eval_in(lo, st, env)?)?;
             let hi = int(eval_in(hi, st, env)?)?;
-            if hi - lo > MAX_QUANT_RANGE {
-                return Err(EvalError(format!(
+            if hi.checked_sub(lo).is_none_or(|n| n > MAX_QUANT_RANGE) {
+                return Err(EvalError::Limit(format!(
                     "quantifier range {lo}..{hi} is too large"
                 )));
             }
@@ -1414,7 +1471,7 @@ fn eval_in(
 fn map_keys(v: Val) -> Result<Vec<Val>, EvalError> {
     match v {
         Val::Map(items) => Ok(items.into_iter().flatten().map(|(k, _)| k).collect()),
-        other => Err(EvalError(format!("{other} is not a map"))),
+        other => Err(EvalError::Limit(format!("{other} is not a map"))),
     }
 }
 
@@ -2115,6 +2172,61 @@ mod tests {
                 prop_assert_eq!(q, Val::Int(a / d));
                 prop_assert_eq!(r, Val::Int(a % d));
             }
+        }
+    }
+
+    #[test]
+    fn names_with_two_meanings_are_errors() {
+        let mut m = module();
+        let param = |name: &str, ty| Param {
+            name: name.into(),
+            ty,
+        };
+        let params = [param("result", int()), param("result1", int())];
+        let with = |results: &[Type], src: &str| {
+            compile_in(src, &Names::ensures(&m, &params, results)).map(|_| ())
+        };
+        for (results, src) in [
+            (&[int()][..], "result == 1"),
+            (&[int(), int()], "result1 == 1"),
+        ] {
+            let e = with(results, src).unwrap_err();
+            assert!(e.message.contains("both a parameter"), "{e:?}");
+        }
+        assert!(with(&[], "result == Sold").is_ok());
+        assert!(with(&[int()], "result1 == Sold").is_ok());
+
+        let params = [param("self", int())];
+        let e = compile_in("self.Sold == 1", &Names::ensures(&m, &params, &[])).unwrap_err();
+        assert!(e.message.contains("both a parameter"), "{e:?}");
+
+        m.errors.push(potoca_ir::ErrorDecl {
+            id: "Sold".into(),
+            message: None,
+            span: Span::default(),
+        });
+        assert!(compile("Sold == 1", &m).is_err());
+    }
+
+    #[test]
+    fn evaluation_is_total() {
+        let m = module();
+        let mut st = BTreeMap::new();
+        let seats = [4, 5, 6].map(Value::Int).to_vec();
+        st.insert("Seats".to_string(), Value::Array(seats));
+        let run = |src: &str| eval(&compile(src, &m).unwrap(), &st);
+        // What comes after the value that decides is not needed.
+        assert_eq!(run("exists i in 0..9: Seats[i] == 6"), Ok(Val::Bool(true)));
+        assert_eq!(run("forall i in 0..9: Seats[i] == 4"), Ok(Val::Bool(false)));
+        let undefined = |r| matches!(r, Err(EvalError::NoValue(_)));
+        assert!(undefined(run("exists i in 0..9: Seats[i] == 7")));
+        assert!(undefined(run("exists i in -1..2: Seats[i] == 4")));
+        let max = i128::MAX;
+        for src in [
+            format!("forall i in -{max}..{max}: Seats[0] == i"),
+            format!("Seats[0] == -(-{max} - 1)"),
+        ] {
+            assert!(matches!(run(&src), Err(EvalError::Limit(_))), "{src}");
         }
     }
 }
