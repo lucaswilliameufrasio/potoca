@@ -6476,6 +6476,7 @@ fn rust_overflow_rustflags_match_cargo() {
 
 /// Repository `-C debug-assertions` is the value Cargo compiles with.
 /// Extraction must use that value when it disagrees with the profile.
+/// `-C overflow-checks` is set beside it so Cargo does not couple the two.
 #[test]
 fn rust_debug_assertions_rustflags_match_cargo() {
     if !ready_rust() {
@@ -6485,14 +6486,15 @@ fn rust_debug_assertions_rustflags_match_cargo() {
     let cargo = "[package]\nname = \"dbgflag\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n";
     let panic_contract = "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 0 }\nactions: [mark]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
     let value_contract = "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 0 }\nactions:\n  - name: mark\n    ensures: [{ name: R, assert: \"n == 1\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    let release_flags =
+        "[build]\nrustflags = [\"-C\", \"debug-assertions=on\", \"-C\", \"overflow-checks=off\"]\n";
+    let debug_flags =
+        "[build]\nrustflags = [\"-C\", \"debug-assertions=off\", \"-C\", \"overflow-checks=on\"]\n";
 
     let release = rust_project_files(
         &[
             ("Cargo.toml", cargo),
-            (
-                ".cargo/config.toml",
-                "[build]\nrustflags = [\"-C\", \"debug-assertions=on\"]\n",
-            ),
+            (".cargo/config.toml", release_flags),
             ("src/lib.rs", lib),
             (
                 "potoca.toml",
@@ -6507,7 +6509,7 @@ fn rust_debug_assertions_rustflags_match_cargo() {
     std::fs::write(release_probe.path().join("Cargo.toml"), cargo).unwrap();
     std::fs::write(
         release_probe.path().join(".cargo/config.toml"),
-        "[build]\nrustflags = [\"-C\", \"debug-assertions=on\"]\n",
+        release_flags,
     )
     .unwrap();
     std::fs::write(release_probe.path().join("src/lib.rs"), lib).unwrap();
@@ -6532,16 +6534,17 @@ fn rust_debug_assertions_rustflags_match_cargo() {
         assumptions.contains("debug-assertions=on"),
         "release rustflags must turn debug assertions on: {assumptions}"
     );
+    assert!(
+        assumptions.contains("overflow-checks=off"),
+        "release rustflags must keep overflow checks off: {assumptions}"
+    );
     assert_ne!(code, 0, "{}", rs[0]);
     assert_eq!(prop(&rs[0], "NoPanic")["status"], "VIOLATED", "{}", rs[0]);
 
     let debug = rust_project_files(
         &[
             ("Cargo.toml", cargo),
-            (
-                ".cargo/config.toml",
-                "[build]\nrustflags = [\"-C\", \"debug-assertions=off\"]\n",
-            ),
+            (".cargo/config.toml", debug_flags),
             ("src/lib.rs", lib),
             ("potoca.toml", "version = 1\n[rust]\nprofile = \"debug\"\n"),
         ],
@@ -6551,11 +6554,7 @@ fn rust_debug_assertions_rustflags_match_cargo() {
     std::fs::create_dir_all(debug_probe.path().join("src")).unwrap();
     std::fs::create_dir_all(debug_probe.path().join(".cargo")).unwrap();
     std::fs::write(debug_probe.path().join("Cargo.toml"), cargo).unwrap();
-    std::fs::write(
-        debug_probe.path().join(".cargo/config.toml"),
-        "[build]\nrustflags = [\"-C\", \"debug-assertions=off\"]\n",
-    )
-    .unwrap();
+    std::fs::write(debug_probe.path().join(".cargo/config.toml"), debug_flags).unwrap();
     std::fs::write(debug_probe.path().join("src/lib.rs"), lib).unwrap();
     std::fs::write(
         debug_probe.path().join("src/main.rs"),
@@ -6579,8 +6578,83 @@ fn rust_debug_assertions_rustflags_match_cargo() {
         assumptions.contains("debug-assertions=off"),
         "debug rustflags must turn debug assertions off: {assumptions}"
     );
+    assert!(
+        assumptions.contains("overflow-checks=on"),
+        "debug rustflags must keep overflow checks on: {assumptions}"
+    );
     assert_eq!(code, 0, "{}", rs[0]);
     assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+}
+
+/// `[profile.dev] debug-assertions = false` leaves overflow checks on.
+/// The model must follow that compiled behaviour.
+#[test]
+fn rust_profile_debug_assertions_off_keeps_compiled_behaviour() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = "#[derive(Default)]\npub struct Cell { pub n: i64 }\nimpl Cell {\n    pub fn mark(&mut self) { debug_assert!(false); self.n = 1; }\n    pub fn ov(&mut self) { let mut n = 255u8; if self.n != 0 { n = 1; } n += 1; self.n = n as i64; }\n}\n";
+    let cargo = "[package]\nname = \"daprof\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n[profile.dev]\ndebug-assertions = false\n";
+    let mark_contract = "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 0 }\nactions:\n  - name: mark\n    ensures: [{ name: R, assert: \"n == 1\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    let ov_contract = "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 0 }\nactions: [ov]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    let probe = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(probe.path().join("src")).unwrap();
+    std::fs::write(probe.path().join("Cargo.toml"), cargo).unwrap();
+    std::fs::write(probe.path().join("src/lib.rs"), lib).unwrap();
+    std::fs::write(
+        probe.path().join("src/main.rs"),
+        "fn main() {\n    let mark = std::panic::catch_unwind(|| { let mut s = daprof::Cell::default(); s.mark(); s.n });\n    let ov = std::panic::catch_unwind(|| { let mut s = daprof::Cell::default(); s.ov(); s.n });\n    println!(\"mark_ok={} ov_ok={}\", mark.is_ok(), ov.is_ok());\n    if let Ok(n) = mark { println!(\"mark={n}\"); }\n}\n",
+    )
+    .unwrap();
+    let compiled = Command::new("cargo")
+        .args(["run", "--offline", "--quiet"])
+        .current_dir(probe.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&compiled.stdout);
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    assert!(
+        stdout.contains("mark_ok=true ov_ok=false"),
+        "debug-assertions=false must skip the assert and keep overflow checks: {stdout}"
+    );
+    assert!(stdout.contains("mark=1"), "{stdout}");
+
+    let mark = rust_project_files(
+        &[
+            ("Cargo.toml", cargo),
+            ("src/lib.rs", lib),
+            ("potoca.toml", "version = 1\n[rust]\nprofile = \"debug\"\n"),
+        ],
+        mark_contract,
+    );
+    let (code, rs) = json_in(mark.path().into(), &["verify"]);
+    let assumptions = rs[0]["assumptions"].to_string();
+    assert!(
+        assumptions.contains("debug-assertions=off"),
+        "profile must turn debug assertions off: {assumptions}"
+    );
+    assert!(
+        assumptions.contains("overflow-checks=on"),
+        "profile must leave overflow checks on: {assumptions}"
+    );
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+
+    let ov = rust_project_files(
+        &[
+            ("Cargo.toml", cargo),
+            ("src/lib.rs", lib),
+            ("potoca.toml", "version = 1\n[rust]\nprofile = \"debug\"\n"),
+        ],
+        ov_contract,
+    );
+    let (code, rs) = json_in(ov.path().into(), &["verify"]);
+    assert_ne!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "NoPanic")["status"], "VIOLATED", "{}", rs[0]);
 }
 
 /// A package excluded from a parent workspace keeps its own profile.
@@ -6658,4 +6732,322 @@ impl Palette {
     let (code, rs) = json_in(dir.path().into(), &["verify"]);
     assert_ne!(code, 0, "{}", rs[0]);
     assert!(not_a_pass(&rs[0]["status"]), "{}", rs[0]);
+}
+
+fn rust_host_triple() -> String {
+    let out = Command::new("rustc")
+        .args(["+nightly-2026-12-02", "-vV"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if let Some(triple) = line.strip_prefix("host: ") {
+            return triple.trim().to_string();
+        }
+    }
+    panic!("nightly did not report a host triple: {text}");
+}
+
+fn potoca_in_env(dir: &std::path::Path, args: &[&str], env: &[(&str, &str)]) -> (i32, String) {
+    let mut cmd = cargo_bin_cmd!("potoca");
+    cmd.arg("-C").arg(dir).args(args);
+    let frontend = rust_frontend_bin();
+    if frontend.is_file() {
+        cmd.env("POTOCA_RUST_FRONTEND", frontend);
+    }
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    let out = cmd.output().unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+fn assert_refused(code: i32, text: &str, setting: &str, origin: &str) {
+    assert_ne!(code, 0, "{text}");
+    assert!(
+        !text.contains("BOUNDED_VERIFIED") && !text.contains("MODEL_CHECKED"),
+        "unread Cargo setting must not verify: {text}"
+    );
+    assert!(
+        text.contains(setting),
+        "diagnostic must name {setting}: {text}"
+    );
+    assert!(
+        text.contains(origin),
+        "diagnostic must name {origin}: {text}"
+    );
+}
+
+/// A list-form `[build] target` is a Cargo target. Ignoring it verifies the
+/// host program, including when the list names another target.
+#[test]
+fn rust_list_form_build_target_is_refused() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = "#[derive(Default)]\npub struct Cell { pub n: i64 }\nimpl Cell { pub fn mark(&mut self) { self.n = if cfg!(windows) { 1 } else { 2 }; } }\n";
+    let contract = "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 0 }\nactions:\n  - name: mark\n    ensures: [{ name: R, assert: \"n == 2\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    let cargo = "[package]\nname = \"listtgt\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n";
+    let dir = rust_project_files(
+        &[
+            ("Cargo.toml", cargo),
+            (
+                ".cargo/config.toml",
+                "[build]\ntarget = [\"x86_64-pc-windows-gnu\"]\n",
+            ),
+            ("src/lib.rs", lib),
+        ],
+        contract,
+    );
+    let (code, text) = potoca_in_env(dir.path(), &["verify"], &[]);
+    assert_refused(code, &text, "target", ".cargo/config.toml");
+
+    let host = rust_host_triple();
+    let host_list = format!("[build]\ntarget = [\"{host}\"]\n");
+    let allowed = rust_project_files(
+        &[
+            ("Cargo.toml", cargo),
+            (".cargo/config.toml", &host_list),
+            ("src/lib.rs", lib),
+        ],
+        contract,
+    );
+    let (code, rs) = json_in(allowed.path().into(), &["verify"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+}
+
+/// `[profile]` in a Cargo configuration file changes overflow checks and
+/// debug assertions. Potoca reads profiles from Cargo.toml only.
+#[test]
+fn rust_cargo_config_profile_is_refused() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = "#[derive(Default)]\npub struct Cell { pub n: u8 }\nimpl Cell { pub fn ov(&mut self) { self.n = 255; self.n += 1; } }\n";
+    let contract = "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 0 }\nactions: [ov]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    let cargo = "[package]\nname = \"cfgprof\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n";
+    let potoca = "version = 1\n[rust]\nprofile = \"release\"\n";
+
+    let direct = rust_project_files(
+        &[
+            ("Cargo.toml", cargo),
+            (
+                ".cargo/config.toml",
+                "[profile.release]\noverflow-checks = true\n",
+            ),
+            ("src/lib.rs", lib),
+            ("potoca.toml", potoca),
+        ],
+        contract,
+    );
+    let (code, text) = potoca_in_env(direct.path(), &["verify"], &[]);
+    assert_refused(code, &text, "profile", ".cargo/config.toml");
+
+    let included = rust_project_files(
+        &[
+            ("Cargo.toml", cargo),
+            (".cargo/config.toml", "include = [\"extra.toml\"]\n"),
+            (
+                ".cargo/extra.toml",
+                "[profile.release]\noverflow-checks = true\n",
+            ),
+            ("src/lib.rs", lib),
+            ("potoca.toml", potoca),
+        ],
+        contract,
+    );
+    let (code, text) = potoca_in_env(included.path(), &["verify", "--trust-project-tools"], &[]);
+    assert_refused(code, &text, "profile", "extra.toml");
+
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[profile.release]\noverflow-checks = true\n",
+    )
+    .unwrap();
+    let from_home = rust_project_files(
+        &[
+            ("Cargo.toml", cargo),
+            ("src/lib.rs", lib),
+            ("potoca.toml", potoca),
+        ],
+        contract,
+    );
+    let (code, text) = potoca_in_env(
+        from_home.path(),
+        &["verify"],
+        &[("CARGO_HOME", home.path().to_str().unwrap())],
+    );
+    assert_refused(code, &text, "profile", "config.toml");
+}
+
+/// Environment flags and profile variables change the compiled program.
+/// Potoca does not apply them, so a set variable is refused.
+#[test]
+fn rust_unread_cargo_environment_is_refused() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = "#[derive(Default)]\npub struct Cell { pub n: u8 }\nimpl Cell { pub fn ov(&mut self) { self.n = 255; self.n += 1; } }\n";
+    let contract = "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 0 }\nactions: [ov]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    let cargo = "[package]\nname = \"envprof\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n";
+    let dir = rust_project_files(
+        &[
+            ("Cargo.toml", cargo),
+            ("src/lib.rs", lib),
+            (
+                "potoca.toml",
+                "version = 1\n[rust]\nprofile = \"release\"\n",
+            ),
+        ],
+        contract,
+    );
+    let host = rust_host_triple();
+    let target_flags = format!(
+        "CARGO_TARGET_{}_RUSTFLAGS",
+        host.replace('-', "_").to_ascii_uppercase()
+    );
+    let cases = [
+        ("RUSTFLAGS", "-C overflow-checks=on"),
+        ("CARGO_ENCODED_RUSTFLAGS", "-C overflow-checks=on"),
+        ("CARGO_BUILD_RUSTFLAGS", "-C overflow-checks=on"),
+        (target_flags.as_str(), "-C overflow-checks=on"),
+        ("CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", "true"),
+        ("CARGO_BUILD_TARGET", "x86_64-pc-windows-gnu"),
+    ];
+    for (key, value) in cases {
+        let (code, text) = potoca_in_env(dir.path(), &["verify"], &[(key, value)]);
+        assert_refused(code, &text, key, key);
+    }
+}
+
+/// Cargo uses these variables to choose the compiler, a wrapper, the linker
+/// or the runner. Potoca does not apply them, so a set variable is refused.
+#[test]
+fn rust_unread_compiler_environment_is_refused() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = "#[derive(Default)]\npub struct Cell { pub n: i64 }\nimpl Cell { pub fn mark(&mut self) { self.n = 1; } }\n";
+    let contract = "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 0 }\nactions:\n  - name: mark\n    ensures: [{ name: R, assert: \"n == 1\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    let cargo = "[package]\nname = \"envcc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n";
+    let dir = rust_project_files(&[("Cargo.toml", cargo), ("src/lib.rs", lib)], contract);
+    let host = rust_host_triple();
+    let tuple = host.replace('-', "_").to_ascii_uppercase();
+    let linker = format!("CARGO_TARGET_{tuple}_LINKER");
+    let runner = format!("CARGO_TARGET_{tuple}_RUNNER");
+    let cases = [
+        ("RUSTC", "/no/such/rustc"),
+        ("RUSTC_WRAPPER", "/no/such/wrapper"),
+        ("RUSTC_WORKSPACE_WRAPPER", "/no/such/wrapper"),
+        ("CARGO_BUILD_RUSTC", "/no/such/rustc"),
+        ("CARGO_BUILD_RUSTC_WRAPPER", "/no/such/wrapper"),
+        ("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "/no/such/wrapper"),
+        (linker.as_str(), "/no/such/linker"),
+        (runner.as_str(), "/no/such/runner"),
+    ];
+    for (key, value) in cases {
+        let (code, text) = potoca_in_env(dir.path(), &["verify"], &[(key, value)]);
+        assert_refused(code, &text, key, key);
+    }
+}
+
+/// `-C debug-assertions` without `-C overflow-checks` also changes overflow
+/// checks, because Cargo does not pass the profile value explicitly.
+#[test]
+fn rust_debug_assertions_without_overflow_checks_is_refused() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = "#[derive(Default)]\npub struct Cell { pub n: u8 }\nimpl Cell { pub fn ov(&mut self) { self.n = 255; self.n += 1; } }\n";
+    let contract = "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 0 }\nactions: [ov]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    let cargo = "[package]\nname = \"daonly\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n";
+    let cases = [
+        (
+            "[build]\nrustflags = [\"-Cdebug-assertions=off\"]\n",
+            "version = 1\n[rust]\nprofile = \"debug\"\n",
+        ),
+        (
+            "[build]\nrustflags = [\"-C\", \"debug-assertions=on\"]\n",
+            "version = 1\n[rust]\nprofile = \"release\"\n",
+        ),
+    ];
+    for (flags, potoca) in cases {
+        let dir = rust_project_files(
+            &[
+                ("Cargo.toml", cargo),
+                (".cargo/config.toml", flags),
+                ("src/lib.rs", lib),
+                ("potoca.toml", potoca),
+            ],
+            contract,
+        );
+        let (code, text) = potoca_in_env(dir.path(), &["verify"], &[]);
+        assert_refused(code, &text, "debug-assertions", "overflow-checks");
+    }
+}
+
+/// A package profile override and `[build] profile` change the compiled
+/// flags. Neither is read from Cargo.toml or from Cargo 1.100.
+#[test]
+fn rust_unmodelled_cargo_profile_selection_is_refused() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = "#[derive(Default)]\npub struct Cell { pub n: u8 }\nimpl Cell { pub fn ov(&mut self) { self.n = 255; self.n += 1; } }\n";
+    let contract = "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 0 }\nactions: [ov]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    let package = rust_project_files(
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"pkgover\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n[profile.dev.package.pkgover]\noverflow-checks = false\n",
+            ),
+            ("src/lib.rs", lib),
+            ("potoca.toml", "version = 1\n[rust]\nprofile = \"debug\"\n"),
+        ],
+        contract,
+    );
+    let (code, text) = potoca_in_env(package.path(), &["verify"], &[]);
+    assert_refused(code, &text, "profile.dev.package", "Cargo.toml");
+
+    let build = rust_project_files(
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"bldprof\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n",
+            ),
+            (".cargo/config.toml", "[build]\nprofile = \"release\"\n"),
+            ("src/lib.rs", lib),
+            ("potoca.toml", "version = 1\n[rust]\nprofile = \"debug\"\n"),
+        ],
+        contract,
+    );
+    let (code, text) = potoca_in_env(build.path(), &["verify"], &[]);
+    assert_refused(code, &text, "profile", ".cargo/config.toml");
+
+    let env_dir = rust_project_files(
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"bldprof\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n",
+            ),
+            ("src/lib.rs", lib),
+            ("potoca.toml", "version = 1\n[rust]\nprofile = \"debug\"\n"),
+        ],
+        contract,
+    );
+    let (code, text) = potoca_in_env(
+        env_dir.path(),
+        &["verify"],
+        &[("CARGO_BUILD_PROFILE", "release")],
+    );
+    assert_refused(code, &text, "CARGO_BUILD_PROFILE", "CARGO_BUILD_PROFILE");
 }
