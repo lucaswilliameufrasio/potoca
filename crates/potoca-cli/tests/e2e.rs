@@ -247,25 +247,26 @@ fn contract_errors_are_usage_errors_not_crashes() {
     assert!(!String::from_utf8_lossy(&out.stderr).contains("panicked"));
 }
 
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    assert!(ok, "git {args:?}");
+}
+
 #[test]
 fn weakening_a_contract_is_flagged() {
-    let git = |dir: &std::path::Path, args: &[&str]| {
-        let ok = Command::new("git")
-            .current_dir(dir)
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        assert!(ok, "git {args:?}");
-    };
     if Command::new("git").arg("--version").output().is_err() {
         eprintln!("SKIPPED: git missing");
         return;
@@ -873,4 +874,57 @@ fn programs_named_by_the_repository_do_not_run() {
     std::fs::write(dir.path().join("potoca.toml"), config).unwrap();
     potoca_in(dir.path().into(), &["--trust-project-tools", "check"]);
     assert!(mark.exists());
+}
+
+#[test]
+fn a_diff_without_a_baseline_is_an_error() {
+    let dir = project(COUNTER, COUNTER_CONTRACT);
+    let d = dir.path();
+    let diff = |args: &[&str]| {
+        let all: Vec<&str> = ["contracts", "diff"].iter().chain(args).copied().collect();
+        potoca_in(d.into(), &all)
+    };
+    let (code, out, err) = diff(&[]);
+    assert_eq!(code, 3, "not a repository: {out}{err}");
+    git(d, &["init", "-q"]);
+    git(d, &["add", "."]);
+    git(d, &["commit", "-qm", "init"]);
+    assert_eq!(diff(&[]).0, 0);
+    let (code, out, err) = diff(&["--base", "nonexistent"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(!out.contains("new "), "{out}");
+    assert!(err.contains("nonexistent"), "{err}");
+
+    // New, moved out of sight, unreadable before, deleted.
+    let contracts = d.join(".potoca/contracts");
+    std::fs::copy(
+        contracts.join("small.proof.yaml"),
+        contracts.join("são.proof.yaml"),
+    )
+    .unwrap();
+    let (code, out, _) = diff(&["--strict"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("new "), "{out}");
+    git(d, &["add", "."]);
+    git(d, &["commit", "-qm", "second"]);
+    let (code, out, _) = diff(&["--strict", "small"]);
+    assert_eq!(code, 0, "an unselected contract is not deleted: {out}");
+    std::fs::write(
+        d.join("potoca.toml"),
+        "version = 1\n[paths]\ncontracts = [\"other\"]\n",
+    )
+    .unwrap();
+    let (code, out, err) = diff(&[]);
+    assert_eq!(code, 5, "{out}{err}");
+    git(d, &["checkout", "-q", "potoca.toml"]);
+    std::fs::write(contracts.join("small.proof.yaml"), "version: 1\n").unwrap();
+    git(d, &["commit", "-qam", "broken"]);
+    std::fs::write(contracts.join("small.proof.yaml"), COUNTER_CONTRACT).unwrap();
+    assert_eq!(diff(&[]).0, 0);
+    assert_eq!(diff(&["--strict"]).0, 5);
+    std::fs::remove_file(contracts.join("small.proof.yaml")).unwrap();
+    std::fs::remove_file(contracts.join("são.proof.yaml")).unwrap();
+    let (code, out, _) = diff(&[]);
+    assert_eq!(code, 5, "{out}");
+    assert!(out.contains("deleted"), "{out}");
 }

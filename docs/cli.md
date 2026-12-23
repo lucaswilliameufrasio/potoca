@@ -77,7 +77,8 @@ scanning after a human-readable run.
 
 Compares contracts with a git revision (default `HEAD`) and lists
 weakening changes. Exit 5 if any contract was weakened, or with `--strict`
-if any change could not be classified.
+if any change could not be classified. An unknown revision, or git failing,
+is an error (exit 3 or 4), never "no changes".
 
 ### `potoca mutate <contract> [--max N] [--min-score P]`
 

@@ -777,11 +777,34 @@ fn report(cwd: &Path, which: &str, format: Format) -> Result<u8, Failure> {
     Ok(exit_for(&results))
 }
 
-fn git_show(root: &Path, rev: &str, rel: &str) -> Option<String> {
-    let mut cmd = potoca_core::process::command("git");
-    cmd.arg("show").arg(format!("{rev}:./{rel}"));
-    let out = potoca_core::process::run(cmd, Duration::from_secs(30), Some(root)).ok()?;
-    out.success().then_some(out.stdout)
+/// Run git in the project. A failure is an error, never an empty answer.
+fn git(root: &Path, args: &[&str]) -> Result<String, Failure> {
+    let git =
+        potoca_core::process::which("git").ok_or_else(|| tool("`git` was not found on PATH"))?;
+    let mut cmd = potoca_core::process::command(git);
+    cmd.args(args);
+    let out = potoca_core::process::run(cmd, Duration::from_secs(30), Some(root))
+        .map_err(|e| tool(e.to_string()))?;
+    if !out.success() {
+        return Err(tool(format!(
+            "`git {}` failed: {}",
+            args.join(" "),
+            out.stderr.trim()
+        )));
+    }
+    Ok(out.stdout)
+}
+
+/// Files at `path` in a revision, relative to the project.
+fn git_files(root: &Path, commit: &str, path: &str) -> Result<Vec<String>, Failure> {
+    let out = git(root, &["ls-tree", "-z", "--name-only", commit, "--", path])?;
+    let names = out.split('\0').filter(|n| !n.is_empty());
+    Ok(names.map(str::to_string).collect())
+}
+
+fn git_show(root: &Path, commit: &str, rel: &str) -> Result<String, Failure> {
+    let object = format!("{commit}:./{rel}");
+    git(root, &["show", "--no-textconv", "--no-ext-diff", &object])
 }
 
 fn contracts_diff(
@@ -792,21 +815,43 @@ fn contracts_diff(
 ) -> Result<u8, Failure> {
     use potoca_contracts::weaken::{Impact, diff};
     let p = project(cwd)?;
-    let files = select(&p, contracts)?;
+    let commit = format!("{base}^{{commit}}");
+    let args = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &commit,
+    ];
+    let commit = git(&p.root, &args).map_err(|_| {
+        usage(format!(
+            "{base:?} is not a revision of a git repository here"
+        ))
+    })?;
+    let commit = commit.trim();
+    let removed = contracts_removed(&p, commit)?;
+    // Every contract may have been deleted: that is not a usage error.
+    let none = contracts.is_empty() && !removed.is_empty();
+    let files = match select(&p, contracts) {
+        Err(_) if none && p.contract_files().is_ok_and(|f| f.is_empty()) => Vec::new(),
+        other => other?,
+    };
     let mut weakened = false;
     let mut modified = false;
     for f in &files {
         let rel = p.relative(f);
         let new_text = std::fs::read_to_string(f).map_err(|e| tool(e.to_string()))?;
         let new = potoca_contracts::parse(&rel, &new_text).map_err(|e| usage(e.to_string()))?;
-        let Some(old_text) = git_show(&p.root, base, &rel) else {
+        if git_files(&p.root, commit, &rel)?.is_empty() {
             println!("new  {rel} (not in {base})");
             continue;
-        };
+        }
+        let old_text = git_show(&p.root, commit, &rel)?;
         let old = match potoca_contracts::parse(&rel, &old_text) {
             Ok(o) => o,
             Err(e) => {
                 println!("?    {rel}: the {base} version does not parse ({e})");
+                modified = true;
                 continue;
             }
         };
@@ -830,9 +875,9 @@ fn contracts_diff(
             println!("  {tag} {}", c.what);
         }
     }
-    for f in contracts_removed(&p, base, &files) {
+    for f in removed {
         weakened = true;
-        println!("WEAKENS contract {f} was deleted");
+        println!("WEAKENS contract {f} was deleted or moved out of paths.contracts");
     }
     if weakened || (strict && modified) {
         println!(
@@ -843,23 +888,28 @@ fn contracts_diff(
     Ok(0)
 }
 
-/// Contract files present at `base` but missing now.
-fn contracts_removed(p: &Project, base: &str, current: &[PathBuf]) -> Vec<String> {
-    let mut out = Vec::new();
-    for dir in &p.config.paths.contracts {
-        let mut cmd = potoca_core::process::command("git");
-        cmd.args(["ls-tree", "--name-only", base])
-            .arg(format!("{dir}/"));
-        let Ok(o) = potoca_core::process::run(cmd, Duration::from_secs(30), Some(&p.root)) else {
-            continue;
-        };
-        for line in o.stdout.lines() {
-            if (line.ends_with(".proof.yaml") || line.ends_with(".proof.yml"))
-                && !current.iter().any(|c| p.relative(c) == line)
+/// Contract files present at `commit` that Potoca no longer finds.
+fn contracts_removed(p: &Project, commit: &str) -> Result<Vec<String>, Failure> {
+    // The directories may have changed too.
+    let mut dirs = p.config.paths.contracts.clone();
+    if !git_files(&p.root, commit, config::CONFIG_FILE)?.is_empty() {
+        let text = git_show(&p.root, commit, config::CONFIG_FILE)?;
+        if let Ok(old) = toml::from_str::<config::Config>(&text) {
+            dirs.extend(old.paths.contracts);
+        }
+    }
+    let current = p.contract_files().map_err(|e| tool(e.to_string()))?;
+    let mut out = std::collections::BTreeSet::new();
+    for dir in &dirs {
+        for file in git_files(&p.root, commit, &format!("{}/", dir.trim_end_matches('/')))? {
+            if (file.ends_with(".proof.yaml") || file.ends_with(".proof.yml"))
+                && !current
+                    .iter()
+                    .any(|c| Path::new(&p.relative(c)) == Path::new(&file))
             {
-                out.push(line.to_string());
+                out.insert(file);
             }
         }
     }
-    out
+    Ok(out.into_iter().collect())
 }
