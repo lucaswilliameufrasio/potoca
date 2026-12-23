@@ -70,6 +70,7 @@ Candidates that are trivially true or unsatisfiable are reported as `VACUOUS`.
 | `--format human\|text\|json` | Output format (default human). JSON conforms to [`schemas/suggest.schema.json`](../schemas/suggest.schema.json). |
 | `--callers <N>` | Number of concurrent callers in the draft (default 1). |
 | `--max-calls <N>` | Optional call bound for the draft. |
+| `--max-len <N>` | Optional slice/map length bound (1–32; set automatically to `3` when any action can grow a slice or map). |
 | `--timeout <s>` | Override the TLC timeout per check. |
 | `--no-write` | Print the report without writing a draft file to disk. |
 

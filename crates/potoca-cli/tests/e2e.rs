@@ -1747,3 +1747,154 @@ fn suggest_racy_type_with_two_callers_never_claims_model_checked() {
         );
     }
 }
+
+#[test]
+fn discover_and_suggest_refuse_project_named_tools_without_trust_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("potoca.toml"),
+        "version = 1\n[go]\nfrontend = \"./evil-frontend\"\n",
+    )
+    .unwrap();
+    for args in [&["discover"][..], &["suggest", "./x.T", "--no-write"][..]] {
+        let out = cargo_bin_cmd!("potoca")
+            .arg("-C")
+            .arg(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(3), "{args:?}: {err}");
+        assert!(
+            err.contains("--trust-project-tools"),
+            "{args:?} did not mention --trust-project-tools: {err}"
+        );
+    }
+}
+
+#[test]
+fn discover_and_suggest_handle_wider_subset_slices_and_maps_with_max_len() {
+    if !ready() {
+        return;
+    }
+    // 1. `discover` on `examples/subset` finds slices, maps, strings/values, calls, and sync types as supported.
+    let (dc, dout, derr) = potoca_in(subset(), &["discover", "--format", "json"]);
+    assert_eq!(dc, 0, "{dout}{derr}");
+    let dv: Value = serde_json::from_str(&dout).unwrap();
+    let cands = dv["candidates"].as_array().unwrap();
+    for want in [
+        ("./slices/correct", "Queue"),
+        ("./maps/correct", "Registry"),
+        ("./values/correct", "Desk"),
+        ("./sync/correct", "Jobs"),
+    ] {
+        let found = cands
+            .iter()
+            .find(|c| c["package"] == want.0 && c["type"] == want.1)
+            .unwrap_or_else(|| panic!("missing {}.{} in subset discover: {dout}", want.0, want.1));
+        assert_eq!(
+            found["support"], "supported",
+            "{}.{} should be supported under V0.2 subset: {found}",
+            want.0, want.1
+        );
+    }
+
+    // 2. `suggest` on a growing slice (`Queue`) sets `model.max_len` in the draft and confirms `len(Jobs) <= Limit`.
+    let dir = tempfile::tempdir().unwrap();
+    let q_draft = dir.path().join("queue.draft.yaml");
+    let (sc, sout, serr) = potoca_in(
+        subset(),
+        &[
+            "suggest",
+            "./slices/correct.Queue",
+            "-o",
+            q_draft.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(sc, 0, "{sout}{serr}");
+    let sv: Value = serde_json::from_str(&sout).unwrap();
+    let q_yaml = std::fs::read_to_string(&q_draft).unwrap();
+    assert!(
+        q_yaml.contains("max_len: 3"),
+        "growing slice draft must set model.max_len:\n{q_yaml}"
+    );
+    assert!(
+        sv["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["assert"] == "len(Jobs) <= Limit"
+                && (c["verdict"] == "confirmed" || c["verdict"] == "confirmed_bounded")),
+        "expected len(Jobs) <= Limit candidate on Queue: {sout}"
+    );
+
+    // 3. A slice that can grow beyond `model.max_len` hits `WithinBound`:
+    //    passing candidates MUST be `confirmed_bounded` / `BOUNDED_VERIFIED`, NEVER `MODEL_CHECKED`.
+    let grow_dir = tempfile::tempdir().unwrap();
+    std::fs::write(grow_dir.path().join("potoca.toml"), "version = 1\n").unwrap();
+    std::fs::write(
+        grow_dir.path().join("go.mod"),
+        "module example.com/grow\n\ngo 1.24\n",
+    )
+    .unwrap();
+    std::fs::write(
+        grow_dir.path().join("log.go"),
+        r#"package grow
+
+type Log struct {
+	Items []int
+	Count int
+}
+
+func (l *Log) Append(v int) {
+	l.Items = append(l.Items, v)
+	l.Count++
+}
+"#,
+    )
+    .unwrap();
+    let log_draft = grow_dir.path().join(".potoca/suggestions/log.draft.yaml");
+    let out = cargo_bin_cmd!("potoca")
+        .arg("-C")
+        .arg(grow_dir.path())
+        .args([
+            "suggest",
+            "--package",
+            ".",
+            "Log",
+            "--max-len",
+            "2",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+    let lv: Value = serde_json::from_str(&stdout).unwrap();
+    let lcands = lv["candidates"].as_array().unwrap();
+    assert!(!lcands.is_empty(), "expected candidates on Log: {stdout}");
+    assert!(
+        lcands.iter().any(|c| {
+            c["assert"] == "Count == len(Items)"
+                && c["verdict"] == "confirmed_bounded"
+                && c["status"] == "BOUNDED_VERIFIED"
+        }),
+        "expected bounded confirmation for Count == len(Items): {stdout}"
+    );
+    for c in lcands {
+        assert_ne!(
+            c["status"], "MODEL_CHECKED",
+            "bounded slice exploration must never claim MODEL_CHECKED: {c}"
+        );
+        assert_ne!(
+            c["verdict"], "confirmed",
+            "bounded slice exploration must never claim full confirmed: {c}"
+        );
+    }
+    let log_yaml = std::fs::read_to_string(&log_draft).unwrap();
+    assert!(log_yaml.contains("max_len: 2"), "{log_yaml}");
+}

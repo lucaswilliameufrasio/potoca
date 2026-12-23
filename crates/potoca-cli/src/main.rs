@@ -140,6 +140,9 @@ enum Command {
         /// Optional bound on total calls.
         #[arg(long, value_name = "N")]
         max_calls: Option<u32>,
+        /// Optional bound on slice and map lengths (1-32; auto-set when collections can grow).
+        #[arg(long, value_name = "N")]
+        max_len: Option<u32>,
         /// Override the TLC timeout per check, in seconds.
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
@@ -279,6 +282,7 @@ fn run(cmd: Command, cwd: &Path, trust: bool) -> Result<u8, Failure> {
             format,
             callers,
             max_calls,
+            max_len,
             timeout,
             no_write,
         } => run_suggest(
@@ -290,6 +294,7 @@ fn run(cmd: Command, cwd: &Path, trust: bool) -> Result<u8, Failure> {
                 output,
                 callers,
                 max_calls,
+                max_len,
                 no_write,
                 explicit_timeout: timeout.is_some(),
             },

@@ -25,12 +25,14 @@ use potoca_contracts::{
 };
 use potoca_core::{Diagnostic, Status};
 use potoca_ir::{BinOp, Expr, FieldKind, InstrKind, Module, Place, Terminator, Type, Value};
+use potoca_tlaplus::PropertyKind;
+use potoca_tlaplus::codegen::{self, Witness};
 use potoca_tlaplus::tlc::{self, Outcome, TlcConfig};
-use potoca_tlaplus::{PropertyKind, codegen};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Project;
 use crate::discover;
+use crate::output;
 use crate::pipeline::{self, Env};
 use crate::render::Style;
 
@@ -38,6 +40,8 @@ pub const SUGGEST_FORMAT_VERSION: u32 = 1;
 pub const SUGGESTIONS_DIR: &str = ".potoca/suggestions";
 const INIT_CAPACITY: i64 = 3;
 const BOUNDED_FALLBACK_CALLS: u32 = 6;
+const DEFAULT_MAX_LEN: u32 = 3;
+const MAX_LEN_LIMIT: u32 = 32;
 const MAX_CANDIDATES: usize = 16;
 
 /// A candidate invariant before TLC checks it.
@@ -143,6 +147,7 @@ pub struct SuggestOptions {
     pub output: Option<PathBuf>,
     pub callers: u32,
     pub max_calls: Option<u32>,
+    pub max_len: Option<u32>,
     pub no_write: bool,
     pub explicit_timeout: bool,
 }
@@ -169,6 +174,11 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
     }
     if opts.max_calls == Some(0) {
         return Err(SuggestError::Usage("--max-calls must be at least 1".into()));
+    }
+    if opts.max_len.is_some_and(|n| n == 0 || n > MAX_LEN_LIMIT) {
+        return Err(SuggestError::Usage(format!(
+            "--max-len must be between 1 and {MAX_LEN_LIMIT}"
+        )));
     }
 
     let frontend = env
@@ -296,24 +306,39 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
     let proposed = proposer.propose(&module, &initial);
 
     let mut notes = Vec::new();
-    let has_mutex = module
+    let sync_names: Vec<&str> = module
         .state
         .fields
         .iter()
-        .any(|f| matches!(f.kind, FieldKind::Mutex));
-    if has_mutex && opts.callers == 1 {
-        let mu_names: Vec<&str> = module
-            .state
-            .fields
-            .iter()
-            .filter(|f| matches!(f.kind, FieldKind::Mutex))
-            .map(|f| f.name.as_str())
-            .collect();
+        .filter(|f| {
+            matches!(
+                f.kind,
+                FieldKind::Mutex | FieldKind::RwMutex | FieldKind::WaitGroup
+            ) || f.atomic
+        })
+        .map(|f| f.name.as_str())
+        .collect();
+    if !sync_names.is_empty() && opts.callers == 1 {
         notes.push(format!(
-            "Target has mutex field(s) ({}); draft starts with callers: 1 for fast exhaustive checking. Consider adding a concurrent contract with model.callers: 2.",
-            mu_names.join(", ")
+            "Target has synchronisation field(s) ({}); draft starts with callers: 1 for fast exhaustive checking. Consider adding a concurrent contract with model.callers: 2.",
+            sync_names.join(", ")
         ));
     }
+    let grows_collection = supported_methods.iter().any(|name| {
+        module
+            .procedure(name)
+            .is_some_and(|p| p.instrs().any(InstrKind::grows))
+    });
+    let max_len = match (opts.max_len, grows_collection) {
+        (Some(n), _) => Some(n),
+        (None, true) => {
+            notes.push(format!(
+                "Target can grow a slice or map; draft sets model.max_len: {DEFAULT_MAX_LEN} so exploration stays finite. Raise or adjust model.max_len if needed."
+            ));
+            Some(DEFAULT_MAX_LEN)
+        }
+        (None, false) => None,
+    };
     if !non_synthesizable_methods.is_empty() {
         notes.push(format!(
             "Excluded method(s) with parameters that cannot be given contract domains (for example `error`): {}.",
@@ -343,6 +368,7 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
         model: ModelSpec {
             callers: opts.callers,
             max_calls: opts.max_calls,
+            max_len,
         },
         invariants: vec![],
         checks: Checks::default(),
@@ -375,7 +401,7 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
     );
 
     let draft_path = if let Some(path) = target_path {
-        write_draft_exclusively(&path, &draft_yaml)?;
+        write_draft_exclusively(&env.project, &path, opts.output.is_none(), &draft_yaml)?;
         Some(env.project.relative(&path))
     } else {
         None
@@ -427,8 +453,10 @@ fn compute_exit_code(outcomes: &[CandidateOutcome]) -> u8 {
 
 fn param_type_supports_domain(ty: &Type) -> bool {
     match ty {
-        Type::Int { .. } | Type::Bool => true,
-        Type::Error | Type::Array { .. } => false,
+        Type::Int { .. } | Type::Bool | Type::String { .. } => true,
+        Type::Struct { fields, .. } => fields.iter().all(|f| param_type_supports_domain(&f.ty)),
+        Type::Array { elem, .. } => param_type_supports_domain(elem),
+        Type::Error | Type::Slice { .. } | Type::Map { .. } | Type::Keys { .. } => false,
     }
 }
 
@@ -627,8 +655,19 @@ fn normalize_lexical(p: &Path) -> PathBuf {
     out
 }
 
-fn write_draft_exclusively(path: &Path, content: &str) -> Result<(), SuggestError> {
-    if let Some(parent) = path.parent() {
+fn write_draft_exclusively(
+    project: &Project,
+    path: &Path,
+    default_in_project: bool,
+    content: &str,
+) -> Result<(), SuggestError> {
+    if default_in_project {
+        // Never follow symlinks when creating `.potoca/suggestions/` inside the project.
+        output::ensure_dir(&project.root, Path::new(SUGGESTIONS_DIR))
+            .map_err(SuggestError::Usage)?;
+    } else if let Some(parent) = path.parent() {
+        // Re-verify existing ancestors do not escape via symlinks.
+        validate_draft_output_path(project, path, false)?;
         std::fs::create_dir_all(parent).map_err(|e| SuggestError::Tool(e.to_string()))?;
     }
     let mut file = OpenOptions::new()
@@ -738,6 +777,10 @@ fn analyze_ir(module: &Module) -> IrSummary {
                                 sum.param_array_lens.insert((proc.name.clone(), p), len);
                             }
                         }
+                        Place::Path { field, .. } => {
+                            sum.read_fields.insert(field.clone());
+                        }
+                        Place::Elem { .. } => {}
                     },
                     InstrKind::Let { dst, value } => {
                         regs.insert(dst.clone(), RegOrigin::Expr(value.clone()));
@@ -811,6 +854,10 @@ fn analyze_ir(module: &Module) -> IrSummary {
                                 sum.array_unit_writes.insert(field.clone());
                             }
                         }
+                        Place::Path { field, .. } => {
+                            sum.written_fields.insert(field.clone());
+                        }
+                        Place::Elem { .. } => {}
                     }
                 }
             }
@@ -1258,6 +1305,28 @@ fn synthesize_actions(
         None
     };
 
+    // Collect string constants by named type (and untyped/plain string constants).
+    let mut string_consts_by_type: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut plain_string_consts: Vec<String> = Vec::new();
+    for c in &module.constants {
+        if let (Type::String { name }, Value::String(s)) = (&c.ty, &c.value) {
+            if let Some(tn) = name {
+                string_consts_by_type
+                    .entry(tn.clone())
+                    .or_default()
+                    .push(s.clone());
+            } else {
+                plain_string_consts.push(s.clone());
+            }
+        }
+    }
+    for vals in string_consts_by_type.values_mut() {
+        vals.sort();
+        vals.dedup();
+    }
+    plain_string_consts.sort();
+    plain_string_consts.dedup();
+
     let mut actions = Vec::new();
     for name in supported_methods {
         let Some(proc) = module.procedure(name) else {
@@ -1276,6 +1345,37 @@ fn synthesize_actions(
                     values: Some(vec![Literal::Bool(false), Literal::Bool(true)]),
                     clock: None,
                 },
+                Type::String { name: type_name } => {
+                    let mut vals: Vec<String> = if let Some(tn) = type_name
+                        && let Some(cs) = string_consts_by_type.get(tn)
+                        && !cs.is_empty()
+                    {
+                        cs.clone()
+                    } else if !plain_string_consts.is_empty() {
+                        plain_string_consts.clone()
+                    } else {
+                        vec!["a".into(), "b".into()]
+                    };
+                    vals.truncate(potoca_contracts::MAX_DOMAIN);
+                    DomainSpec {
+                        range: None,
+                        values: Some(vals.into_iter().map(Literal::Str).collect()),
+                        clock: None,
+                    }
+                }
+                Type::Struct { .. } => DomainSpec {
+                    range: None,
+                    values: Some(vec![Literal::Map(BTreeMap::new())]),
+                    clock: None,
+                },
+                Type::Array { len, elem } => {
+                    let zero = zero_literal(elem);
+                    DomainSpec {
+                        range: None,
+                        values: Some(vec![Literal::List(vec![zero; *len as usize])]),
+                        clock: None,
+                    }
+                }
                 Type::Int {
                     signed,
                     name: type_name,
@@ -1313,9 +1413,23 @@ fn synthesize_actions(
         actions.push(ActionSpec::Full {
             name: name.clone(),
             params,
+            requires: None,
+            ensures: vec![],
         });
     }
     actions
+}
+
+fn zero_literal(ty: &Type) -> Literal {
+    match ty {
+        Type::Bool => Literal::Bool(false),
+        Type::Int { .. } => Literal::Int(0),
+        Type::String { .. } => Literal::Str(String::new()),
+        Type::Array { len, elem } => Literal::List(vec![zero_literal(elem); *len as usize]),
+        Type::Struct { .. } | Type::Map { .. } => Literal::Map(BTreeMap::new()),
+        Type::Slice { .. } => Literal::List(Vec::new()),
+        Type::Error | Type::Keys { .. } => Literal::Int(0),
+    }
 }
 
 fn propose_from_ir(module: &Module, initial: &BTreeMap<String, Literal>) -> Vec<Candidate> {
@@ -1692,6 +1806,75 @@ fn propose_from_ir(module: &Module, initial: &BTreeMap<String, Literal>) -> Vec<
         }
     }
 
+    // 7. Bounded slice/map length candidates (e.g. `len(Jobs) <= Limit`, `Active == len(Leases)`).
+    let limit_consts: Vec<String> = module
+        .constants
+        .iter()
+        .filter_map(|c| match (&c.ty, &c.value) {
+            (Type::Int { name: None, .. }, Value::Int(v))
+                if *v > 0 && *v <= 32 && is_capacity_name(&c.name) =>
+            {
+                Some(c.name.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    let count_fields: Vec<String> = module
+        .state
+        .fields
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FieldKind::Data {
+                ty: Type::Int { name: None, .. },
+            } if arith_fields.contains(&f.name) && is_count_name(&f.name) => Some(f.name.clone()),
+            _ => None,
+        })
+        .collect();
+    for f in &module.state.fields {
+        let is_collection = matches!(
+            &f.kind,
+            FieldKind::Data {
+                ty: Type::Slice { .. } | Type::Map { .. }
+            }
+        );
+        if !is_collection {
+            continue;
+        }
+        for lim in &limit_consts {
+            out.push(Candidate {
+                name: format!("{}Within{lim}", f.name),
+                assert: format!("len({}) <= {lim}", f.name),
+                rationale: format!("Collection {} length bounded by constant {lim}.", f.name),
+                kind: "collection_bound",
+                priority: 2,
+            });
+        }
+        for cap in &read_only_caps {
+            out.push(Candidate {
+                name: format!("{}Within{cap}", f.name),
+                assert: format!("len({}) <= {cap}", f.name),
+                rationale: format!("Collection {} length bounded by field {cap}.", f.name),
+                kind: "collection_bound",
+                priority: 2,
+            });
+        }
+        for cnt in &count_fields {
+            out.push(Candidate {
+                name: format!("{cnt}MatchesLen{}", f.name),
+                assert: format!("{cnt} == len({})", f.name),
+                rationale: format!("Counter {cnt} tracks the length of {}.", f.name),
+                kind: "collection_count",
+                priority: 2,
+            });
+        }
+    }
+
+    // Sanitize all generated property names so none collide with built-in or
+    // TLA+ reserved property names.
+    for c in &mut out {
+        c.name = sanitize_property_name(&c.name);
+    }
+
     // Deterministic sort and deduplication by expression + name.
     out.sort_by(|a, b| {
         a.priority
@@ -1713,6 +1896,80 @@ fn propose_from_ir(module: &Module, initial: &BTreeMap<String, Literal>) -> Vec<
     out
 }
 
+/// Reserved property names (built-in Potoca properties, model-level names,
+/// and TLA+ keywords) that generated candidate invariants must never use.
+const RESERVED_PROPERTY_NAMES: &[&str] = &[
+    "WithinBound",
+    "Init",
+    "Next",
+    "Spec",
+    "TypeOK",
+    "View",
+    "Quiescent",
+    "Healthy",
+    "ASSUME",
+    "ASSUMPTION",
+    "AXIOM",
+    "CASE",
+    "CHOOSE",
+    "CONSTANT",
+    "CONSTANTS",
+    "DOMAIN",
+    "ELSE",
+    "ENABLED",
+    "EXCEPT",
+    "EXTENDS",
+    "FALSE",
+    "IF",
+    "IN",
+    "INSTANCE",
+    "LET",
+    "LOCAL",
+    "MODULE",
+    "OTHER",
+    "SF_",
+    "SUBSET",
+    "THEN",
+    "THEOREM",
+    "TRUE",
+    "UNCHANGED",
+    "UNION",
+    "VARIABLE",
+    "VARIABLES",
+    "WF_",
+    "WITH",
+];
+
+fn is_reserved_property_name(name: &str) -> bool {
+    potoca_contracts::BUILTIN_PROPERTIES.contains(&name)
+        || RESERVED_PROPERTY_NAMES.contains(&name)
+        || name.starts_with("WF_")
+        || name.starts_with("SF_")
+        || name.starts_with("Inv_")
+        || name.starts_with("Call_")
+        || name.starts_with("Vac_")
+        || name.starts_with("Ens_")
+        || name.starts_with("S_")
+}
+
+fn sanitize_property_name(name: &str) -> String {
+    let mut s: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if s.is_empty() || !potoca_contracts::is_identifier(&s) || is_reserved_property_name(&s) {
+        s = format!("Prop_{s}");
+    }
+    s
+}
+
+fn is_count_name(name: &str) -> bool {
+    has_token(
+        name,
+        &["active", "count", "len", "length", "size", "num", "total"],
+    )
+}
+
 // ============================================================================
 // TLC Truth and Vacuity Verification
 // ============================================================================
@@ -1721,6 +1978,9 @@ fn propose_from_ir(module: &Module, initial: &BTreeMap<String, Literal>) -> Vec<
 struct BuiltinFlags {
     raced: bool,
     unhealthy: bool,
+    /// Set when `WithinBound` (`model.max_len`) was hit during exploration,
+    /// meaning behaviours needing longer slices/maps were cut.
+    bound_cut: Option<u32>,
 }
 
 fn capped_timeout(tlc_cfg: &TlcConfig, explicit: bool, default_cap_secs: u64) -> Duration {
@@ -1728,6 +1988,19 @@ fn capped_timeout(tlc_cfg: &TlcConfig, explicit: bool, default_cap_secs: u64) ->
         tlc_cfg.timeout
     } else {
         Duration::from_secs(tlc_cfg.timeout.as_secs().min(default_cap_secs).max(1))
+    }
+}
+
+fn zero_states_outcome(cand: &Candidate) -> CandidateOutcome {
+    CandidateOutcome {
+        name: cand.name.clone(),
+        assert: cand.assert.clone(),
+        kind: cand.kind.into(),
+        rationale: cand.rationale.clone(),
+        verdict: CandidateVerdict::Inconclusive,
+        status: Some(Status::Inconclusive),
+        detail: Some("nothing was checked: TLC explored 0 distinct states".into()),
+        counterexample_summary: None,
     }
 }
 
@@ -1820,79 +2093,122 @@ fn check_candidates(
     )?;
     extra_notes.extend(vac_notes);
 
-    // 3. Fast path: run TLC once with ALL candidates + built-ins together.
-    //    If TLC returns NoError with NO pruning, every candidate holds on the
-    //    unpruned, healthy, race-free model!
+    // 3. Fast path: run TLC once with ALL candidates + built-ins + WithinBound.
+    //    If TLC returns NoError with NO pruning and distinct > 0, every candidate
+    //    holds on the unpruned, healthy, race-free model! If WithinBound is hit,
+    //    re-run without WithinBound and mark passing candidates BOUNDED_VERIFIED.
     let mut builtin_findings: Vec<BuiltinFinding> = Vec::new();
     let mut fast_cfg = tlc_cfg.clone();
     fast_cfg.timeout = capped_timeout(tlc_cfg, explicit_timeout, 20);
 
     let mut combined_builtin_violation: Option<BuiltinFinding> = None;
+    let mut bound_cut: Option<u32> = None;
+
     let combined_ok = match codegen::generate(module, &resolved_full, codegen::Options::default()) {
         Ok(model) => {
-            let names: Vec<&str> = model
+            let bound_name: Option<String> = model
+                .properties
+                .iter()
+                .find(|x| x.kind == PropertyKind::Bound)
+                .map(|x| x.tla_name.clone());
+            let mut names: Vec<&str> = model
                 .properties
                 .iter()
                 .filter(|x| !matches!(x.kind, PropertyKind::Witness(_)))
                 .map(|x| x.tla_name.as_str())
                 .collect();
-            let cfg = model.cfg(&names);
-            let dir = tmp.path().join("combined");
-            let run = tlc::run(&fast_cfg, &dir, &model.module_name, &model.tla, &cfg)
-                .map_err(|e| SuggestError::Tool(e.to_string()))?;
-            match run.outcome {
-                Outcome::NoError => {
-                    let (verdict, status, detail) = if let Some(mc) = resolved_full.max_calls {
-                        (
-                            CandidateVerdict::ConfirmedBounded,
-                            Status::BoundedVerified,
-                            format!(
-                                "confirmed by TLC up to {mc} calls ({} distinct states)",
-                                run.stats.distinct.unwrap_or(0)
-                            ),
-                        )
-                    } else {
-                        (
-                            CandidateVerdict::Confirmed,
-                            Status::ModelChecked,
-                            format!(
-                                "confirmed exhaustively by TLC ({} distinct states)",
-                                run.stats.distinct.unwrap_or(0)
-                            ),
-                        )
-                    };
-                    for cand in &valid_candidates {
-                        outcomes.insert(
-                            cand.name.clone(),
-                            CandidateOutcome {
-                                name: cand.name.clone(),
-                                assert: cand.assert.clone(),
-                                kind: cand.kind.into(),
-                                rationale: cand.rationale.clone(),
-                                verdict,
-                                status: Some(status),
-                                detail: Some(detail.clone()),
-                                counterexample_summary: None,
-                            },
-                        );
+            let mut run_idx = 0u32;
+            loop {
+                run_idx += 1;
+                let cfg = model.cfg(&names);
+                let dir = tmp.path().join(format!("combined_{run_idx}"));
+                let run = tlc::run(&fast_cfg, &dir, &model.module_name, &model.tla, &cfg)
+                    .map_err(|e| SuggestError::Tool(e.to_string()))?;
+                match run.outcome {
+                    Outcome::NoError if run.stats.distinct == Some(0) => {
+                        // A check that explored zero states checked nothing -> INCONCLUSIVE.
+                        for cand in &valid_candidates {
+                            outcomes.insert(cand.name.clone(), zero_states_outcome(cand));
+                        }
+                        break true;
                     }
-                    true
-                }
-                Outcome::Violated { invariant, trace } => {
-                    if !invariant.starts_with("Inv_") {
-                        let summary = summarize_trace(&trace, module, resolved_full.callers > 1);
-                        combined_builtin_violation = Some(BuiltinFinding {
-                            name: invariant,
-                            status: Status::Violated,
-                            message:
-                                "built-in safety property does not hold on the extracted model"
-                                    .into(),
-                            counterexample_summary: Some(summary),
-                        });
+                    Outcome::NoError => {
+                        let (base_detail, bounded) = if let Some(mc) = resolved_full.max_calls {
+                            (
+                                format!(
+                                    "confirmed by TLC up to {mc} calls ({} distinct states)",
+                                    run.stats.distinct.unwrap_or(0)
+                                ),
+                                true,
+                            )
+                        } else if let Some(ml) = bound_cut {
+                            (
+                                format!(
+                                    "confirmed by TLC up to model.max_len = {ml} ({} distinct states)",
+                                    run.stats.distinct.unwrap_or(0)
+                                ),
+                                true,
+                            )
+                        } else {
+                            (
+                                format!(
+                                    "confirmed exhaustively by TLC ({} distinct states)",
+                                    run.stats.distinct.unwrap_or(0)
+                                ),
+                                false,
+                            )
+                        };
+                        let flags = BuiltinFlags {
+                            raced: false,
+                            unhealthy: false,
+                            bound_cut,
+                        };
+                        let (verdict, status, detail) = qualify_pass(base_detail, bounded, flags);
+                        for cand in &valid_candidates {
+                            outcomes.insert(
+                                cand.name.clone(),
+                                CandidateOutcome {
+                                    name: cand.name.clone(),
+                                    assert: cand.assert.clone(),
+                                    kind: cand.kind.into(),
+                                    rationale: cand.rationale.clone(),
+                                    verdict,
+                                    status: Some(status),
+                                    detail: Some(detail.clone()),
+                                    counterexample_summary: None,
+                                },
+                            );
+                        }
+                        break true;
                     }
-                    false
+                    Outcome::Violated { invariant, .. }
+                        if bound_name.as_deref() == Some(invariant.as_str()) =>
+                    {
+                        // Behaviours needing slices/maps longer than model.max_len were cut:
+                        // not a defect, but exploration is bounded, never exhaustive.
+                        bound_cut = resolved_full.max_len;
+                        names.retain(|n| *n != invariant);
+                        if names.is_empty() {
+                            break true;
+                        }
+                    }
+                    Outcome::Violated { invariant, trace } => {
+                        if !invariant.starts_with("Inv_") {
+                            let summary =
+                                summarize_trace(&trace, module, resolved_full.callers > 1);
+                            combined_builtin_violation = Some(BuiltinFinding {
+                                name: invariant,
+                                status: Status::Violated,
+                                message:
+                                    "built-in safety property does not hold on the extracted model"
+                                        .into(),
+                                counterexample_summary: Some(summary),
+                            });
+                        }
+                        break false;
+                    }
+                    _ => break false,
                 }
-                _ => false,
             }
         }
         Err(_) => false,
@@ -1907,17 +2223,20 @@ fn check_candidates(
         probe_cfg.timeout = capped_timeout(tlc_cfg, explicit_timeout, 5);
 
         // Check built-in properties alone (no contract invariants), preserving
-        // any built-in violation already observed in the combined run.
+        // any built-in violation already observed in the combined run and
+        // checking whether `WithinBound` (`model.max_len`) was hit.
         if let Ok(resolved_base) = potoca_contracts::resolve("draft.yaml", base, module) {
-            let (bfs, b_notes) = check_builtins_only(
+            let (bfs, b_notes, hit_bound) = check_builtins_only(
                 &probe_cfg,
                 module,
                 &resolved_base,
                 &tmp.path().join("builtins"),
                 combined_builtin_violation,
+                bound_cut,
             )?;
             builtin_findings = bfs;
             extra_notes.extend(b_notes);
+            bound_cut = bound_cut.or(hit_bound);
         } else if let Some(bf) = combined_builtin_violation {
             builtin_findings.push(bf);
         }
@@ -1929,6 +2248,7 @@ fn check_candidates(
             unhealthy: builtin_findings.iter().any(|b| {
                 matches!(b.name.as_str(), "NoPanic" | "NoOverflow") && b.status == Status::Violated
             }),
+            bound_cut,
         };
 
         // If an unpruned check hits OutOfRange or Timeout on an unbounded model,
@@ -1982,6 +2302,11 @@ fn qualify_pass(
     flags: BuiltinFlags,
 ) -> (CandidateVerdict, Status, String) {
     let mut parts = vec![base_detail];
+    if let Some(ml) = flags.bound_cut {
+        parts.push(format!(
+            "bounded: behaviours needing slices or maps longer than model.max_len = {ml} were cut"
+        ));
+    }
     if flags.unhealthy {
         parts.push("conditional: checked only in healthy pre-panic/pre-overflow states".into());
     }
@@ -1996,7 +2321,7 @@ fn qualify_pass(
             parts.join("; "),
         );
     }
-    if bounded {
+    if bounded || flags.bound_cut.is_some() {
         (
             CandidateVerdict::ConfirmedBounded,
             Status::BoundedVerified,
@@ -2061,11 +2386,22 @@ fn check_one_candidate(
 
     match run_once(resolved.max_calls, "unbounded") {
         Ok(run) => match run.outcome {
+            Outcome::NoError if run.stats.distinct == Some(0) => {
+                Ok((zero_states_outcome(cand), false))
+            }
             Outcome::NoError => {
                 let (base_detail, bounded) = if let Some(mc) = resolved.max_calls {
                     (
                         format!(
                             "confirmed by TLC up to {mc} calls ({} distinct states)",
+                            run.stats.distinct.unwrap_or(0)
+                        ),
+                        true,
+                    )
+                } else if let Some(ml) = flags.bound_cut {
+                    (
+                        format!(
+                            "confirmed by TLC up to model.max_len = {ml} ({} distinct states)",
                             run.stats.distinct.unwrap_or(0)
                         ),
                         true,
@@ -2215,6 +2551,7 @@ where
                     counterexample_summary: Some(summary),
                 })
             }
+            Outcome::NoError if run.stats.distinct == Some(0) => Ok(zero_states_outcome(cand)),
             Outcome::NoError => {
                 let base_detail = format!(
                     "confirmed up to {BOUNDED_FALLBACK_CALLS} calls (unbounded check stopped: {unbounded_reason})"
@@ -2286,7 +2623,8 @@ fn check_builtins_only(
     resolved: &potoca_contracts::Resolved,
     dir: &Path,
     already_found: Option<BuiltinFinding>,
-) -> Result<(Vec<BuiltinFinding>, Vec<String>), SuggestError> {
+    mut bound_cut: Option<u32>,
+) -> Result<(Vec<BuiltinFinding>, Vec<String>, Option<u32>), SuggestError> {
     let mut findings = Vec::new();
     let mut notes = Vec::new();
     let mut seen_names = BTreeSet::new();
@@ -2306,7 +2644,7 @@ fn check_builtins_only(
         Ok(m) => m,
         Err(e) => {
             notes.push(format!("Built-in safety checks did not run: {e}"));
-            return Ok((findings, notes));
+            return Ok((findings, notes, bound_cut));
         }
     };
     let bounded_model = if resolved.max_calls.is_none() {
@@ -2322,6 +2660,27 @@ fn check_builtins_only(
     } else {
         None
     };
+
+    // Check `WithinBound` once if present and not yet known hit.
+    if bound_cut.is_none()
+        && let Some(bound_prop) = model
+            .properties
+            .iter()
+            .find(|p| p.kind == PropertyKind::Bound)
+    {
+        let bcfg = model.cfg(&[bound_prop.tla_name.as_str()]);
+        let brun = tlc::run(
+            tlc_cfg,
+            &dir.join(&bound_prop.tla_name),
+            &model.module_name,
+            &model.tla,
+            &bcfg,
+        )
+        .map_err(|e| SuggestError::Tool(e.to_string()))?;
+        if !matches!(brun.outcome, Outcome::NoError) || brun.stats.distinct == Some(0) {
+            bound_cut = resolved.max_len;
+        }
+    }
 
     let builtins: Vec<codegen::Property> = model
         .properties
@@ -2420,7 +2779,7 @@ fn check_builtins_only(
             }
         }
     }
-    Ok((findings, notes))
+    Ok((findings, notes, bound_cut))
 }
 
 fn check_action_vacuity(
@@ -2453,7 +2812,7 @@ fn check_action_vacuity(
     let mut remaining: Vec<&codegen::Property> = model
         .properties
         .iter()
-        .filter(|p| matches!(p.kind, PropertyKind::Witness(_)))
+        .filter(|p| matches!(p.kind, PropertyKind::Witness(Witness::Effective(_))))
         .collect();
     let mut effective = BTreeSet::new();
     let mut ineffective = BTreeSet::new();
@@ -2477,7 +2836,7 @@ fn check_action_vacuity(
         match run.outcome {
             Outcome::Violated { invariant, .. } => {
                 if let Some(pos) = remaining.iter().position(|w| w.tla_name == invariant) {
-                    if let PropertyKind::Witness(a) = &remaining[pos].kind {
+                    if let PropertyKind::Witness(Witness::Effective(a)) = &remaining[pos].kind {
                         effective.insert(a.clone());
                     }
                     remaining.remove(pos);
@@ -2492,7 +2851,7 @@ fn check_action_vacuity(
                 // Only when TLC exhaustively finds no witness are the remaining
                 // actions genuinely ineffective.
                 for w in remaining.drain(..) {
-                    if let PropertyKind::Witness(a) = &w.kind {
+                    if let PropertyKind::Witness(Witness::Effective(a)) = &w.kind {
                         ineffective.insert(a.clone());
                     }
                 }
@@ -2641,7 +3000,7 @@ fn render_draft_yaml(
             ActionSpec::Name(n) => {
                 let _ = writeln!(out, "  - {n}");
             }
-            ActionSpec::Full { name, params } => {
+            ActionSpec::Full { name, params, .. } => {
                 let _ = writeln!(out, "  - name: {name}");
                 if !params.is_empty() {
                     let _ = writeln!(out, "    params:");
@@ -2664,11 +3023,14 @@ fn render_draft_yaml(
         }
     }
 
-    if base.model.callers != 1 || base.model.max_calls.is_some() {
+    if base.model.callers != 1 || base.model.max_calls.is_some() || base.model.max_len.is_some() {
         let _ = writeln!(out, "model:");
         let _ = writeln!(out, "  callers: {}", base.model.callers);
         if let Some(mc) = base.model.max_calls {
             let _ = writeln!(out, "  max_calls: {mc}");
+        }
+        if let Some(ml) = base.model.max_len {
+            let _ = writeln!(out, "  max_len: {ml}");
         }
     }
 
@@ -2777,9 +3139,17 @@ fn format_literal(l: &Literal) -> String {
         Literal::Bool(b) => b.to_string(),
         Literal::Int(i) => i.to_string(),
         Literal::UInt(u) => u.to_string(),
+        Literal::Str(s) => yaml_quote(s),
         Literal::List(items) => {
             let inner: Vec<String> = items.iter().map(format_literal).collect();
             format!("[{}]", inner.join(", "))
+        }
+        Literal::Map(entries) => {
+            let inner: Vec<String> = entries
+                .iter()
+                .map(|(k, v)| format!("{}: {}", yaml_quote(k), format_literal(v)))
+                .collect();
+            format!("{{ {} }}", inner.join(", "))
         }
     }
 }
@@ -3087,9 +3457,9 @@ mod tests {
         assert!(validate_draft_output_path(&proj, &ok_path, true).is_ok());
 
         // Refuses overwriting an existing file.
-        write_draft_exclusively(&ok_path, "draft: true\n").unwrap();
+        write_draft_exclusively(&proj, &ok_path, true, "draft: true\n").unwrap();
         assert!(validate_draft_output_path(&proj, &ok_path, true).is_err());
-        assert!(write_draft_exclusively(&ok_path, "draft: true\n").is_err());
+        assert!(write_draft_exclusively(&proj, &ok_path, true, "draft: true\n").is_err());
 
         #[cfg(unix)]
         {
@@ -3238,11 +3608,59 @@ mod tests {
             BuiltinFlags {
                 raced: true,
                 unhealthy: false,
+                bound_cut: None,
             },
         );
         assert_eq!(verdict, CandidateVerdict::ConfirmedBounded);
         assert_ne!(status, Status::ModelChecked);
         assert!(detail.contains("data race"));
+
+        // Bound cut (`model.max_len`) prevents Status::ModelChecked.
+        let (b_verdict, b_status, b_detail) = qualify_pass(
+            "ok".into(),
+            false,
+            BuiltinFlags {
+                raced: false,
+                unhealthy: false,
+                bound_cut: Some(3),
+            },
+        );
+        assert_eq!(b_verdict, CandidateVerdict::ConfirmedBounded);
+        assert_eq!(b_status, Status::BoundedVerified);
+        assert!(b_detail.contains("model.max_len = 3"));
+
+        // Reserved property names are sanitized away from built-in / TLA+ names.
+        for bad in [
+            "NoPanic",
+            "NoOverflow",
+            "WithinBound",
+            "Init",
+            "Next",
+            "CASE",
+            "WF_foo",
+            "SF_bar",
+            "Inv_x",
+            "Call_1",
+            "Vac_act",
+            "Ens_ok",
+            "S_0",
+        ] {
+            let safe = sanitize_property_name(bad);
+            assert_ne!(safe, bad, "reserved name `{bad}` must be renamed");
+            assert!(!is_reserved_property_name(&safe));
+            assert!(potoca_contracts::is_identifier(&safe));
+        }
+
+        // Zero-states check is INCONCLUSIVE, never a pass.
+        let z = zero_states_outcome(&Candidate {
+            name: "P".into(),
+            assert: "X >= 0".into(),
+            rationale: "r".into(),
+            kind: "non_negative",
+            priority: 1,
+        });
+        assert_eq!(z.verdict, CandidateVerdict::Inconclusive);
+        assert_eq!(z.status, Some(Status::Inconclusive));
     }
 
     #[test]
