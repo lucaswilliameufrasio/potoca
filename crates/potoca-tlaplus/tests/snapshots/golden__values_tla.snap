@@ -25,7 +25,7 @@ ClampNonNeg(x) == IF x < 0 THEN 0 ELSE x
 WrapErr(id, e) == IF e = "nil" THEN id ELSE id \o " <- " \o e
 ErrIs(e, t) == e = t \/ (t # "nil" /\ Len(e) >= Len(t) + 4 /\ SubSeq(e, Len(e) - Len(t) - 3, Len(e)) = " <- " \o t)
 NoFault == [c |-> 0, msg |-> "", file |-> "", line |-> 0]
-Idle == [proc |-> "idle", pc |-> "", r |-> [z_ |-> 0]]
+Idle == [proc |-> "<idle>", pc |-> "", r |-> [z_ |-> 0]]
 
 Init ==
     /\ st = [Quota |-> [Max |-> 2, Tier |-> "s:\\u{e9}", Used |-> 0], Rejected |-> 0, Sold |-> 0, Status |-> "s:open"]
@@ -38,7 +38,7 @@ Init ==
     /\ last = [c |-> 0, ev |-> "init", act |-> "", args |-> <<>>, ret |-> <<>>, file |-> "", line |-> 0, chg |-> FALSE]
 
 Call_Place(c, a_n) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Place", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, p_n |-> a_n, l0 |-> "nil", l1 |-> [Max |-> 0, Tier |-> "s:", Used |-> 0], t4 |-> "nil", t5 |-> "nil", t6 |-> FALSE, t14 |-> 0, t15 |-> FALSE, t9 |-> 0, t10 |-> 0, t12 |-> "nil", t7 |-> "nil", c1_t1 |-> "s:", c1_t2 |-> FALSE, c1_t3 |-> "nil", c1_t10 |-> "nil", c1_t12 |-> [Max |-> 0, Tier |-> "s:", Used |-> 0], c1_t13 |-> 0, c1_t14 |-> FALSE, c1_t17 |-> "s:", c1_t18 |-> "nil", c1_t27 |-> "nil", c1_t30 |-> 0, c1_t31 |-> 0, c1_t34 |-> 0, c1_t35 |-> 0, c1_t12_0 |-> "s:", c1_t12_1 |-> 0, c1_t12_2 |-> 0, c2_t2 |-> 0, c2_t4 |-> 0, c2_t5 |-> 0]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -135,7 +135,7 @@ S_Place_b3s1(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b3s2"] /\ locks' = locks /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Place", args |-> <<>>, ret |-> <<>>, file |-> "values/buggy/desk.go", line |-> 47, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "values/buggy/desk.go", line |-> 47] /\ last' = [c |-> c, ev |-> "panic", act |-> "Place", args |-> <<>>, ret |-> <<>>, file |-> "values/buggy/desk.go", line |-> 47, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "values/buggy/desk.go", line |-> 47] /\ last' = [c |-> c, ev |-> "panic", act |-> "Place", args |-> <<>>, ret |-> <<>>, file |-> "values/buggy/desk.go", line |-> 47, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Place", args |-> <<>>, ret |-> <<>>, file |-> "values/buggy/desk.go", line |-> 47, chg |-> FALSE]
 
 S_Place_b3s2(c) ==
@@ -310,7 +310,7 @@ S_Place_b9s0(c) ==
        /\ (IF r2.t6 THEN (fr' = [fr EXCEPT ![c].pc = "b4s0", ![c].r = r2] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Place", args |-> <<>>, ret |-> <<>>, file |-> "values/buggy/desk.go", line |-> 44, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b3s0", ![c].r = r2] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Place", args |-> <<>>, ret |-> <<>>, file |-> "values/buggy/desk.go", line |-> 44, chg |-> FALSE]))
 
 Call_SetQuota(c, a_tier, a_max) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "SetQuota", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, p_tier |-> a_tier, p_max |-> a_max, l0 |-> [Max |-> 0, Tier |-> "s:", Used |-> 0], l1 |-> [Max |-> 0, Tier |-> "s:", Used |-> 0], t7 |-> [Max |-> 0, Tier |-> "s:", Used |-> 0], t9 |-> 0, t12 |-> 0, t13 |-> FALSE, t16 |-> 0, t18 |-> [Max |-> 0, Tier |-> "s:", Used |-> 0]]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -426,7 +426,7 @@ S_SetQuota_b3s3(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b3s4"] /\ locks' = locks /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "SetQuota", args |-> <<>>, ret |-> <<>>, file |-> "values/buggy/desk.go", line |-> 71, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "values/buggy/desk.go", line |-> 71] /\ last' = [c |-> c, ev |-> "panic", act |-> "SetQuota", args |-> <<>>, ret |-> <<>>, file |-> "values/buggy/desk.go", line |-> 71, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "values/buggy/desk.go", line |-> 71] /\ last' = [c |-> c, ev |-> "panic", act |-> "SetQuota", args |-> <<>>, ret |-> <<>>, file |-> "values/buggy/desk.go", line |-> 71, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "SetQuota", args |-> <<>>, ret |-> <<>>, file |-> "values/buggy/desk.go", line |-> 71, chg |-> FALSE]
 
 S_SetQuota_b3s4(c) ==
@@ -442,7 +442,7 @@ S_SetQuota_b3s4(c) ==
        /\ ((fr' = [fr EXCEPT ![c] = Idle] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "return", act |-> "SetQuota", args |-> <<>>, ret |-> <<>>, file |-> "values/buggy/desk.go", line |-> 71, chg |-> FALSE]))
 
 Call_Snapshot(c) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Snapshot", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, t1 |-> [Max |-> 0, Tier |-> "s:", Used |-> 0], t1_0 |-> "s:", t1_1 |-> 0, t1_2 |-> 0]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -527,9 +527,9 @@ Next ==
         \/ S_Snapshot_b0s1(c)
         \/ S_Snapshot_b0s2(c)
 
-Quiescent == \A c \in Callers : fr[c].proc = "idle"
+Quiescent == \A c \in Callers : fr[c].proc = "<idle>"
 Healthy == pnc.c = 0 /\ ovf.c = 0
-Busy(c) == fr[c].proc \notin {"idle", "panicked"}
+Busy(c) == fr[c].proc \notin {"<idle>", "<panicked>"}
 Blocked(c) ==
     \/ (fr[c].proc = "Place" /\ fr[c].pc = "b0s0" /\ locks.mu # 0)
     \/ (fr[c].proc = "SetQuota" /\ fr[c].pc = "b0s0" /\ locks.mu # 0)

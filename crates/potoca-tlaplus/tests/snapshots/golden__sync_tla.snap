@@ -25,7 +25,7 @@ ClampNonNeg(x) == IF x < 0 THEN 0 ELSE x
 \* for writing, and the number of readers.
 RwFree == [w |-> 0, h |-> FALSE, r |-> 0]
 NoFault == [c |-> 0, msg |-> "", file |-> "", line |-> 0]
-Idle == [proc |-> "idle", pc |-> "", r |-> [z_ |-> 0]]
+Idle == [proc |-> "<idle>", pc |-> "", r |-> [z_ |-> 0]]
 
 Init ==
     /\ st = [Active |-> 0, Torn |-> FALSE, Value |-> 0, Version |-> 0]
@@ -38,7 +38,7 @@ Init ==
     /\ last = [c |-> 0, ev |-> "init", act |-> "", args |-> <<>>, ret |-> <<>>, file |-> "", line |-> 0, chg |-> FALSE]
 
 Call_Set(c, a_v) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Set", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, p_v |-> a_v]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -94,7 +94,7 @@ S_Set_b0s3(c) ==
        /\ st' = nst
        /\ locks' = [locks EXCEPT !.mu.r = ClampNonNeg(@ - 1)]
        /\ ovf' = ovf
-       /\ (IF locks.mu.r = 0 THEN (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: RUnlock of unlocked RWMutex", file |-> "sync/buggy/cache.go", line |-> 22] /\ last' = [c |-> c, ev |-> "panic", act |-> "Set", args |-> <<>>, ret |-> <<>>, file |-> "sync/buggy/cache.go", line |-> 22, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b0s4", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Set", args |-> <<>>, ret |-> <<>>, file |-> "sync/buggy/cache.go", line |-> 22, chg |-> FALSE]))
+       /\ (IF locks.mu.r = 0 THEN (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: RUnlock of unlocked RWMutex", file |-> "sync/buggy/cache.go", line |-> 22] /\ last' = [c |-> c, ev |-> "panic", act |-> "Set", args |-> <<>>, ret |-> <<>>, file |-> "sync/buggy/cache.go", line |-> 22, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b0s4", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Set", args |-> <<>>, ret |-> <<>>, file |-> "sync/buggy/cache.go", line |-> 22, chg |-> FALSE]))
 
 S_Set_b0s4(c) ==
     /\ fr[c].proc = "Set"
@@ -121,7 +121,7 @@ S_Set_b1s0(c) ==
        /\ ((fr' = [fr EXCEPT ![c] = Idle] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "return", act |-> "Set", args |-> <<>>, ret |-> <<>>, file |-> "sync/buggy/cache.go", line |-> 24, chg |-> FALSE]))
 
 Call_Get(c) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Get", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, l0 |-> 0, t5 |-> 0, t7 |-> 0, t8 |-> FALSE, t13 |-> 0, t14 |-> 0, t9 |-> 0, x1 |-> FALSE]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -219,7 +219,7 @@ S_Get_b3s1(c) ==
        /\ st' = nst
        /\ locks' = [locks EXCEPT !.mu.r = ClampNonNeg(@ - 1)]
        /\ ovf' = ovf
-       /\ (IF locks.mu.r = 0 THEN (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: RUnlock of unlocked RWMutex", file |-> "sync/buggy/cache.go", line |-> 30] /\ last' = [c |-> c, ev |-> "panic", act |-> "Get", args |-> <<>>, ret |-> <<>>, file |-> "sync/buggy/cache.go", line |-> 30, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b3s2", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Get", args |-> <<>>, ret |-> <<>>, file |-> "sync/buggy/cache.go", line |-> 30, chg |-> FALSE]))
+       /\ (IF locks.mu.r = 0 THEN (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: RUnlock of unlocked RWMutex", file |-> "sync/buggy/cache.go", line |-> 30] /\ last' = [c |-> c, ev |-> "panic", act |-> "Get", args |-> <<>>, ret |-> <<>>, file |-> "sync/buggy/cache.go", line |-> 30, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b3s2", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Get", args |-> <<>>, ret |-> <<>>, file |-> "sync/buggy/cache.go", line |-> 30, chg |-> FALSE]))
 
 S_Get_b3s2(c) ==
     /\ fr[c].proc = "Get"
@@ -235,7 +235,7 @@ S_Get_b3s2(c) ==
        /\ ((fr' = [fr EXCEPT ![c] = Idle] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "return", act |-> "Get", args |-> <<>>, ret |-> <<r1.t14>>, file |-> "sync/buggy/cache.go", line |-> 34, chg |-> FALSE]))
 
 Call_Enter(c) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Enter", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, t1 |-> 0, t2 |-> FALSE, x1 |-> 0]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -282,7 +282,7 @@ S_Enter_b2s0(c) ==
        /\ ((fr' = [fr EXCEPT ![c] = Idle] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "return", act |-> "Enter", args |-> <<>>, ret |-> <<TRUE>>, file |-> "sync/buggy/cache.go", line |-> 43, chg |-> FALSE]))
 
 Call_Reset(c) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Reset", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -351,7 +351,7 @@ S_Reset_b0s4(c) ==
        /\ st' = nst
        /\ locks' = [locks EXCEPT !.mu = RwFree]
        /\ ovf' = ovf
-       /\ (IF ~locks.mu.h THEN (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: Unlock of unlocked RWMutex", file |-> "sync/buggy/cache.go", line |-> 55] /\ last' = [c |-> c, ev |-> "panic", act |-> "Reset", args |-> <<>>, ret |-> <<>>, file |-> "sync/buggy/cache.go", line |-> 55, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b0s5", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Reset", args |-> <<>>, ret |-> <<>>, file |-> "sync/buggy/cache.go", line |-> 55, chg |-> FALSE]))
+       /\ (IF ~locks.mu.h THEN (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: Unlock of unlocked RWMutex", file |-> "sync/buggy/cache.go", line |-> 55] /\ last' = [c |-> c, ev |-> "panic", act |-> "Reset", args |-> <<>>, ret |-> <<>>, file |-> "sync/buggy/cache.go", line |-> 55, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b0s5", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Reset", args |-> <<>>, ret |-> <<>>, file |-> "sync/buggy/cache.go", line |-> 55, chg |-> FALSE]))
 
 S_Reset_b0s5(c) ==
     /\ fr[c].proc = "Reset"
@@ -409,9 +409,9 @@ Next ==
         \/ S_Reset_b0s5(c)
         \/ S_Reset_b1s0(c)
 
-Quiescent == \A c \in Callers : fr[c].proc = "idle"
+Quiescent == \A c \in Callers : fr[c].proc = "<idle>"
 Healthy == pnc.c = 0 /\ ovf.c = 0
-Busy(c) == fr[c].proc \notin {"idle", "panicked"}
+Busy(c) == fr[c].proc \notin {"<idle>", "<panicked>"}
 Blocked(c) ==
     \/ (fr[c].proc = "Set" /\ fr[c].pc = "b0s0" /\ locks.mu.w # 0)
     \/ (fr[c].proc = "Get" /\ fr[c].pc = "b0s0" /\ locks.mu.w # 0)

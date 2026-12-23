@@ -22,7 +22,7 @@ Wrap(x, lo, m) == lo + ((x - lo) % m)
 Unrepresentable(x) == IF x < 0 THEN Assert(FALSE, "potoca:unrepresentable") ELSE x
 ClampNonNeg(x) == IF x < 0 THEN 0 ELSE x
 NoFault == [c |-> 0, msg |-> "", file |-> "", line |-> 0]
-Idle == [proc |-> "idle", pc |-> "", r |-> [z_ |-> 0]]
+Idle == [proc |-> "<idle>", pc |-> "", r |-> [z_ |-> 0]]
 
 Init ==
     /\ st = [Available |-> 2, Held |-> 0]
@@ -35,7 +35,7 @@ Init ==
     /\ last = [c |-> 0, ev |-> "init", act |-> "", args |-> <<>>, ret |-> <<>>, file |-> "", line |-> 0, chg |-> FALSE]
 
 Call_Reserve(c, a_qty) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Reserve", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, p_qty |-> a_qty, l0 |-> 0, t0 |-> 0, t1 |-> FALSE, t2 |-> "nil", c1_t5 |-> 0, c1_t6 |-> 0, c2_t4 |-> 0, c2_t5 |-> 0, c2_t8 |-> 0, c2_t9 |-> 0]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -80,7 +80,7 @@ S_Reserve_b0s2(c) ==
        /\ st' = nst
        /\ locks' = [locks EXCEPT !.mu = 0]
        /\ ovf' = ovf
-       /\ (IF locks.mu = 0 THEN (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "calls/buggy/stock.go", line |-> 30] /\ last' = [c |-> c, ev |-> "panic", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "calls/buggy/stock.go", line |-> 30, chg |-> FALSE, call |-> 1]) ELSE (fr' = [fr EXCEPT ![c].pc = "b0s3", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "calls/buggy/stock.go", line |-> 30, chg |-> FALSE, call |-> 1]))
+       /\ (IF locks.mu = 0 THEN (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "calls/buggy/stock.go", line |-> 30] /\ last' = [c |-> c, ev |-> "panic", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "calls/buggy/stock.go", line |-> 30, chg |-> FALSE, call |-> 1]) ELSE (fr' = [fr EXCEPT ![c].pc = "b0s3", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "calls/buggy/stock.go", line |-> 30, chg |-> FALSE, call |-> 1]))
 
 S_Reserve_b0s3(c) ==
     /\ fr[c].proc = "Reserve"
@@ -187,7 +187,7 @@ S_Reserve_b2s5(c) ==
        /\ st' = nst
        /\ locks' = [locks EXCEPT !.mu = 0]
        /\ ovf' = ovf
-       /\ (IF locks.mu = 0 THEN (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "calls/buggy/stock.go", line |-> 36] /\ last' = [c |-> c, ev |-> "panic", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "calls/buggy/stock.go", line |-> 36, chg |-> FALSE, call |-> 2]) ELSE (fr' = [fr EXCEPT ![c].pc = "b2s6", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "calls/buggy/stock.go", line |-> 36, chg |-> FALSE, call |-> 2]))
+       /\ (IF locks.mu = 0 THEN (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "calls/buggy/stock.go", line |-> 36] /\ last' = [c |-> c, ev |-> "panic", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "calls/buggy/stock.go", line |-> 36, chg |-> FALSE, call |-> 2]) ELSE (fr' = [fr EXCEPT ![c].pc = "b2s6", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "calls/buggy/stock.go", line |-> 36, chg |-> FALSE, call |-> 2]))
 
 S_Reserve_b2s6(c) ==
     /\ fr[c].proc = "Reserve"
@@ -202,7 +202,7 @@ S_Reserve_b2s6(c) ==
        /\ ((fr' = [fr EXCEPT ![c] = Idle] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "return", act |-> "Reserve", args |-> <<>>, ret |-> <<"nil">>, file |-> "calls/buggy/stock.go", line |-> 25, chg |-> FALSE]))
 
 Call_Release(c) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Release", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, l0 |-> FALSE, l1 |-> FALSE, t4 |-> 0, t5 |-> FALSE, dl1 |-> FALSE, dl0 |-> FALSE, c2_t1 |-> 0, c2_t3 |-> 0, c2_t4 |-> 0]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -353,7 +353,7 @@ S_Release_b7s0(c) ==
        /\ st' = nst
        /\ locks' = [locks EXCEPT !.mu = 0]
        /\ ovf' = ovf
-       /\ (IF locks.mu = 0 THEN (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "calls/buggy/stock.go", line |-> 45] /\ last' = [c |-> c, ev |-> "panic", act |-> "Release", args |-> <<>>, ret |-> <<>>, file |-> "calls/buggy/stock.go", line |-> 45, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b7s1", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Release", args |-> <<>>, ret |-> <<>>, file |-> "calls/buggy/stock.go", line |-> 45, chg |-> FALSE]))
+       /\ (IF locks.mu = 0 THEN (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "calls/buggy/stock.go", line |-> 45] /\ last' = [c |-> c, ev |-> "panic", act |-> "Release", args |-> <<>>, ret |-> <<>>, file |-> "calls/buggy/stock.go", line |-> 45, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b7s1", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Release", args |-> <<>>, ret |-> <<>>, file |-> "calls/buggy/stock.go", line |-> 45, chg |-> FALSE]))
 
 S_Release_b7s1(c) ==
     /\ fr[c].proc = "Release"
@@ -397,9 +397,9 @@ Next ==
         \/ S_Release_b7s0(c)
         \/ S_Release_b7s1(c)
 
-Quiescent == \A c \in Callers : fr[c].proc = "idle"
+Quiescent == \A c \in Callers : fr[c].proc = "<idle>"
 Healthy == pnc.c = 0 /\ ovf.c = 0
-Busy(c) == fr[c].proc \notin {"idle", "panicked"}
+Busy(c) == fr[c].proc \notin {"<idle>", "<panicked>"}
 Blocked(c) ==
     \/ (fr[c].proc = "Reserve" /\ fr[c].pc = "b0s0" /\ locks.mu # 0)
     \/ (fr[c].proc = "Reserve" /\ fr[c].pc = "b2s0" /\ locks.mu # 0)

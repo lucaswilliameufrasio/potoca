@@ -54,7 +54,7 @@ FrameRoots(d) == CASE fr[d].proc = "Acquire" -> {fr[d].r.t7.a, fr[d].r.t14.a}
     [] OTHER -> {}
 Live(s, c) == {s.Leases.a} \cup UNION {FrameRoots(d) : d \in Callers \ {c}}
 NoFault == [c |-> 0, msg |-> "", file |-> "", line |-> 0]
-Idle == [proc |-> "idle", pc |-> "", r |-> [z_ |-> 0]]
+Idle == [proc |-> "<idle>", pc |-> "", r |-> [z_ |-> 0]]
 
 Init ==
     /\ st = [Active |-> 0, Leases |-> [a |-> 1], Swept |-> 0]
@@ -68,7 +68,7 @@ Init ==
     /\ last = [c |-> 0, ev |-> "init", act |-> "", args |-> <<>>, ret |-> <<>>, file |-> "", line |-> 0, chg |-> FALSE]
 
 Call_Acquire(c, a_name, a_owner, a_now) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Acquire", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, p_name |-> a_name, p_owner |-> a_owner, p_now |-> a_now, l0 |-> FALSE, l1 |-> [Owner |-> "s:", Until |-> 0], l2 |-> [Owner |-> "s:", Until |-> 0], t4 |-> 0, t7 |-> NilMap, t9 |-> [Owner |-> "s:", Until |-> 0], t10 |-> FALSE, t21 |-> 0, t22 |-> FALSE, t12 |-> FALSE, t14 |-> NilMap, t18 |-> 0, t19 |-> [Owner |-> "s:", Until |-> 0], t27 |-> FALSE, t24 |-> 0, t25 |-> 0, t11 |-> FALSE, c1_t1 |-> 0, c1_t2 |-> FALSE, c1_t4 |-> 0]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -146,7 +146,7 @@ S_Acquire_b2s1(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b2s2"] /\ locks' = locks /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 29, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "maps/buggy/registry.go", line |-> 29] /\ last' = [c |-> c, ev |-> "panic", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 29, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "maps/buggy/registry.go", line |-> 29] /\ last' = [c |-> c, ev |-> "panic", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 29, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 29, chg |-> FALSE]
 
 S_Acquire_b2s2(c) ==
@@ -182,7 +182,7 @@ S_Acquire_b3s0(c) ==
        /\ hp' = nhp
        /\ locks' = locks
        /\ ovf' = ovf
-       /\ (IF (r6.t14.a = 0) THEN (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "assignment to entry in nil map", file |-> "maps/buggy/registry.go", line |-> 31] /\ last' = [c |-> c, ev |-> "panic", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 31, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b3s1", ![c].r = r6] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 31, chg |-> FALSE]))
+       /\ (IF (r6.t14.a = 0) THEN (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "assignment to entry in nil map", file |-> "maps/buggy/registry.go", line |-> 31] /\ last' = [c |-> c, ev |-> "panic", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 31, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b3s1", ![c].r = r6] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 31, chg |-> FALSE]))
 
 S_Acquire_b3s1(c) ==
     /\ fr[c].proc = "Acquire"
@@ -196,7 +196,7 @@ S_Acquire_b3s1(c) ==
        /\ hp' = nhp
        /\ locks' = locks
        /\ ovf' = ovf
-       /\ (IF Cardinality(Keys(r0.t14, nhp)) > 3 THEN (fr' = [fr EXCEPT ![c].proc = "cut", ![c].pc = ""] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "cut", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 31, chg |-> FALSE]) ELSE IF r0.t10 THEN (fr' = [fr EXCEPT ![c].pc = "b6s0", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 31, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b5s0", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 31, chg |-> FALSE]))
+       /\ (IF Cardinality(Keys(r0.t14, nhp)) > 3 THEN (fr' = [fr EXCEPT ![c].proc = "<cut>", ![c].pc = ""] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "cut", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 31, chg |-> FALSE]) ELSE IF r0.t10 THEN (fr' = [fr EXCEPT ![c].pc = "b6s0", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 31, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b5s0", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 31, chg |-> FALSE]))
 
 S_Acquire_b4s0(c) ==
     /\ fr[c].proc = "Acquire"
@@ -268,7 +268,7 @@ S_Acquire_b6s1(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b6s2"] /\ locks' = locks /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 35, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "maps/buggy/registry.go", line |-> 35] /\ last' = [c |-> c, ev |-> "panic", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 35, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "maps/buggy/registry.go", line |-> 35] /\ last' = [c |-> c, ev |-> "panic", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 35, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 35, chg |-> FALSE]
 
 S_Acquire_b6s2(c) ==
@@ -348,7 +348,7 @@ S_Acquire_b9s1(c) ==
        /\ (IF r2.t10 THEN (fr' = [fr EXCEPT ![c].pc = "b4s0", ![c].r = r2] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 27, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b3s0", ![c].r = r2] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Acquire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 27, chg |-> FALSE]))
 
 Call_Expire(c, a_now) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Expire", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, p_now |-> a_now, l0 |-> 0, l1 |-> [Owner |-> "s:", Until |-> 0], t4 |-> 0, t6 |-> NilMap, t10 |-> FALSE, t11 |-> "s:", t12 |-> [Owner |-> "s:", Until |-> 0], t15 |-> 0, t16 |-> FALSE, t26 |-> NilMap, t28 |-> 0, t29 |-> 0, t17 |-> 0, t19 |-> 0, t20 |-> 0, t23 |-> 0, t24 |-> 0, t8 |-> 0, c1_t1 |-> 0, c1_t2 |-> FALSE, c1_t4 |-> 0, x1 |-> {}, x2 |-> {}]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -494,7 +494,7 @@ S_Expire_b4s3(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b4s4"] /\ locks' = locks /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 62, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "maps/buggy/registry.go", line |-> 62] /\ last' = [c |-> c, ev |-> "panic", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 62, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "maps/buggy/registry.go", line |-> 62] /\ last' = [c |-> c, ev |-> "panic", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 62, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 62, chg |-> FALSE]
 
 S_Expire_b4s4(c) ==
@@ -605,7 +605,7 @@ S_Expire_b8s1(c) ==
        /\ ((fr' = [fr EXCEPT ![c].pc = "b2s0", ![c].r = r1] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "maps/buggy/registry.go", line |-> 53, chg |-> FALSE]))
 
 Call_Owner(c, a_name) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Owner", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, p_name |-> a_name, t1 |-> NilMap, t2 |-> [Owner |-> "s:", Until |-> 0], t3 |-> "s:"]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -643,7 +643,7 @@ S_Owner_b0s1(c) ==
        /\ ovf' = ovf
        /\ ((fr' = [fr EXCEPT ![c] = Idle] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "return", act |-> "Owner", args |-> <<>>, ret |-> <<r2.t3>>, file |-> "maps/buggy/registry.go", line |-> 67, chg |-> FALSE]))
 
-WithinBound == \A c \in Callers : fr[c].proc # "cut"
+WithinBound == \A c \in Callers : fr[c].proc # "<cut>"
 Next ==
     /\ pnc.c = 0  \* an unrecovered panic stops the whole program
     /\ WithinBound  \* explored no further than model.max_len
@@ -688,9 +688,9 @@ Next ==
         \/ S_Owner_b0s0(c)
         \/ S_Owner_b0s1(c)
 
-Quiescent == \A c \in Callers : fr[c].proc = "idle"
+Quiescent == \A c \in Callers : fr[c].proc = "<idle>"
 Healthy == pnc.c = 0 /\ ovf.c = 0
-Busy(c) == fr[c].proc \notin {"idle", "panicked"} \/ ~WithinBound
+Busy(c) == fr[c].proc \notin {"<idle>", "<panicked>"} \/ ~WithinBound
 Blocked(c) ==
     \/ (fr[c].proc = "Acquire" /\ fr[c].pc = "b0s0" /\ locks.mu # 0)
     \/ (fr[c].proc = "Expire" /\ fr[c].pc = "b0s0" /\ locks.mu # 0)

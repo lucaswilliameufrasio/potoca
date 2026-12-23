@@ -41,7 +41,7 @@ FrameRoots(d) == CASE fr[d].proc = "Push" -> {fr[d].r.t5.a, fr[d].r.t12.a, fr[d]
     [] OTHER -> {}
 Live(s, c) == {s.Jobs.a, s.Saved.a} \cup UNION {FrameRoots(d) : d \in Callers \ {c}}
 NoFault == [c |-> 0, msg |-> "", file |-> "", line |-> 0]
-Idle == [proc |-> "idle", pc |-> "", r |-> [z_ |-> 0]]
+Idle == [proc |-> "<idle>", pc |-> "", r |-> [z_ |-> 0]]
 
 Init ==
     /\ st = [Jobs |-> [a |-> 1, o |-> 0, n |-> 1, c |-> 1], Saved |-> NilSlice, SavedID |-> 0]
@@ -55,7 +55,7 @@ Init ==
     /\ last = [c |-> 0, ev |-> "init", act |-> "", args |-> <<>>, ret |-> <<>>, file |-> "", line |-> 0, chg |-> FALSE]
 
 Call_Push(c, a_id) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Push", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, p_id |-> a_id, l0 |-> "nil", l1 |-> [ID |-> 0, Owner |-> "s:"], t5 |-> NilSlice, t6 |-> 0, t7 |-> FALSE, t9 |-> "nil", t10 |-> "nil", t12 |-> NilSlice, t16 |-> [ID |-> 0, Owner |-> "s:"], t20 |-> NilSlice, t22 |-> "nil", t8 |-> "nil", x1 |-> 0, x2 |-> 0, x3 |-> NilSlice, x4 |-> NilSlice, x5 |-> 0, x6 |-> 0, x7 |-> 0, x8 |-> 0, x9 |-> "s:"]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -135,7 +135,7 @@ S_Push_b2s1(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b2s2"] /\ locks' = locks /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Push", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 31, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "slices/buggy/queue.go", line |-> 31] /\ last' = [c |-> c, ev |-> "panic", act |-> "Push", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 31, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "slices/buggy/queue.go", line |-> 31] /\ last' = [c |-> c, ev |-> "panic", act |-> "Push", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 31, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Push", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 31, chg |-> FALSE]
 
 S_Push_b2s2(c) ==
@@ -172,7 +172,7 @@ S_Push_b3s0(c) ==
        /\ hp' = nhp
        /\ locks' = locks
        /\ ovf' = ovf
-       /\ (IF r7.x2 > 3 THEN (fr' = [fr EXCEPT ![c].proc = "cut", ![c].pc = ""] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "cut", act |-> "Push", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 33, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b3s1", ![c].r = r7] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Push", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 33, chg |-> FALSE]))
+       /\ (IF r7.x2 > 3 THEN (fr' = [fr EXCEPT ![c].proc = "<cut>", ![c].pc = ""] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "cut", act |-> "Push", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 33, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b3s1", ![c].r = r7] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Push", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 33, chg |-> FALSE]))
 
 S_Push_b3s1(c) ==
     /\ fr[c].proc = "Push"
@@ -273,7 +273,7 @@ S_Push_b6s3(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b6s4"] /\ locks' = locks /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Push", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 34, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "slices/buggy/queue.go", line |-> 34] /\ last' = [c |-> c, ev |-> "panic", act |-> "Push", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 34, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "slices/buggy/queue.go", line |-> 34] /\ last' = [c |-> c, ev |-> "panic", act |-> "Push", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 34, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Push", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 34, chg |-> FALSE]
 
 S_Push_b6s4(c) ==
@@ -408,7 +408,7 @@ S_Push_b11s0(c) ==
        /\ ((fr' = [fr EXCEPT ![c].pc = "b6s0", ![c].r = [r0 EXCEPT !.x3 = r0.x4]] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Push", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 33, chg |-> FALSE]))
 
 Call_Peek(c) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Peek", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, t1 |-> NilSlice, t2 |-> 0, c1_t0 |-> 0, c1_t1 |-> FALSE, c1_t4 |-> 0]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -458,7 +458,7 @@ S_Peek_b2s0(c) ==
        /\ hp' = nhp
        /\ locks' = locks
        /\ ovf' = ovf
-       /\ (IF ((0 < 0) \/ (0 >= r0.t1.n)) THEN (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "runtime error: index out of range", file |-> "slices/buggy/queue.go", line |-> 62] /\ last' = [c |-> c, ev |-> "panic", act |-> "Peek", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 62, chg |-> FALSE, call |-> 1]) ELSE (fr' = [fr EXCEPT ![c].pc = "b2s1", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Peek", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 62, chg |-> FALSE, call |-> 1]))
+       /\ (IF ((0 < 0) \/ (0 >= r0.t1.n)) THEN (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "runtime error: index out of range", file |-> "slices/buggy/queue.go", line |-> 62] /\ last' = [c |-> c, ev |-> "panic", act |-> "Peek", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 62, chg |-> FALSE, call |-> 1]) ELSE (fr' = [fr EXCEPT ![c].pc = "b2s1", ![c].r = r0] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Peek", args |-> <<>>, ret |-> <<>>, file |-> "slices/buggy/queue.go", line |-> 62, chg |-> FALSE, call |-> 1]))
 
 S_Peek_b2s1(c) ==
     /\ fr[c].proc = "Peek"
@@ -489,7 +489,7 @@ S_Peek_b3s0(c) ==
        /\ ovf' = ovf
        /\ ((fr' = [fr EXCEPT ![c] = Idle] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "return", act |-> "Peek", args |-> <<>>, ret |-> <<r0.t2>>, file |-> "slices/buggy/queue.go", line |-> 67, chg |-> FALSE]))
 
-WithinBound == \A c \in Callers : fr[c].proc # "cut"
+WithinBound == \A c \in Callers : fr[c].proc # "<cut>"
 Next ==
     /\ pnc.c = 0  \* an unrecovered panic stops the whole program
     /\ WithinBound  \* explored no further than model.max_len
@@ -525,9 +525,9 @@ Next ==
         \/ S_Peek_b2s1(c)
         \/ S_Peek_b3s0(c)
 
-Quiescent == \A c \in Callers : fr[c].proc = "idle"
+Quiescent == \A c \in Callers : fr[c].proc = "<idle>"
 Healthy == pnc.c = 0 /\ ovf.c = 0
-Busy(c) == fr[c].proc \notin {"idle", "panicked"} \/ ~WithinBound
+Busy(c) == fr[c].proc \notin {"<idle>", "<panicked>"} \/ ~WithinBound
 Blocked(c) ==
     \/ (fr[c].proc = "Push" /\ fr[c].pc = "b0s0" /\ locks.mu # 0)
 

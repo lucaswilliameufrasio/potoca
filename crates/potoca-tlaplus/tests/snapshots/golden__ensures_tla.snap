@@ -22,7 +22,7 @@ Wrap(x, lo, m) == lo + ((x - lo) % m)
 Unrepresentable(x) == IF x < 0 THEN Assert(FALSE, "potoca:unrepresentable") ELSE x
 ClampNonNeg(x) == IF x < 0 THEN 0 ELSE x
 NoFault == [c |-> 0, msg |-> "", file |-> "", line |-> 0]
-Idle == [proc |-> "idle", pc |-> "", r |-> [z_ |-> 0]]
+Idle == [proc |-> "<idle>", pc |-> "", r |-> [z_ |-> 0]]
 
 Init ==
     /\ st = [Bins |-> (0 :> 0 @@ 1 :> 0), Total |-> 0, limit |-> 0]
@@ -36,7 +36,7 @@ Init ==
     /\ last = [c |-> 0, ev |-> "init", act |-> "", args |-> <<>>, ret |-> <<>>, file |-> "", line |-> 0, chg |-> FALSE]
 
 Call_Put(c, a_bin, a_n) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Put", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, p_bin |-> a_bin, p_n |-> a_n, l0 |-> 0, l1 |-> "nil", t5 |-> FALSE, t8 |-> "nil", t9 |-> 0, t10 |-> "nil", t16 |-> FALSE, t13 |-> 0, t14 |-> 0, t15 |-> FALSE, t19 |-> 0, t20 |-> "nil", t21 |-> 0, t22 |-> "nil", t25 |-> 0, t26 |-> 0, t29 |-> 0, t30 |-> 0, t34 |-> 0, t35 |-> 0, t36 |-> "nil", t6 |-> 0, t7 |-> "nil"], o |-> <<IF a_bin \in 0..(2 - 1) THEN <<st.Bins[a_bin]>> ELSE <<>>>>]]
     /\ clk' = clk
     /\ calls' = calls
@@ -97,7 +97,7 @@ S_Put_b2s1(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b2s2"] /\ locks' = locks /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 32, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "ensures/correct/shelf.go", line |-> 32] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 32, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "ensures/correct/shelf.go", line |-> 32] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 32, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 32, chg |-> FALSE]
 
 S_Put_b2s2(c) ==
@@ -124,7 +124,7 @@ S_Put_b3s0(c) ==
        /\ st' = nst
        /\ locks' = locks
        /\ ovf' = ovf
-       /\ (IF ((r0.p_bin < 0) \/ (r0.p_bin >= 2)) THEN (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "runtime error: index out of range with length 2", file |-> "ensures/correct/shelf.go", line |-> 34] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 34, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b3s1", ![c].r = r0] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 34, chg |-> FALSE]))
+       /\ (IF ((r0.p_bin < 0) \/ (r0.p_bin >= 2)) THEN (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "runtime error: index out of range with length 2", file |-> "ensures/correct/shelf.go", line |-> 34] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 34, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b3s1", ![c].r = r0] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 34, chg |-> FALSE]))
 
 S_Put_b3s1(c) ==
     /\ fr[c].proc = "Put"
@@ -164,7 +164,7 @@ S_Put_b5s0(c) ==
        /\ st' = nst
        /\ locks' = locks
        /\ ovf' = ovf
-       /\ (IF ((r0.p_bin < 0) \/ (r0.p_bin >= 2)) THEN (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "runtime error: index out of range with length 2", file |-> "ensures/correct/shelf.go", line |-> 35] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 35, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b5s1", ![c].r = r0] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 35, chg |-> FALSE]))
+       /\ (IF ((r0.p_bin < 0) \/ (r0.p_bin >= 2)) THEN (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "runtime error: index out of range with length 2", file |-> "ensures/correct/shelf.go", line |-> 35] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 35, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b5s1", ![c].r = r0] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 35, chg |-> FALSE]))
 
 S_Put_b5s1(c) ==
     /\ fr[c].proc = "Put"
@@ -190,7 +190,7 @@ S_Put_b5s2(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b5s3"] /\ locks' = locks /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 35, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "ensures/correct/shelf.go", line |-> 35] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 35, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "ensures/correct/shelf.go", line |-> 35] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 35, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 35, chg |-> FALSE]
 
 S_Put_b5s3(c) ==
@@ -217,7 +217,7 @@ S_Put_b6s0(c) ==
        /\ st' = nst
        /\ locks' = locks
        /\ ovf' = ovf
-       /\ (IF ((r0.p_bin < 0) \/ (r0.p_bin >= 2)) THEN (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "runtime error: index out of range with length 2", file |-> "ensures/correct/shelf.go", line |-> 37] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 37, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b6s1", ![c].r = r0] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 37, chg |-> FALSE]))
+       /\ (IF ((r0.p_bin < 0) \/ (r0.p_bin >= 2)) THEN (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "runtime error: index out of range with length 2", file |-> "ensures/correct/shelf.go", line |-> 37] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 37, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b6s1", ![c].r = r0] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 37, chg |-> FALSE]))
 
 S_Put_b6s1(c) ==
     /\ fr[c].proc = "Put"
@@ -231,7 +231,7 @@ S_Put_b6s1(c) ==
        /\ st' = nst
        /\ locks' = locks
        /\ ovf' = ovf
-       /\ (IF ((r2.p_bin < 0) \/ (r2.p_bin >= 2)) THEN (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "runtime error: index out of range with length 2", file |-> "ensures/correct/shelf.go", line |-> 37] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 37, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b6s2", ![c].r = r2] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 37, chg |-> FALSE]))
+       /\ (IF ((r2.p_bin < 0) \/ (r2.p_bin >= 2)) THEN (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "runtime error: index out of range with length 2", file |-> "ensures/correct/shelf.go", line |-> 37] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 37, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b6s2", ![c].r = r2] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 37, chg |-> FALSE]))
 
 S_Put_b6s2(c) ==
     /\ fr[c].proc = "Put"
@@ -271,7 +271,7 @@ S_Put_b6s4(c) ==
        /\ st' = nst
        /\ locks' = locks
        /\ ovf' = ovf
-       /\ (IF ((r0.p_bin < 0) \/ (r0.p_bin >= 2)) THEN (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "runtime error: index out of range with length 2", file |-> "ensures/correct/shelf.go", line |-> 39] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 39, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b6s5", ![c].r = r0] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 38, chg |-> FALSE]))
+       /\ (IF ((r0.p_bin < 0) \/ (r0.p_bin >= 2)) THEN (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "runtime error: index out of range with length 2", file |-> "ensures/correct/shelf.go", line |-> 39] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 39, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b6s5", ![c].r = r0] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 38, chg |-> FALSE]))
 
 S_Put_b6s5(c) ==
     /\ fr[c].proc = "Put"
@@ -296,7 +296,7 @@ S_Put_b6s6(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b6s7"] /\ locks' = locks /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 39, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "ensures/correct/shelf.go", line |-> 39] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 39, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "ensures/correct/shelf.go", line |-> 39] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 39, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Put", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 39, chg |-> FALSE]
 
 S_Put_b6s7(c) ==
@@ -314,7 +314,7 @@ S_Put_b6s7(c) ==
        /\ ((LET res_1 == r2.t35 res_2 == r2.t36 IN (fr' = [fr EXCEPT ![c] = Idle] /\ pnc' = pnc /\ bad' = bad \cup (IF ((res_2 = "nil") => fr[c].o[1] # <<>>) /\ ((res_2 = "nil") => (res_1 = (fr[c].o[1][1] + fr[c].r.p_n))) THEN {} ELSE {"PutAdds"}) /\ last' = [c |-> c, ev |-> "return", act |-> "Put", args |-> <<>>, ret |-> <<r2.t35, r2.t36>>, file |-> "ensures/correct/shelf.go", line |-> 39, chg |-> FALSE])))
 
 Call_Take(c, a_bin) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     \* requires bin < NumBins
     /\ (a_bin < 2)
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Take", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, p_bin |-> a_bin, l0 |-> 0, t6 |-> 0, t10 |-> 0, t11 |-> 0, t13 |-> 0, t14 |-> 0], o |-> <<IF a_bin \in 0..(2 - 1) THEN <<st.Bins[a_bin]>> ELSE <<>>>>]]
@@ -336,7 +336,7 @@ S_Take_b0s0(c) ==
        /\ st' = nst
        /\ locks' = [locks EXCEPT !.mu = c]
        /\ ovf' = ovf
-       /\ (IF ((r2.p_bin < 0) \/ (r2.p_bin >= 2)) THEN (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "runtime error: index out of range with length 2", file |-> "ensures/correct/shelf.go", line |-> 46] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Take", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 46, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b0s1", ![c].r = r2] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Take", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 44, chg |-> FALSE]))
+       /\ (IF ((r2.p_bin < 0) \/ (r2.p_bin >= 2)) THEN (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "runtime error: index out of range with length 2", file |-> "ensures/correct/shelf.go", line |-> 46] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Take", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 46, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b0s1", ![c].r = r2] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Take", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 44, chg |-> FALSE]))
 
 S_Take_b0s1(c) ==
     /\ fr[c].proc = "Take"
@@ -349,7 +349,7 @@ S_Take_b0s1(c) ==
        /\ st' = nst
        /\ locks' = locks
        /\ ovf' = ovf
-       /\ (IF ((r1.p_bin < 0) \/ (r1.p_bin >= 2)) THEN (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "runtime error: index out of range with length 2", file |-> "ensures/correct/shelf.go", line |-> 47] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Take", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 47, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b0s2", ![c].r = r1] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Take", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 46, chg |-> FALSE]))
+       /\ (IF ((r1.p_bin < 0) \/ (r1.p_bin >= 2)) THEN (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "runtime error: index out of range with length 2", file |-> "ensures/correct/shelf.go", line |-> 47] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Take", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 47, chg |-> FALSE]) ELSE (fr' = [fr EXCEPT ![c].pc = "b0s2", ![c].r = r1] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Take", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 46, chg |-> FALSE]))
 
 S_Take_b0s2(c) ==
     /\ fr[c].proc = "Take"
@@ -400,7 +400,7 @@ S_Take_b0s5(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b0s6"] /\ locks' = locks /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Take", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 49, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "ensures/correct/shelf.go", line |-> 49] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Take", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 49, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "ensures/correct/shelf.go", line |-> 49] /\ bad' = bad /\ last' = [c |-> c, ev |-> "panic", act |-> "Take", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 49, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ bad' = bad /\ last' = [c |-> c, ev |-> "step", act |-> "Take", args |-> <<>>, ret |-> <<>>, file |-> "ensures/correct/shelf.go", line |-> 49, chg |-> FALSE]
 
 S_Take_b0s6(c) ==
@@ -463,9 +463,9 @@ Next ==
         \/ S_Take_b0s6(c)
         \/ S_Take_b1s0(c)
 
-Quiescent == \A c \in Callers : fr[c].proc = "idle"
+Quiescent == \A c \in Callers : fr[c].proc = "<idle>"
 Healthy == pnc.c = 0 /\ ovf.c = 0
-Busy(c) == fr[c].proc \notin {"idle", "panicked"}
+Busy(c) == fr[c].proc \notin {"<idle>", "<panicked>"}
 Blocked(c) ==
     \/ (fr[c].proc = "Put" /\ fr[c].pc = "b0s0" /\ locks.mu # 0)
     \/ (fr[c].proc = "Take" /\ fr[c].pc = "b0s0" /\ locks.mu # 0)

@@ -165,7 +165,10 @@ fn render_entries(f: &J, key: &Type, elem: &Type, heap: &J, module: &Module) -> 
             .iter()
             .map(|(k, v)| {
                 let k = match key {
-                    Type::String { .. } => render(&J::String(k.trim_matches('"').into()), module),
+                    Type::String { .. } => {
+                        let inner = k.strip_prefix('"').and_then(|k| k.strip_suffix('"'));
+                        render(&J::String(inner.unwrap_or(k).into()), module)
+                    }
                     Type::Bool => k.to_lowercase(),
                     _ => k.clone(),
                 };
@@ -205,10 +208,9 @@ fn callers(fr: &J) -> BTreeMap<String, String> {
         for (i, f) in frames.iter().enumerate() {
             let proc = f.get("proc").and_then(J::as_str).unwrap_or("?");
             let pc = f.get("pc").and_then(J::as_str).unwrap_or("");
-            let desc = if proc == "idle" || proc == "panicked" {
-                proc.to_string()
-            } else {
-                format!("in {proc} at {pc}")
+            let desc = match proc.strip_prefix('<').and_then(|p| p.strip_suffix('>')) {
+                Some(state) => state.to_string(),
+                None => format!("in {proc} at {pc}"),
             };
             out.insert((i + 1).to_string(), desc);
         }
