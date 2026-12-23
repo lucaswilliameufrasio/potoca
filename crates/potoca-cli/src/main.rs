@@ -1057,11 +1057,13 @@ fn report(cwd: &Path, which: &str, format: Format) -> Result<u8, Failure> {
     Ok(exit_for(&results))
 }
 
+fn git_program() -> Result<PathBuf, Failure> {
+    potoca_core::process::which("git").ok_or_else(|| tool("`git` was not found on PATH"))
+}
+
 /// Run git in the project. A failure is an error, never an empty answer.
 fn git(root: &Path, args: &[&str]) -> Result<String, Failure> {
-    let git =
-        potoca_core::process::which("git").ok_or_else(|| tool("`git` was not found on PATH"))?;
-    let mut cmd = potoca_core::process::command(git);
+    let mut cmd = potoca_core::process::command(git_program()?);
     cmd.args(args);
     let out = potoca_core::process::run(cmd, Duration::from_secs(30), Some(root))
         .map_err(|e| tool(e.to_string()))?;
@@ -1095,6 +1097,7 @@ fn contracts_diff(
 ) -> Result<u8, Failure> {
     use potoca_contracts::weaken::{Impact, diff};
     let p = project(cwd)?;
+    git_program()?; // before the revision gets the blame
     let commit = format!("{base}^{{commit}}");
     let args = [
         "rev-parse",
@@ -1109,13 +1112,31 @@ fn contracts_diff(
         ))
     })?;
     let commit = commit.trim();
-    let removed = contracts_removed(&p, commit)?;
-    // Every contract may have been deleted: that is not a usage error.
-    let none = contracts.is_empty() && !removed.is_empty();
-    let files = match select(&p, cwd, contracts) {
-        Err(_) if none && p.contract_files().is_ok_and(|f| f.is_empty()) => Vec::new(),
-        other => other?,
-    };
+    let mut removed = contracts_removed(&p, commit)?;
+    let mut files = Vec::new();
+    if contracts.is_empty() || contracts.iter().any(|a| a == "./..." || a == "...") {
+        // Every contract may have been deleted: that is not a usage error.
+        let none = p.contract_files().is_ok_and(|f| f.is_empty());
+        if !none || removed.is_empty() {
+            files = select(&p, cwd, &[])?;
+        }
+    } else {
+        // A deleted contract can be selected too, by its old name or path.
+        let dir = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+        let is = |arg: &String, gone: &String| {
+            let path = p.root.join(gone);
+            potoca_contracts::default_name(gone) == *arg
+                || [&dir, &p.root].iter().any(|d| d.join(arg) == path)
+        };
+        for arg in contracts {
+            match select(&p, cwd, std::slice::from_ref(arg)) {
+                Ok(found) => files.extend(found),
+                Err(_) if removed.iter().any(|gone| is(arg, gone)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        removed.retain(|gone| contracts.iter().any(|arg| is(arg, gone)));
+    }
     let mut weakened = false;
     let mut modified = false;
     for f in &files {

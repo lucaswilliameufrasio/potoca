@@ -358,3 +358,32 @@ fn a_panic_that_mentions_sync_is_compared() {
     let p = prop(&r, "Conformance");
     assert_eq!(p["status"], "PROPERTY_TESTED", "{p}");
 }
+
+#[test]
+fn a_diff_is_about_the_selected_contracts() {
+    let dir = project(COUNTER, COUNTER_CONTRACT);
+    let contracts = dir.path().join(".potoca/contracts");
+    std::fs::write(contracts.join("other.proof.yaml"), COUNTER_CONTRACT).unwrap();
+    git(dir.path(), &["init", "-q"]);
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "-qm", "base"]);
+    std::fs::remove_file(contracts.join("other.proof.yaml")).unwrap();
+    let diff = |args: &[&str]| {
+        let all: Vec<&str> = ["contracts", "diff"].iter().chain(args).copied().collect();
+        potoca_in(dir.path().into(), &all)
+    };
+    assert_eq!(diff(&[]).0, 5);
+    assert_eq!(diff(&["./..."]).0, 5);
+    let (code, out, _) = diff(&["small"]);
+    assert_eq!(code, 0, "{out}");
+    for arg in ["other", ".potoca/contracts/other.proof.yaml"] {
+        let (code, out, err) = diff(&[arg]);
+        assert_eq!(code, 5, "{arg}: {out}{err}");
+    }
+    assert_eq!(diff(&["missing"]).0, 3);
+    // Without git, the revision is not to blame.
+    let args = ["contracts", "diff"];
+    let (code, _, err) = run_env(dir.path(), &args, &[("PATH", dir.path())]);
+    assert_eq!(code, 4, "{err}");
+    assert!(err.contains("git"), "{err}");
+}

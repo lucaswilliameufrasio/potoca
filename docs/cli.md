@@ -135,7 +135,8 @@ scanning after a human-readable run.
 ### `potoca contracts diff [contracts…] [--base <rev>] [--strict]`
 
 Compares contracts with a git revision (default `HEAD`) and lists
-weakening changes. Exit 5 if any contract was weakened, or with `--strict`
+weakening changes, deleted contracts included. With arguments, only the named
+contracts count; a deleted one goes by its old name or path. In CI, pass none. Exit 5 if any contract was weakened, or with `--strict`
 if any change could not be classified. An unknown revision, or git failing,
 is an error (exit 3 or 4), never "no changes".
 
