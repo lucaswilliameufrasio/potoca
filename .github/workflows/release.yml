@@ -1,9 +1,9 @@
 # Release binaries for Linux and macOS (amd64 and arm64).
 #
 # Tag push (v*): builds, checksums, provenance attestations, GitHub release.
-# Manual workflow_dispatch: build-only dry run (nothing published).
+# workflow_dispatch: build and smoke-test only (nothing published).
 #
-# Actions pinned to full commit SHAs, checked on 2026-12-22.
+# Actions pinned to full commit SHAs, checked on 2026-12-23.
 name: release
 
 on:
@@ -11,12 +11,6 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: Manual runs are dry runs (no release is published)
-        type: boolean
-        required: true
-        default: true
 
 permissions:
   contents: read
@@ -48,6 +42,8 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       POTOCA_PLATFORM: ${{ matrix.platform }}
+      POTOCA_HOME: ${{ github.workspace }}/.potoca-home
+      SOURCE_DATE_EPOCH: "1700000000"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,14 +51,29 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: frontends/go/go.mod
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
       - name: Rust toolchain
         run: |
           rustup toolchain install 1.100.1 --profile minimal
           rustup default 1.100.1
-      - name: Third-party notices
-        run: make third-party-notices
+      - name: Install cargo-about
+        run: cargo install cargo-about --version 0.9.0 --locked
+      - name: Check THIRD_PARTY_NOTICES.txt
+        run: make third-party-notices-check
+      - name: Install TLC for smoke test
+        run: cargo run --locked -q -p potoca-cli -- tools install tlc
       - name: make dist
         run: make dist
+      - name: Smoke-test archive
+        env:
+          GOTOOLCHAIN: local
+          SMOKE_FORBID_PREFIX: ${{ env.HOME }}
+        run: |
+          chmod +x scripts/smoke-dist.sh
+          ./scripts/smoke-dist.sh dist/potoca-*-${{ matrix.platform }}.tar.gz
       - id: archive
         name: Archive path
         run: |
@@ -90,6 +101,21 @@ jobs:
       contents: write
       attestations: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify tag matches potoca-cli version
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [[ -z "$ver" ]]; then
+            echo "could not read workspace version from Cargo.toml" >&2
+            exit 1
+          fi
+          if [[ "$tag" != "v${ver}" ]]; then
+            echo "tag $tag does not match potoca-cli version v${ver}" >&2
+            exit 1
+          fi
       - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           path: artifacts

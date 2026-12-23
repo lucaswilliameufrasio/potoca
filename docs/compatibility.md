@@ -3,20 +3,22 @@
 ## Platforms
 
 Recorded CI evidence is from GitHub Actions run
-[50912732792](https://github.com/lucaswilliameufrasio/potoca/actions/runs/50912732792)
-on commit `3928cd6` (2026-12-21). Each matrix job ran `make check` (format,
-clippy, Go `vet`/test, the `examples/tickets-rust` checks, workspace unit tests
-and TLC end-to-end tests) and `make examples` (all ten case-study contracts).
+[51218043006](https://github.com/lucaswilliameufrasio/potoca/actions/runs/51218043006)
+on merge commit `6aab39c` (2026-12-23; includes `03282e6`). Each matrix job ran
+`make check` (format, clippy, Go `vet`/test including `examples/subset`, the
+`examples/tickets-rust` checks, workspace unit tests and TLC end-to-end tests)
+and `make examples` (all case-study contracts and the Go subset examples).
 
 | Platform | Status in V0.1 |
 |---|---|
-| Linux x86_64 (amd64) | **Tested** on `ubuntu-24.04` in CI run 50912732792 |
-| Linux aarch64 (arm64) | **Tested** on `ubuntu-24.04-arm` in CI run 50912732792 |
-| macOS arm64 | **Tested** on `macos-15` in CI run 50912732792. No network sandbox: `unshare` is Linux-only, so `sandbox = "auto"` runs TLC without it, and `"required"` refuses to run. |
-| macOS x86_64 | **Not yet tested** in recorded CI. Prebuilt `darwin-amd64` archives are built on `macos-15-intel` in the release workflow; behaviour matches other POSIX targets in principle. Same sandbox note as arm64. |
+| Linux x86_64 (amd64) | **Tested** on `ubuntu-24.04` in CI run 51218043006 |
+| Linux aarch64 (arm64) | **Tested** on `ubuntu-24.04-arm` in CI run 51218043006 |
+| macOS arm64 | **Tested** on `macos-15` in CI run 51218043006. No network sandbox: `unshare` is Linux-only, so `sandbox = "auto"` runs TLC without it, and `"required"` refuses to run. |
+| macOS x86_64 | **Not yet tested** in recorded CI. The release workflow is set up to build `darwin-amd64` on `macos-15-intel` once a tag is published; behaviour is expected to match other POSIX targets. Same sandbox note as arm64. |
 | Windows | Not supported |
 
-Prebuilt release binaries are published for all four POSIX targets above; see [install.md](install.md).
+Prebuilt archives for all four POSIX targets above will ship with the first
+version tag; see [install.md](install.md).
 
 ## Toolchain
 
@@ -41,7 +43,7 @@ Prebuilt release binaries are published for all four POSIX targets above; see [i
 
 | Format | Version |
 |---|---|
-| IR protocol | 2 (1 is still accepted) |
+| IR protocol | 1 |
 | Result JSON | 1 |
 | Contract `version` | 1 |
 | `potoca.toml` `version` | 1 |

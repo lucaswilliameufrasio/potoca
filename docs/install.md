@@ -5,15 +5,16 @@ need **Go** (to analyse projects) and **Java 11+** with TLC (`potoca tools
 install tlc`) to run verification. Rust is not required to use a release
 binary.
 
-Downloads appear on the [GitHub Releases](https://github.com/lucaswilliameufrasio/potoca/releases)
-page. Each release publishes:
+After the first version tag, archives will appear on the
+[GitHub Releases](https://github.com/lucaswilliameufrasio/potoca/releases) page.
+Each tagged release is expected to publish:
 
 - `potoca-<version>-<platform>.tar.gz` for `linux-amd64`, `linux-arm64`,
   `darwin-amd64`, and `darwin-arm64`
 - `SHA256SUMS.txt` listing every archive hash
 
 Release archives also receive a build provenance attestation (GitHub's artifact
-attestations) when published from a version tag.
+attestations) when published from a matching version tag.
 
 ## Verify the download
 
@@ -33,9 +34,7 @@ grep "potoca-${VERSION}-${PLATFORM}.tar.gz" SHA256SUMS.txt | sha256sum -c -
 On macOS without GNU `sha256sum`, use `shasum -a 256` instead:
 
 ```sh
-grep "potoca-${VERSION}-${PLATFORM}.tar.gz" SHA256SUMS.txt \
-  | awk '{print $1}' \
-  | xargs shasum -a 256 -c
+grep "potoca-${VERSION}-${PLATFORM}.tar.gz" SHA256SUMS.txt | shasum -a 256 -c -
 ```
 
 (`curl` downloads a file; it does not pipe a remote script into your shell.)
@@ -62,9 +61,9 @@ potoca --version
 potoca doctor
 ```
 
-Licences for Potoca and for third-party Rust crates linked into the binary are
-in `LICENSE-MIT`, `LICENSE-APACHE` and `THIRD_PARTY_NOTICES.txt` inside the
-archive.
+Licences for Potoca, for third-party Rust crates linked into `potoca`, and for
+the Go toolchain pieces linked into `potoca-go-frontend` are in `LICENSE-MIT`,
+`LICENSE-APACHE` and `THIRD_PARTY_NOTICES.txt` inside the archive.
 
 ## Uninstall
 

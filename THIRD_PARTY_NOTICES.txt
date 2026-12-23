@@ -3,8 +3,135 @@ Potoca itself is licensed under MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-A
 TLC is not included; install it with `potoca tools install tlc`.
 
 ================================================================================
+Go standard library (linked into potoca-go-frontend)
+SPDX: BSD-3-Clause
+
+Copyright 2009 The Go Authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+golang.org/x/mod v0.44.0
+SPDX: BSD-3-Clause
+
+Copyright 2009 The Go Authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+golang.org/x/sync v0.25.0
+SPDX: BSD-3-Clause
+
+Copyright 2009 The Go Authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+golang.org/x/tools v0.54.0
+SPDX: BSD-3-Clause
+
+Copyright 2009 The Go Authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+================================================================================
 Apache License 2.0 (Apache-2.0)
-Used by: [object]
+Used by: unicode-general-category
 
                                  Apache License
                            Version 2.0, January 2004
@@ -211,7 +338,7 @@ Used by: [object]
 
 ================================================================================
 Apache License 2.0 (Apache-2.0)
-Used by: [object], [object]
+Used by: insta, similar
 
                               Apache License
                         Version 2.0, January 2004
@@ -418,7 +545,7 @@ limitations under the License.
 
 ================================================================================
 BSD 3-Clause &quot;New&quot; or &quot;Revised&quot; License (BSD-3-Clause)
-Used by: [object]
+Used by: encoding_rs
 
 Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
 
@@ -450,7 +577,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: hex
 
 Copyright (c) 2013-2014 The Rust Project Developers.
 Copyright (c) 2015-2020 The rust-hex Developers
@@ -476,7 +603,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: percent-encoding
 
 Copyright (c) 2013-2025 The rust-url developers
 
@@ -507,7 +634,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object], [object], [object], [object], [object], [object], [object]
+Used by: cfg-if, js-sys, wait-timeout, wasm-bindgen-macro-support, wasm-bindgen-macro, wasm-bindgen-shared, wasm-bindgen
 
 Copyright (c) 2014 Alex Crichton
 
@@ -538,7 +665,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: errno
 
 Copyright (c) 2014 Chris Wong
 
@@ -569,7 +696,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object], [object], [object], [object], [object], [object], [object]
+Used by: bitflags, num-bigint, num-integer, num-traits, regex-automata, regex-syntax, regex
 
 Copyright (c) 2014 The Rust Project Developers
 
@@ -600,7 +727,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: tempfile
 
 Copyright (c) 2015 Steven Allen
 
@@ -631,7 +758,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object], [object]
+Used by: heck, unicode-width
 
 Copyright (c) 2015 The Rust Project Developers
 
@@ -662,7 +789,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: quick-error
 
 Copyright (c) 2015 The quick-error Developers
 
@@ -687,7 +814,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: hashbrown
 
 Copyright (c) 2016 Amanieu d&#x27;Antras
 
@@ -718,7 +845,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object], [object]
+Used by: proptest, rusty-fork
 
 Copyright (c) 2016 FullContact, Inc
 
@@ -749,7 +876,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: utf8parse
 
 Copyright (c) 2016 Joe Wilm
 
@@ -780,7 +907,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object], [object], [object]
+Used by: lock_api, parking_lot, parking_lot_core
 
 Copyright (c) 2016 The Rust Project Developers
 
@@ -811,7 +938,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: equivalent
 
 Copyright (c) 2016--2023
 
@@ -842,7 +969,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: scopeguard
 
 Copyright (c) 2016-2019 Ulrik Sverdrup &quot;bluss&quot; and scopeguard developers
 
@@ -873,7 +1000,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: sha2
 
 Copyright (c) 2016-2026 The RustCrypto Project Developers
 Copyright (c) 2016 Artyom Pavlov
@@ -907,7 +1034,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: fnv
 
 Copyright (c) 2017 Contributors
 
@@ -938,7 +1065,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: redox_syscall
 
 Copyright (c) 2017 Redox OS Developers
 
@@ -966,7 +1093,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: bytecount
 
 Copyright (c) 2017 The bytecount Developers
 
@@ -991,7 +1118,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: core_detect
 
 Copyright (c) 2017-2020 The Rust Project Developers
 
@@ -1022,7 +1149,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: digest
 
 Copyright (c) 2017-2025 RustCrypto Developers
 Copyright (c) 2017 Artyom Pavlov
@@ -1054,7 +1181,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: autocfg
 
 Copyright (c) 2018 Josh Stone
 
@@ -1085,7 +1212,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: smallvec
 
 Copyright (c) 2018 The Servo Project Developers
 
@@ -1116,7 +1243,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: ahash
 
 Copyright (c) 2018 Tom Kaitchuck
 
@@ -1147,7 +1274,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: block-buffer
 
 Copyright (c) 2018-2025 The RustCrypto Project Developers
 
@@ -1178,7 +1305,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: rand_core
 
 Copyright (c) 2018-2026 The Rand Project Developers
 
@@ -1209,7 +1336,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: getrandom
 
 Copyright (c) 2018-2026 The rust-random Project Developers
 Copyright (c) 2014 The Rust Project Developers
@@ -1241,7 +1368,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: bumpalo
 
 Copyright (c) 2019 Nick Fitzgerald
 
@@ -1272,7 +1399,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: chacha20
 
 Copyright (c) 2019-2026 The RustCrypto Project Developers
 
@@ -1303,7 +1430,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object], [object]
+Used by: const-oid, cpufeatures
 
 Copyright (c) 2020-2026 The RustCrypto Project Developers
 
@@ -1334,7 +1461,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: crypto-common
 
 Copyright (c) 2021-2026 RustCrypto Developers
 
@@ -1365,7 +1492,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: hybrid-array
 
 Copyright (c) 2022-2026 The RustCrypto Project Developers
 
@@ -1396,7 +1523,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object], [object], [object], [object]
+Used by: bit-set, bit-set, bit-vec, bit-vec
 
 Copyright (c) 2023 The Rust Project Developers
 
@@ -1427,7 +1554,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: micromap
 
 Copyright (c) 2023-2026 Yegor Bugayenko
 
@@ -1452,7 +1579,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object]
+Used by: annotate-snippets, anstream, anstyle-parse, anstyle-query, anstyle-wincon, anstyle, assert_cmd, clap, clap_builder, clap_derive, clap_lex, colorchoice, is_terminal_polyfill, once_cell_polyfill, predicates-core, predicates-tree, predicates, serde_spanned, termtree, toml, toml_datetime, toml_parser, toml_writer
 
 Copyright (c) Individual contributors
 
@@ -1477,7 +1604,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: libc
 
 Copyright (c) The Rust Project Developers
 
@@ -1508,7 +1635,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object], [object]
+Used by: rand, rand_xorshift
 
 Copyright 2018 Developers of the Rand project
 Copyright (c) 2014 The Rust Project Developers
@@ -1540,7 +1667,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: nohash-hasher
 
 Copyright 2018 Parity Technologies (UK) Ltd.
 
@@ -1564,7 +1691,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: zerocopy
 
 Copyright 2023 The Fuchsia Authors
 
@@ -1596,7 +1723,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: email_address
 
 Copyright 2025 Simon Johnston &lt;johnstonskj@gmail.com&gt;
 
@@ -1621,7 +1748,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object], [object]
+Used by: encoding_rs, multiversion_no_op
 
 Copyright Mozilla Foundation
 
@@ -1652,7 +1779,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object], [object]
+Used by: strum, strum_macros
 
 MIT License
 
@@ -1679,7 +1806,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object], [object]
+Used by: jsonschema, referencing
 
 MIT License
 
@@ -1706,7 +1833,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: outref
 
 MIT License
 
@@ -1732,7 +1859,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: fluent-uri
 
 MIT License
 
@@ -1758,7 +1885,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object]
+Used by: potoca-cli, potoca-contracts, potoca-core, potoca-go, potoca-ir, potoca-tlaplus, difflib, granit-parser, jsonschema-graph, jsonschema-regex, jsonschema-value, r-efi, uuid-simd, vsimd, windows-link, windows-link, windows-sys
 
 MIT License
 
@@ -1782,7 +1909,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: unarray
 
 MIT License
 
@@ -1809,7 +1936,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: simdutf8
 
 MIT License
 
@@ -1833,7 +1960,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object], [object]
+Used by: fastrand, itoa, linux-raw-sys, once_cell, proc-macro2, quote, ref-cast-impl, ref-cast, rustix, rustversion, serde-saphyr, serde, serde_core, serde_derive, serde_json, syn, syn, thiserror-impl, thiserror, unicode-ident, zmij
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -1862,7 +1989,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: allocator-api2
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -1891,7 +2018,7 @@ DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: winnow
 
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the
@@ -1915,7 +2042,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: encode_unicode
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the &quot;Software&quot;), to deal
@@ -1938,7 +2065,7 @@ SOFTWARE
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: fancy-regex
 
 The MIT License
 
@@ -1965,7 +2092,7 @@ THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: typenum
 
 The MIT License (MIT)
 
@@ -1992,7 +2119,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object], [object], [object]
+Used by: aho-corasick, encoding_rs_io, memchr
 
 The MIT License (MIT)
 
@@ -2019,7 +2146,7 @@ THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: strsim
 
 The MIT License (MIT)
 
@@ -2048,7 +2175,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: data-encoding
 
 The MIT License (MIT)
 
@@ -2076,7 +2203,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: console
 
 The MIT License (MIT)
 
@@ -2104,7 +2231,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: bstr
 
 The MIT License (MIT)
 
@@ -2131,7 +2258,7 @@ THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: base64
 
 The MIT License (MIT)
 
@@ -2158,7 +2285,7 @@ THE SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: [object]
+Used by: version_check
 
 The MIT License (MIT)
 Copyright (c) 2017-2018 Sergio Benitez
@@ -2183,7 +2310,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT No Attribution (MIT-0)
-Used by: [object]
+Used by: borrow-or-share
 
 MIT No Attribution
 
@@ -2206,7 +2333,7 @@ SOFTWARE.
 
 ================================================================================
 Unicode License v3 (Unicode-3.0)
-Used by: [object]
+Used by: unicode-ident
 
 UNICODE LICENSE V3
 
@@ -2251,7 +2378,7 @@ authorization of the copyright holder.
 
 ================================================================================
 zlib License (Zlib)
-Used by: [object]
+Used by: foldhash
 
 Copyright (c) 2024 Orson Peters
 

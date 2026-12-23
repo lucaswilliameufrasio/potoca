@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a release archive for the host (or POTOCA_PLATFORM) with reproducible metadata.
+# Build a reproducible release archive for the host (or POTOCA_PLATFORM).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -33,7 +33,10 @@ if [[ -z "$platform" ]]; then
   esac
 fi
 
-export RUSTFLAGS="${RUSTFLAGS:-} -C strip=symbols"
+remap_build="${POTOCA_REMAP_PREFIX:-/potoca-build}"
+export RUSTFLAGS="${RUSTFLAGS:-} -C strip=symbols \
+  --remap-path-prefix=${HOME}=${remap_build}/home \
+  --remap-path-prefix=${ROOT}=${remap_build}/src"
 
 echo "dist: building potoca $VERSION for $platform"
 cargo build --release --locked -p potoca-cli
@@ -44,7 +47,7 @@ cargo build --release --locked -p potoca-cli
 )
 
 if [[ ! -f THIRD_PARTY_NOTICES.txt ]]; then
-  echo "dist: THIRD_PARTY_NOTICES.txt missing; run 'make third-party-notices' first" >&2
+  echo "dist: THIRD_PARTY_NOTICES.txt missing (committed file required)" >&2
   exit 1
 fi
 
@@ -58,16 +61,45 @@ printf '%s\n' "$VERSION" >"$STAGE/VERSION"
 
 mkdir -p dist
 ARCHIVE="dist/potoca-$VERSION-$platform.tar.gz"
-rm -f "$ARCHIVE"
+TAR_LIST="dist/tar-list.txt"
+TMP_TAR="dist/archive.tar"
+rm -f "$ARCHIVE" "$TAR_LIST" "$TMP_TAR" "${ARCHIVE}.sha256"
 
 (
   cd dist/stage
-  tar -czf "$ROOT/$ARCHIVE" \
+  find "potoca-$VERSION-$platform" -print | LC_ALL=C sort
+) >"$TAR_LIST"
+
+tar_bin="${POTOCA_TAR:-tar}"
+if [[ ! -x "$tar_bin" ]] && command -v "$tar_bin" >/dev/null 2>&1; then
+  tar_bin="$(command -v "$tar_bin")"
+fi
+
+if ! "$tar_bin" --version 2>/dev/null | grep -qi gnu; then
+  # bsdtar (macOS and libarchive on Linux)
+  COPYFILE_DISABLE=1 "$tar_bin" -C dist/stage -cf "$TMP_TAR" \
+    --uid=0 --gid=0 --uname=root --gname=wheel \
+    --mtime="@${SOURCE_DATE_EPOCH}" \
+    -T "$TAR_LIST"
+else
+  "$tar_bin" -C dist/stage -cf "$TMP_TAR" \
     --owner=0 --group=0 --numeric-owner \
     --mtime="@${SOURCE_DATE_EPOCH}" \
     --sort=name \
-    "potoca-$VERSION-$platform"
-)
+    -T "$TAR_LIST"
+fi
 
-sha256sum "$ARCHIVE" | tee "${ARCHIVE}.sha256"
+# Omit gzip timestamp (portable reproducibility).
+GZIP=-n gzip -nf9 -c "$TMP_TAR" >"$ARCHIVE"
+rm -f "$TMP_TAR"
+
+sha256_digest() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$@"
+  else
+    shasum -a 256 "$@"
+  fi
+}
+
+sha256_digest "$ARCHIVE" | tee "${ARCHIVE}.sha256"
 echo "dist: wrote $ARCHIVE"

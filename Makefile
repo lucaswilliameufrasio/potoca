@@ -4,9 +4,7 @@ PREFIX ?= $(or $(CARGO_HOME),$(HOME)/.cargo)
 BINDIR := $(PREFIX)/bin
 GO_ENV := CGO_ENABLED=0 GOTOOLCHAIN=local
 
-.PHONY: all build frontend install check fmt fmt-check lint test test-unit test-e2e go-check rust-examples examples examples-tickets examples-subset third-party-notices dist
-
-VERSION := $(shell cargo metadata --format-version=1 --locked --no-deps 2>/dev/null | jq -r '.packages[] | select(.name == "potoca-cli") | .version')
+.PHONY: all build frontend install check fmt fmt-check lint test test-unit test-e2e go-check rust-examples examples examples-tickets examples-subset third-party-notices third-party-notices-check dist smoke-dist
 
 all: build frontend
 
@@ -69,11 +67,21 @@ examples-subset: build frontend
 
 check: fmt-check lint go-check rust-examples test
 
-# SPDX licence notice for Rust dependency sources linked into release binaries.
+# Regenerates THIRD_PARTY_NOTICES.txt (requires cargo-about).
 third-party-notices:
-	cargo about generate about.hbs --manifest-path Cargo.toml --workspace -o THIRD_PARTY_NOTICES.txt
+	chmod +x scripts/assemble-third-party-notices.sh
+	./scripts/assemble-third-party-notices.sh
 
-# Host release archive under dist/ (see scripts/dist.sh). Used by the release workflow.
-dist: third-party-notices
+# Fails when the committed notices file is out of date.
+third-party-notices-check: third-party-notices
+	git diff --exit-code -- THIRD_PARTY_NOTICES.txt
+
+# Host release archive under dist/ (see scripts/dist.sh). Uses committed notices.
+dist:
 	chmod +x scripts/dist.sh
 	./scripts/dist.sh
+
+# Smoke-test a dist archive (needs Go, Java, TLC on PATH; default: latest dist/*.tar.gz).
+smoke-dist:
+	chmod +x scripts/smoke-dist.sh
+	./scripts/smoke-dist.sh dist/potoca-*-*.tar.gz

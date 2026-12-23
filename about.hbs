@@ -5,7 +5,7 @@ TLC is not included; install it with `potoca tools install tlc`.
 {{#each licenses}}
 ================================================================================
 {{name}} ({{id}})
-Used by: {{#each used_by}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}
+Used by: {{#each used_by}}{{crate.name}}{{#unless @last}}, {{/unless}}{{/each}}
 
 {{text}}
 
