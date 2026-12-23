@@ -892,13 +892,14 @@ pub fn trivial_invariants(r: &Resolved, m: &Module) -> Vec<Diagnostic> {
 fn collect_literals(e: &expr::Expr, out: &mut Vec<i128>) {
     use expr::ExprKind::*;
     match &e.kind {
-        Int(i) => out.extend([*i - 1, *i, *i + 1]),
-        Constant(_, potoca_ir::Value::Int(i)) => out.extend([*i - 1, *i, *i + 1]),
+        Int(i) | Constant(_, potoca_ir::Value::Int(i)) => {
+            out.extend([i.saturating_sub(1), *i, i.saturating_add(1)]);
+        }
         Index(a, b) | Binary(_, a, b) => {
             collect_literals(a, out);
             collect_literals(b, out);
         }
-        Unary(_, x) | Member(x, _) | Len(x) | IsNil(x) => collect_literals(x, out),
+        Unary(_, x) | Member(x, _) | Len(x) | IsNil(x) | Old(x) => collect_literals(x, out),
         Quant { lo, hi, body, .. } => {
             collect_literals(lo, out);
             collect_literals(hi, out);
@@ -916,7 +917,7 @@ fn collect_strings(e: &expr::Expr, out: &mut Vec<String>) {
             collect_strings(a, out);
             collect_strings(b, out);
         }
-        Unary(_, x) | Member(x, _) | Len(x) | IsNil(x) => collect_strings(x, out),
+        Unary(_, x) | Member(x, _) | Len(x) | IsNil(x) | Old(x) => collect_strings(x, out),
         Quant { body, .. } => collect_strings(body, out),
         _ => {}
     }

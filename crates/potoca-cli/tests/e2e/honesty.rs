@@ -327,3 +327,23 @@ fn a_repository_cannot_ask_for_unlimited_execution() {
         assert!(err.contains(&format!("at most {most}")), "{err}");
     }
 }
+
+#[test]
+fn checking_a_contract_handles_every_literal() {
+    if !ready() {
+        return;
+    }
+    let go = "type S struct{ N int }\n\nfunc (s *S) Set() { s.N = 42 }";
+    let max = i128::MAX;
+    let rest = format!("actions: [Set]\ninvariants: [{{ name: Big, assert: N <= {max} }}]");
+    let dir = small(go, &rest);
+    let (code, _, err) = potoca_in(dir.path().into(), &["check"]);
+    assert_eq!(code, 0, "{err}");
+    // 42 is worth trying for old(N) too.
+    let dir = small(
+        go,
+        "actions:\n  - name: Set\n    ensures: [{ name: Kept, assert: old(N) == 42 && N == 42 }]",
+    );
+    let (_, out, _) = potoca_in(dir.path().into(), &["check"]);
+    assert!(!out.contains("is false for every"), "{out}");
+}
