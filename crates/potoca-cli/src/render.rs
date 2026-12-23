@@ -338,7 +338,7 @@ pub fn contract(r: &ContractResult, st: &Style, verbose: bool, detailed: bool) -
                 (Some(n), Some(m)) => {
                     format!("bounded to {n} calls and to slices and maps of {m} elements")
                 }
-                (None, None) if r.properties.iter().any(PropertyResult::is_data_race) => {
+                (None, None) if r.may_race() => {
                     "every sequentially consistent interleaving".into()
                 }
                 (None, None) => "exhaustive".into(),

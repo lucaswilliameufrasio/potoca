@@ -99,7 +99,7 @@ or with `./...`, every contract runs.
 
 | Option | Effect |
 |---|---|
-| `--format human\|json\|sarif` | Output format (default human). JSON is an array of results; SARIF is 2.1.0 with code flows. |
+| `--format human\|json\|sarif` | Output format (default human). JSON is an array of results; SARIF is 2.1.0 with code flows, and with the assumptions of each contract in the run's properties. |
 | `--changed` | Reuse stored results whose inputs did not change (contract text, source hash, `go.mod`, the Go toolchain and frontend, Java, TLC version and settings, Potoca version). A result with an `ERROR` is never reused. It trusts what is in `paths.output`: do not use it with results that come from a repository you do not trust. With `--exec`, counterexamples are replayed and `--conformance` runs again: only results that need neither are reused. |
 | `--exec` | Run project code in this run, to replay counterexamples and for `--conformance`. Without it, replays are reported as not run. |
 | `--no-exec` | Never run project code. This is the default. |

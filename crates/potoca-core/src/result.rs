@@ -15,7 +15,8 @@ pub enum Status {
     /// the property.
     ModelChecked,
     /// The property holds for every behaviour up to the stated bound, or for
-    /// every sequentially consistent one if the code has a data race.
+    /// every sequentially consistent one if the code has, or may have, a
+    /// data race.
     BoundedVerified,
     /// The property held on sampled executions only.
     PropertyTested,
@@ -196,14 +197,6 @@ pub struct PropertyResult {
     pub location: Option<SourceLocation>,
 }
 
-impl PropertyResult {
-    /// A race was found. The other verdicts then cover sequentially
-    /// consistent interleavings only.
-    pub fn is_data_race(&self) -> bool {
-        self.origin == "builtin" && self.name == "NoDataRace" && self.status == Status::Violated
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Exploration {
     pub states_generated: Option<u64>,
@@ -252,6 +245,14 @@ pub struct ContractResult {
 }
 
 impl ContractResult {
+    /// Whether verdicts cover sequentially consistent interleavings only:
+    /// calls overlap, and the code has a data race or nobody looked for one.
+    pub fn may_race(&self) -> bool {
+        let check =
+            (self.properties.iter()).find(|p| p.origin == "builtin" && p.name == "NoDataRace");
+        self.exploration.callers > 1 && check.is_none_or(|p| p.status == Status::Violated)
+    }
+
     /// Aggregate status: the worst property status, where an error beats a
     /// timeout, which beats an unsupported construct, which beats a violation...
     pub fn aggregate(properties: &[PropertyResult]) -> Status {

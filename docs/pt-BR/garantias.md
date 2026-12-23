@@ -49,6 +49,10 @@ estar legitimamente inconsistente. As propriedades embutidas (`NoPanic`,
   Go com data race não tem semântica sequencialmente consistente. As
   propriedades aprovadas passam a cobrir só intercalações sequencialmente
   consistentes e aparecem como `BOUNDED_VERIFIED`, nunca `MODEL_CHECKED`.
+- **Sem a checagem de corrida** (`checks.no_data_race: false` com mais de um
+  chamador), o Potoca não sabe se há corrida. As propriedades aprovadas também
+  ficam `BOUNDED_VERIFIED`, e uma premissa diz que corridas não foram
+  verificadas.
 
 ## Modelo × implementação
 

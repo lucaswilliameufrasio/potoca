@@ -105,7 +105,7 @@ Se algo quebrar, o Potoca mostra:
 | Status | Leitura |
 |---|---|
 | `MODEL_CHECKED` | Todos os estados do modelo foram visitados, sem violação |
-| `BOUNDED_VERIFIED` | Igual, mas só até N chamadas, ou só para intercalações sequencialmente consistentes se há condição de corrida |
+| `BOUNDED_VERIFIED` | Igual, mas só até N chamadas, ou só para intercalações sequencialmente consistentes se há condição de corrida ou se ela não foi verificada |
 | `VIOLATED` | Existe contraexemplo |
 | `INCONCLUSIVE` | Sem veredito: overflow fora da faixa do TLC, ação que nunca muda o estado etc. |
 | `UNSUPPORTED` | O código usa algo que o Potoca ainda não modela |

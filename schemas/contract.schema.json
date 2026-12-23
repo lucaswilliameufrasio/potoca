@@ -77,7 +77,7 @@
         "no_panic": { "type": "boolean", "default": true },
         "no_deadlock": { "type": "boolean", "default": true },
         "no_overflow": { "type": "boolean", "default": true },
-        "no_data_race": { "type": "boolean", "default": true },
+        "no_data_race": { "type": "boolean", "default": true, "description": "With several callers, false limits every verdict to BOUNDED_VERIFIED." },
         "vacuity": { "type": "boolean", "default": true }
       }
     },

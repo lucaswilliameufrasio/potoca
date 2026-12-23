@@ -337,6 +337,9 @@ pub fn assumptions(p: &Prepared) -> Vec<String> {
                 .into(),
         ),
     }
+    if races_unchecked(r) {
+        a.push("Data races were not checked: the contract sets checks.no_data_race to false. If the code has one, Go may do more than the interleavings explored.".into());
+    }
     a.push("Contract invariants are checked between calls (no call in progress) and before any crash; built-in properties are checked in every state.".into());
     a.push("Integers follow Go's fixed-width semantics; a value outside TLC's 32-bit range stops the run with an INCONCLUSIVE verdict.".into());
     if r.actions.iter().any(|act| {
@@ -411,6 +414,11 @@ fn trace_state_values(
     potoca_go::harness::parse_state(&last.fields, m)
 }
 
+/// Calls overlap and the contract turned the race check off.
+fn races_unchecked(r: &Resolved) -> bool {
+    r.callers > 1 && !r.checks.no_data_race
+}
+
 struct TlcSummary {
     version: Option<String>,
     exploration: Exploration,
@@ -432,7 +440,8 @@ fn check_properties(
 ) {
     let _ = env;
     let r = &p.resolved;
-    let mut success = if r.max_calls.is_some() {
+    let unchecked = races_unchecked(r);
+    let mut success = if r.max_calls.is_some() || unchecked {
         Status::BoundedVerified
     } else {
         Status::ModelChecked
@@ -477,7 +486,7 @@ fn check_properties(
         let prune: Vec<&str> = pruned.iter().map(String::as_str).collect();
         let cfg = model.cfg_pruned(&names, &prune);
         let cut = summary.exploration.max_len;
-        let conditional = (!pruned_labels.is_empty() || raced || cut.is_some()).then(|| {
+        let conditional = (!pruned_labels.is_empty() || raced || unchecked || cut.is_some()).then(|| {
             let mut parts = Vec::new();
             if let Some(n) = cut {
                 parts.push(format!(
@@ -497,6 +506,11 @@ fn check_properties(
             if raced {
                 parts.push(
                     "the code has a data race, so this covers sequentially consistent interleavings only; Go may produce other results".to_string(),
+                );
+            }
+            if unchecked {
+                parts.push(
+                    "data races were not checked (checks.no_data_race is false), so this covers sequentially consistent interleavings only".to_string(),
                 );
             }
             format!("conditional: {}", parts.join("; "))
@@ -1066,13 +1080,6 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
     }
 
     let mut assumptions = assumptions(p);
-    if summary.auto_bound.is_none() && properties.iter().any(PropertyResult::is_data_race) {
-        for a in &mut assumptions {
-            if a.starts_with("Exploration is exhaustive") {
-                *a = "Exploration covers every sequentially consistent interleaving. The code has a data race, so Go may do more than that.".into();
-            }
-        }
-    }
     if let Some(n) = summary.auto_bound {
         assumptions.retain(|a| !a.starts_with("Exploration is exhaustive"));
         assumptions.push(format!(
@@ -1088,7 +1095,7 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
     assumptions.extend(summary.notes);
     summary.exploration.duration_ms = started.elapsed().as_millis();
     let status = ContractResult::aggregate(&properties);
-    ContractResult {
+    let mut result = ContractResult {
         format_version: RESULT_FORMAT_VERSION,
         reproduce: reproduce_cmd(&id),
         id,
@@ -1103,7 +1110,15 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
         assumptions,
         diagnostics,
         inputs,
+    };
+    if result.may_race() {
+        for a in &mut result.assumptions {
+            if a.starts_with("Exploration is exhaustive over") {
+                *a = "Exploration covers every sequentially consistent interleaving (no call bound).".into();
+            }
+        }
     }
+    result
 }
 
 fn backend_error(message: String) -> PropertyResult {

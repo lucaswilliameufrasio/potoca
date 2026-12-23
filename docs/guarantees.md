@@ -27,7 +27,7 @@ declared, or about code that is not in the model.
 |---|---|---|
 | `PROVEN` | Holds for all inputs, no bound. *Not produced by V0.1* (needs a deductive backend). | 0 |
 | `MODEL_CHECKED` | Exhaustive over the finite model the contract defines. | 0 |
-| `BOUNDED_VERIFIED` | Exhaustive up to a bound on the number of calls (`model.max_calls`, or a bound Potoca added after a violation, which the message states) or on the length of slices and maps (`model.max_len`, when some behaviour needed a longer one). Also what holds in every sequentially consistent interleaving of code with a data race. | 0 |
+| `BOUNDED_VERIFIED` | Exhaustive up to a bound on the number of calls (`model.max_calls`, or a bound Potoca added after a violation, which the message states) or on the length of slices and maps (`model.max_len`, when some behaviour needed a longer one). Also what holds in every sequentially consistent interleaving, when the code has a data race or the contract turned that check off. | 0 |
 | `PROPERTY_TESTED` | Held on sampled executions (for example the `Conformance` differential test). Evidence, not proof. | 0 |
 | `VIOLATED` | A counterexample exists. Potoca says whether it is on the model only or **confirmed on the implementation** by replay. | 1 |
 | `INCONCLUSIVE` | No verdict: the model hit something it cannot represent faithfully (a TLC integer overflow, a value outside the type), or a check was vacuous. | 2 |
@@ -43,7 +43,7 @@ counts.
 
 ## Conditional verdicts
 
-Two situations make a passing verdict conditional, and Potoca says so in the
+Three situations make a passing verdict conditional, and Potoca says so in the
 property's message:
 
 - **After a violation.** Once a property is violated, Potoca re-runs TLC for
@@ -58,6 +58,11 @@ property's message:
   violated, every other passing property is marked as covering those
   interleavings only, and its status is `BOUNDED_VERIFIED`, never
   `MODEL_CHECKED`.
+- **Without the race check.** With several callers and
+  `checks.no_data_race: false`, Potoca does not know whether the code has a
+  data race. Passing properties are `BOUNDED_VERIFIED` for the same reason,
+  and an assumption says that data races were not checked. With one caller,
+  calls do not overlap and nothing changes.
 
 ## Execution model
 

@@ -30,6 +30,11 @@ uses [Semantic Versioning](https://semver.org/).
 - `potoca contracts diff <contract>` ignores the deletion of other contracts,
   and accepts the name or path of a deleted one.
 - `potoca check --format json` lists the notes about the code too.
+- With several callers and `checks.no_data_race: false`, verdicts are at most
+  `BOUNDED_VERIFIED`, and an assumption says that data races were not checked.
+  The exit code is the same.
+- SARIF output lists the assumptions of each contract in the properties of the
+  run.
 - Contracts: names of built-in properties (`NoPanic`, `Conformance`, ...) are
   reserved, unknown keys inside an action are errors, and a parameter called
   `result` or `self` cannot be read in two ways.

@@ -84,6 +84,10 @@ pub fn to_sarif(results: &[ContractResult], tool_version: &str) -> Value {
             sarif_results.push(res);
         }
     }
+    let assumptions: serde_json::Map<String, Value> = results
+        .iter()
+        .map(|r| (r.contract_file.clone(), json!(r.assumptions)))
+        .collect();
     json!({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
@@ -95,6 +99,7 @@ pub fn to_sarif(results: &[ContractResult], tool_version: &str) -> Value {
                 "rules": rules,
             }},
             "results": sarif_results,
+            "properties": { "assumptions": assumptions },
         }]
     })
 }

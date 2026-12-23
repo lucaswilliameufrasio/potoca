@@ -418,3 +418,57 @@ fn notes_name_the_model_that_was_kept() {
     assert!(out.contains("models/small/vacuity1"), "{out}");
     assert!(!out.contains("models/.small."), "{out}");
 }
+
+#[test]
+fn races_that_were_not_looked_for_are_mentioned() {
+    if !ready() {
+        return;
+    }
+    const UNCHECKED: &str = "Data races were not checked";
+    let racy = LOCKED.replace("\ts.mu.Lock()\n", "\ts.N = 1\n\ts.mu.Lock()\n");
+    // Potoca cannot tell whether there is a race, so both get the same status.
+    for go in [racy.as_str(), LOCKED] {
+        let rest = |callers: u32, most: u32| {
+            format!(
+                "actions: [Inc]\nmodel: {{ callers: {callers} }}\nchecks: {{ no_data_race: false }}\ninvariants: [{{ name: Max, assert: N <= {most} }}]"
+            )
+        };
+        let dir = small(go, &rest(2, 3));
+        let (code, rs) = json_in(dir.path().into(), &["verify"]);
+        assert_eq!(code, 0, "{}", rs[0]);
+        assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED");
+        for p in rs[0]["properties"].as_array().unwrap() {
+            assert_eq!(p["status"], "BOUNDED_VERIFIED", "{p}");
+            let message = p["message"].as_str().unwrap_or_default();
+            assert!(message.contains("data races were not checked"), "{p}");
+        }
+        let assumptions = rs[0]["assumptions"].to_string();
+        assert!(assumptions.contains(UNCHECKED), "{assumptions}");
+        assert!(!assumptions.contains("exhaustive over every"));
+        let report = |args: &[&str]| potoca_in(dir.path().into(), args).1;
+        let out = report(&["report"]);
+        assert!(!out.contains("MODEL_CHECKED"), "{out}");
+        assert!(!out.contains(", exhaustive,"), "{out}");
+        assert!(out.contains("data races were not checked"), "{out}");
+        assert!(report(&["explain"]).contains(UNCHECKED));
+        let sarif = report(&["report", "--format", "sarif"]);
+        assert!(sarif.contains(UNCHECKED), "{sarif}");
+        assert!(!sarif.contains("MODEL_CHECKED"), "{sarif}");
+
+        // It is said next to a violation as well.
+        let dir = small(go, &rest(2, 0));
+        let (code, rs) = json_in(dir.path().into(), &["verify"]);
+        assert_eq!(code, 1);
+        assert!(rs[0]["assumptions"].to_string().contains(UNCHECKED));
+        assert_eq!(prop(&rs[0], "NoPanic")["status"], "BOUNDED_VERIFIED");
+
+        // Calls of one caller do not overlap: nothing was left out.
+        let dir = small(go, &rest(1, 3));
+        let (code, rs) = json_in(dir.path().into(), &["verify"]);
+        assert_eq!(code, 0);
+        assert_eq!(rs[0]["status"], "MODEL_CHECKED");
+        assert!(!rs[0].to_string().to_lowercase().contains("data races were"));
+        let (_, out, _) = potoca_in(dir.path().into(), &["report"]);
+        assert!(out.contains(", exhaustive,"), "{out}");
+    }
+}
