@@ -4,7 +4,7 @@ PREFIX ?= $(or $(CARGO_HOME),$(HOME)/.cargo)
 BINDIR := $(PREFIX)/bin
 GO_ENV := CGO_ENABLED=0 GOTOOLCHAIN=local
 
-.PHONY: all build frontend rust-frontend install check fmt fmt-check lint test test-unit test-e2e go-check rust-examples examples examples-tickets examples-subset third-party-notices third-party-notices-check dist smoke-dist
+.PHONY: all build frontend rust-frontend install install-rust-frontend check fmt fmt-check lint test test-unit test-e2e go-check rust-examples examples examples-tickets examples-subset third-party-notices third-party-notices-check dist smoke-dist
 
 all: build frontend rust-frontend
 
@@ -31,6 +31,12 @@ rust-frontend:
 install:
 	cargo install --path crates/potoca-cli --locked --root $(PREFIX)
 	cd frontends/go && $(GO_ENV) go build -trimpath -o $(BINDIR)/potoca-go-frontend ./cmd/potoca-go-frontend
+
+# The Rust frontend links against the pinned nightly compiler, so it is built
+# on the machine that uses it and is not part of the release archives.
+install-rust-frontend: rust-frontend
+	mkdir -p $(BINDIR)
+	install -m 755 frontends/rust/target/debug/potoca-rust-frontend $(BINDIR)/potoca-rust-frontend
 
 fmt:
 	cargo fmt --all

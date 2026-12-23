@@ -81,7 +81,7 @@ mutate`, código cujo comportamento nenhuma propriedade observa.
   contrato.
 - Nada sobre comportamentos de memória fraca de código com corrida, além de
   apontar a corrida.
-- Nada sobre vivacidade ou término (a V0.1 checa só segurança, além de
+- Nada sobre vivacidade ou término (o Potoca checa só segurança, além de
   deadlock).
 - Os fingerprints de estado do TLC são hashes de 64 bits. O TLC estima a
   chance de colisão, e o Potoca guarda essa estimativa no resultado.

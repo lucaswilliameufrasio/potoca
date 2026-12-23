@@ -117,7 +117,7 @@ or with `./...`, every contract runs.
 | `--conformance` | Differential test: model versus compiled code on random call sequences. Requires `--exec`. |
 | `--no-vacuity` | Skip vacuity checks. |
 | `--timeout <s>` | Override the TLC timeout. |
-| `--backend tlc` | The only backend in V0.1. |
+| `--backend tlc` | The only backend for now. |
 | `-v` | Show every step, assumptions and notes. |
 
 Results are stored as `.potoca/out/results/<id>.json`, and the latest run as

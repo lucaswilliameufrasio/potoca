@@ -1885,7 +1885,7 @@ SOFTWARE.
 
 ================================================================================
 MIT License (MIT)
-Used by: potoca-cli, potoca-contracts, potoca-core, potoca-go, potoca-ir, potoca-tlaplus, difflib, granit-parser, jsonschema-graph, jsonschema-regex, jsonschema-value, r-efi, uuid-simd, vsimd, windows-link, windows-link, windows-sys
+Used by: potoca-cli, potoca-contracts, potoca-core, potoca-go, potoca-ir, potoca-rust, potoca-tlaplus, difflib, granit-parser, jsonschema-graph, jsonschema-regex, jsonschema-value, r-efi, uuid-simd, vsimd, windows-link, windows-link, windows-sys
 
 MIT License
 

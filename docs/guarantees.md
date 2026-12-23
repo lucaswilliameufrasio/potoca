@@ -27,7 +27,7 @@ declared, or about code that is not in the model.
 
 | Status | Meaning | Exit code |
 |---|---|---|
-| `PROVEN` | Holds for all inputs, no bound. *Not produced by V0.1* (needs a deductive backend). | 0 |
+| `PROVEN` | Holds for all inputs, no bound. *Not produced yet* (needs a deductive backend). | 0 |
 | `MODEL_CHECKED` | Exhaustive over the finite model the contract defines. | 0 |
 | `BOUNDED_VERIFIED` | Exhaustive up to a bound on the number of calls (`model.max_calls`, or a bound Potoca added after a violation, which the message states) or on the length of slices and maps (`model.max_len`, when some behaviour needed a longer one). Also what holds in every sequentially consistent interleaving, when the code has a data race or the contract turned that check off. | 0 |
 | `PROPERTY_TESTED` | Held on sampled executions (for example the `Conformance` differential test). Evidence, not proof. | 0 |
@@ -169,7 +169,7 @@ looks for:
 - Nothing about argument values, initial states or caller counts outside the
   contract.
 - Nothing about weak-memory behaviours of racy code beyond flagging the race.
-- Nothing about liveness or termination (V0.1 checks safety only, apart from
+- Nothing about liveness or termination (Potoca checks safety only, apart from
   deadlock).
 - TLC's state fingerprints are 64-bit hashes. A collision could in principle
   hide a state. TLC reports the estimated probability, and Potoca records it

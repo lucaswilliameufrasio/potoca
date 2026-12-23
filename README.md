@@ -2,49 +2,104 @@
 
 **Your code makes promises. Potoca checks them.**
 
-*(Teu código tá funcionando mesmo ou é só potoca? — [leia em português](README.pt-BR.md))*
+*([Leia em português](README.pt-BR.md))*
 
-Potoca is an open-source formal verification tool for everyday Go and Rust
-code. You write the properties your code promises (*stock never goes
-negative*, *a duplicated webhook never charges twice*) in a small YAML
-contract that lives outside your code. Potoca extracts a model from the
-unmodified source,
-explores every reachable state with the official TLA+ model checker, TLC,
-and shows a concrete sequence of calls when a promise breaks. It then replays
-that sequence on the real code to confirm it.
+Potoca finds bugs that tests tend to miss, in Go and Rust code. You write down
+what the code promises, such as *we never sell more tickets than we have*, and
+Potoca tries every order of calls that can happen, within limits you set. If
+one of them breaks the promise, it shows you the exact calls.
 
-- **Zero changes to your code.** No annotations, macros, build tags, runtime
-  dependencies or `go.mod` edits. To remove Potoca, delete `potoca.toml` and
-  `.potoca/`.
-- **Deterministic.** The verdict comes from TLC, with a fixed seed and
-  fingerprint and a pinned version. No LLM in the loop.
-- **Offline.** After `potoca tools install tlc`, nothing touches the network.
-  TLC runs in a network-less sandbox where available.
-- **Honest results.** `MODEL_CHECKED` means exhaustively explored within the
-  stated model. Anything Potoca can't model is reported as `UNSUPPORTED` or
-  `INCONCLUSIVE`, never as passing.
+This is real output, for a ticket shop with a planted bug (shortened with `…`):
 
-> Status: **V0.2 in progress**, experimental. Go and a first Rust subset
-> ([docs/go-subset.md](docs/go-subset.md), [docs/rust-subset.md](docs/rust-subset.md)).
-> Read [what a verdict means](docs/guarantees.md) before trusting one.
+```text
+$ potoca verify --exec inventory-buggy
+VIOLATED         inventory-buggy  .potoca/contracts/inventory-buggy.proof.yaml
+  VIOLATED         NoOverselling  Sold <= Capacity
+      counterexample on the model, confirmed on the implementation: 2 call(s), 20 step(s)
+      initial: Available=3 Capacity=3 Refunded=0 Reserved=0 Sold=0
+        1. Confirm(qty=2)   → nil   Available 3→1, Sold 0→2   buggy/inventory/inventory.go:53,55
+        2. Confirm(qty=2)   → nil   Available 1→-1, Sold 2→4  buggy/inventory/inventory.go:53,55
+      in the violating state: Sold = 4, Capacity = 3
+      replay: CONFIRMED on the implementation — after 2 real call(s) NoOverselling is false on the implementation (Sold=4, Capacity=3)
+  …
+```
 
-## A two-minute demo
+Two late payment confirmations sold 4 tickets for an event that has 3. Potoca
+found that sequence by itself, then ran it on the compiled code to confirm it.
 
-Requirements: Go ≥ 1.27, Java ≥ 11, and either a [prebuilt release](docs/install.md)
-(Linux or macOS, amd64 or arm64) or Rust ≥ 1.100 to build from source.
+## What it is for
+
+Code that keeps state and has rules that must always hold:
+
+- **Stock and seats:** never sell more than you have, never lose an item.
+- **Payments:** a webhook that arrives twice, late or out of order never
+  charges twice.
+- **Status flows:** a refunded order never goes back to paid.
+- **Shared data:** goroutines or threads that call the same object never
+  deadlock, race or see a broken total.
+- **Limits and counters:** a quota is never exceeded, a balance never goes
+  negative.
+
+It is not for I/O, whole services or user interfaces: Potoca checks one type
+and its methods at a time.
+
+## What it solves
+
+A test checks the sequences someone thought of. The expensive bugs are in the
+ones nobody did: the payment that is confirmed after the hold expired, the
+second webhook, two buyers in the same instant.
+
+Formal verification covers those cases, but it usually means learning a
+specification language and keeping a second version of the system by hand.
+Potoca builds the model from the code you already have, and hands it to
+[TLC](https://github.com/tlaplus/tlaplus), the official TLA+ model checker.
+
+- **Your code does not change.** No annotations, macros, build tags or new
+  dependencies. The promises live in a small YAML file outside the code. To
+  remove Potoca, delete `potoca.toml` and `.potoca/`.
+- **It says what it does not know.** Code that Potoca cannot model is
+  `UNSUPPORTED` or `INCONCLUSIVE`, never "passed".
+- **It runs project code only when you ask**, with `--exec` or
+  `potoca reproduce`.
+- **Same input, same verdict.** No LLM takes part, and after TLC is
+  installed Potoca itself does not use the network.
+
+## Why the name
+
+*Potoca* (po-TO-ca) is popular Brazilian Portuguese for a lie or a tall tale.
+Code that says "stock never goes negative" may be telling one, and this tool
+finds out. In Portuguese the motto is *"teu código tá funcionando mesmo ou é
+só potoca?"*: is your code really working, or is it just potoca?
+
+## Status
+
+**V0.2, experimental.** The contract format and the output can still change.
+
+| | |
+|---|---|
+| Go | [A subset of the language](docs/go-subset.md), with slices, maps, mutexes, atomics and calls between functions |
+| Rust | **Experimental**, and a [much smaller subset](docs/rust-subset.md). Range `for` loops, bit operations and `arr.len()`, among others, are refused with a diagnostic. It has to be built from source |
+| Systems | Linux and macOS, amd64 and arm64. No Windows. See [compatibility](docs/compatibility.md) |
+
+Read [what a verdict means](docs/guarantees.md) before you trust one.
+
+## Try it
+
+You need Go 1.27 or newer and Java 11 or newer. Install a
+[prebuilt release](docs/install.md), or build from source with Rust 1.100 or
+newer:
 
 ```sh
 git clone https://github.com/lucaswilliameufrasio/potoca && cd potoca
 make install                     # potoca + potoca-go-frontend into ~/.cargo/bin
-potoca tools install tlc         # downloads tla2tools.jar 1.8.0, checks SHA-256
+potoca tools install tlc         # downloads TLC 1.8.0 and checks its SHA-256
 cd examples/tickets
-potoca doctor
-potoca verify --exec inventory-buggy   # --exec: replay on the real code
+potoca verify --exec inventory-buggy
 ```
 
-`examples/tickets/buggy/inventory/inventory.go` is ordinary Go code with no
-Potoca annotations, and it contains two bugs. The contract
-`.potoca/contracts/inventory-buggy.proof.yaml` says:
+`examples/tickets/buggy/inventory/inventory.go` is ordinary Go code. Its
+contract, `.potoca/contracts/inventory-buggy.proof.yaml`, says what must hold
+(shortened):
 
 ```yaml
 version: 1
@@ -61,35 +116,22 @@ invariants:
     assert: Available + Reserved + Sold + Refunded == Capacity
 ```
 
-Potoca's output (abridged):
+`potoca verify` with no name checks all ten contracts of the example: expiring
+holds, late, duplicated and reordered webhooks, concurrent buyers and refunds.
+The correct versions pass and the buggy ones do not.
 
-```text
-VIOLATED         inventory-buggy  .potoca/contracts/inventory-buggy.proof.yaml
-  VIOLATED         NoOverselling  Sold <= Capacity
-      counterexample on the model, confirmed on the implementation: 2 call(s), 20 step(s)
-      initial: Available=3 Capacity=3 Refunded=0 Reserved=0 Sold=0
-        1. Confirm(qty=2)   → nil   Available 3→1, Sold 0→2   buggy/inventory/inventory.go:53,55
-        2. Confirm(qty=2)   → nil   Available 1→-1, Sold 2→4  buggy/inventory/inventory.go:53,55
-      in the violating state: Sold = 4, Capacity = 3
-      replay: CONFIRMED on the implementation — after 2 real call(s) NoOverselling is false (Sold=4, Capacity=3)
-  VIOLATED         StockConsistency  Available + Reserved + Sold + Refunded == Capacity
-        1. Confirm(qty=1)   → nil   Available 3→2, Sold 0→1
-        2. Refund(qty=1)    → nil   Available 2→3, Refunded 0→1, Sold 1→0   buggy/inventory/inventory.go:82,83,85
-  explored 849 distinct states (960 generated), depth 32, exhaustive, 1 caller(s), 4.1s
-  reproduce: potoca reproduce r-a9e3118507b4
+**In your own Go project:** `potoca init` creates the configuration,
+`potoca discover` lists the types worth checking, and `potoca suggest` writes a
+first draft of a contract for you to review.
+
+**For Rust**, build the extra frontend, which needs a pinned nightly compiler
+(your project stays on stable). From the root of the repository:
+
+```sh
+rustup toolchain install nightly-2026-12-02 --component rustc-dev,llvm-tools,rust-src,clippy,rustfmt
+make install-rust-frontend
+potoca -C examples/tickets-rust verify --exec inventory-buggy
 ```
-
-The first bug: confirming a payment without a reservation takes stock
-straight from `Available`, so two late confirmations oversell. The second: a
-refund puts the ticket back on sale. Both were found with no hint beyond the
-contract, and both were replayed on the compiled Go code (`go test -overlay`,
-with nothing written to your tree) to confirm they really happen.
-
-Run `potoca verify` with no arguments to check all ten case-study contracts.
-They cover temporary holds with a 10-minute expiry, late payment confirmation,
-duplicated and out-of-order webhooks, concurrent buyers, ticket use and
-refunds. The correct variants come out `MODEL_CHECKED`, the buggy and racy
-ones `VIOLATED` ([benchmarks](docs/benchmarks.md)).
 
 ## How it works
 
@@ -103,7 +145,8 @@ Go source ──go/packages+SSA──▶ IR (typed, versioned JSON) ──▶ TL
    package and translates the methods named in the contract into Potoca's IR.
    Every field read, write, lock and unlock is a separate operation with its
    source location. Anything outside the supported subset becomes an explicit
-   diagnostic.
+   diagnostic. The **Rust frontend** (`frontends/rust`) does the same from the
+   compiler's own representation of the code (MIR).
 2. **`potoca-tlaplus`** turns the IR and the contract into a TLA+ module. Each
    caller is a frame with a program counter, and every shared-state access is
    its own atomic step, so concurrent callers interleave the way goroutines
@@ -111,7 +154,7 @@ Go source ──go/packages+SSA──▶ IR (typed, versioned JSON) ──▶ TL
    division by zero and out-of-range indexes) are encoded exactly or reported
    as unrepresentable.
 3. **TLC** explores the model and writes a JSON trace if it finds a violation.
-4. Potoca maps the trace back to Go calls, lines and state changes. With
+4. Potoca maps the trace back to calls, lines and state changes. With
    `--exec`, it **replays** the calls on the real code, and it can run
    **differential tests** between the model and the compiled code
    (`--conformance`).
@@ -127,9 +170,11 @@ invariants that are true for every value.
 |---|---|
 | `potoca init` | Create `potoca.toml` and `.potoca/contracts/` |
 | `potoca doctor` | Check Go, Java, TLC, the frontend and the sandbox |
+| `potoca discover [packages…]` | List the Go types worth verifying |
+| `potoca suggest <type>` | Draft a contract, for review, with invariants that TLC checked |
 | `potoca tools install tlc` | Download TLC 1.8.0 and verify its digest |
 | `potoca check` | Validate contracts against the code (no model checking) |
-| `potoca verify [contracts…]` | Extract, model check, replay; `--format json\|sarif`, `--changed`, `--exec`, `--conformance` |
+| `potoca verify [contracts…]` | Extract and model check; `--exec` also replays counterexamples on the real code; `--format json\|sarif`, `--changed`, `--conformance` |
 | `potoca model-check` | Like `verify` but never executes project code |
 | `potoca explain <id\|last>` | Show a stored result in full, including assumptions |
 | `potoca reproduce <id\|last>` | Replay counterexamples on the real implementation |
@@ -145,7 +190,8 @@ error, `4` tool or internal error, `5` contract weakened. See
 ## Documentation
 
 - [Writing contracts](docs/contracts.md) and the [JSON Schemas](schemas/)
-- [The supported Go subset](docs/go-subset.md)
+- [The supported Go subset](docs/go-subset.md) and [Rust subset](docs/rust-subset.md)
+- [Installing a release](docs/install.md)
 - [What a verdict guarantees](docs/guarantees.md): read this one
 - [CLI reference](docs/cli.md) · [Compatibility](docs/compatibility.md) · [Benchmarks](docs/benchmarks.md)
 - [Architecture](ARCHITECTURE.md) · [Decisions (ADRs)](docs/adr/) · [Roadmap](ROADMAP.md)
