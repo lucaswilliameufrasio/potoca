@@ -5,6 +5,14 @@ need **Go** (to analyse projects) and **Java 11+** with TLC (`potoca tools
 install tlc`) to run verification. Rust is not required to use a release
 binary.
 
+On Linux, the `potoca` binary is linked against **GNU libc**. Builds are
+produced on Ubuntu 24.04 today; `objdump -T` on those binaries shows symbols
+up to **GLIBC_2.39**, so you need glibc **2.39 or newer** on the host (for
+example Ubuntu 24.04, Debian trixie, Fedora 40+). `potoca-go-frontend` is a
+static Go executable and does not add a separate libc requirement. A musl
+static build or an older glibc baseline is not offered yet; see
+[compatibility.md](compatibility.md).
+
 After the first version tag, archives will appear on the
 [GitHub Releases](https://github.com/lucaswilliameufrasio/potoca/releases) page.
 Each tagged release is expected to publish:

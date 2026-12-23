@@ -11,14 +11,19 @@ and `make examples` (all case-study contracts and the Go subset examples).
 
 | Platform | Status in V0.1 |
 |---|---|
-| Linux x86_64 (amd64) | **Tested** on `ubuntu-24.04` in CI run 51218043006 |
-| Linux aarch64 (arm64) | **Tested** on `ubuntu-24.04-arm` in CI run 51218043006 |
+| Linux x86_64 (amd64) | **Tested** on `ubuntu-24.04` in CI run 51218043006. Release `potoca` binaries need **glibc ≥ 2.39** (highest `GLIBC_*` symbol in the ubuntu-24.04 build is 2.39). `potoca-go-frontend` is statically linked. |
+| Linux aarch64 (arm64) | **Tested** on `ubuntu-24.04-arm` in CI run 51218043006. Same glibc note as amd64 (release builds use the same Ubuntu 24.04 baselines). |
 | macOS arm64 | **Tested** on `macos-15` in CI run 51218043006. No network sandbox: `unshare` is Linux-only, so `sandbox = "auto"` runs TLC without it, and `"required"` refuses to run. |
 | macOS x86_64 | **Not yet tested** in recorded CI. The release workflow is set up to build `darwin-amd64` on `macos-15-intel` once a tag is published; behaviour is expected to match other POSIX targets. Same sandbox note as arm64. |
 | Windows | Not supported |
 
 Prebuilt archives for all four POSIX targets above will ship with the first
 version tag; see [install.md](install.md).
+
+**Follow-up (not in V0.1):** ship Linux `potoca` against an older glibc
+baseline (for example manylinux / `rustup` build images) or as a **musl**
+static binary so hosts below glibc 2.39 can run releases without building from
+source.
 
 ## Toolchain
 

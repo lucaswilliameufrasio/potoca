@@ -70,7 +70,6 @@ jobs:
       - name: Smoke-test archive
         env:
           GOTOOLCHAIN: local
-          SMOKE_FORBID_PREFIX: ${{ env.HOME }}
         run: |
           chmod +x scripts/smoke-dist.sh
           ./scripts/smoke-dist.sh dist/potoca-*-${{ matrix.platform }}.tar.gz

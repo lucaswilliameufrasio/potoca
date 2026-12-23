@@ -59,15 +59,32 @@ install -m 755 target/release/potoca-go-frontend "$STAGE/bin/potoca-go-frontend"
 install -m 644 LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.txt "$STAGE/"
 printf '%s\n' "$VERSION" >"$STAGE/VERSION"
 
+set_tree_mtime() {
+  local epoch=$1
+  local root=$2
+  local touch_ts
+  if date -u -d "@0" '+%Y' >/dev/null 2>&1; then
+    touch_ts="$(TZ=UTC date -u -d "@${epoch}" +%Y%m%d%H%M.%S)"
+  else
+    touch_ts="$(TZ=UTC date -u -r "${epoch}" +%Y%m%d%H%M.%S)"
+  fi
+  while IFS= read -r path; do
+    TZ=UTC touch -t "$touch_ts" "$path"
+  done < <(find "$root" -depth -print)
+}
+
+set_tree_mtime "$SOURCE_DATE_EPOCH" "$STAGE"
+
 mkdir -p dist
 ARCHIVE="dist/potoca-$VERSION-$platform.tar.gz"
+ARCHIVE_NAME="$(basename "$ARCHIVE")"
 TAR_LIST="dist/tar-list.txt"
 TMP_TAR="dist/archive.tar"
 rm -f "$ARCHIVE" "$TAR_LIST" "$TMP_TAR" "${ARCHIVE}.sha256"
 
 (
   cd dist/stage
-  find "potoca-$VERSION-$platform" -print | LC_ALL=C sort
+  find "potoca-$VERSION-$platform" -type f -print | LC_ALL=C sort
 ) >"$TAR_LIST"
 
 tar_bin="${POTOCA_TAR:-tar}"
@@ -79,13 +96,13 @@ if ! "$tar_bin" --version 2>/dev/null | grep -qi gnu; then
   # bsdtar (macOS and libarchive on Linux)
   COPYFILE_DISABLE=1 "$tar_bin" -C dist/stage -cf "$TMP_TAR" \
     --uid=0 --gid=0 --uname=root --gname=wheel \
-    --mtime="@${SOURCE_DATE_EPOCH}" \
+    -n \
     -T "$TAR_LIST"
 else
   "$tar_bin" -C dist/stage -cf "$TMP_TAR" \
     --owner=0 --group=0 --numeric-owner \
-    --mtime="@${SOURCE_DATE_EPOCH}" \
     --sort=name \
+    --no-recursion \
     -T "$TAR_LIST"
 fi
 
@@ -101,5 +118,8 @@ sha256_digest() {
   fi
 }
 
-sha256_digest "$ARCHIVE" | tee "${ARCHIVE}.sha256"
+(
+  cd dist
+  sha256_digest "$ARCHIVE_NAME" | tee "${ARCHIVE_NAME}.sha256"
+)
 echo "dist: wrote $ARCHIVE"

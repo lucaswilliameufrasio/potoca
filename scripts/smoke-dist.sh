@@ -13,8 +13,28 @@ if [[ ! -f "$archive" ]]; then
   exit 1
 fi
 
-extract_root="${SMOKE_ROOT:-$(mktemp -d /tmp/potoca-smoke.XXXXXX)}"
-trap 'rm -rf "$extract_root"' EXIT
+created_extract_root=false
+if [[ -n "${SMOKE_ROOT:-}" ]]; then
+  extract_root="$SMOKE_ROOT"
+else
+  extract_root="$(mktemp -d /tmp/potoca-smoke.XXXXXX)"
+  created_extract_root=true
+fi
+
+cleanup() {
+  if [[ "$created_extract_root" == true ]]; then
+    rm -rf "$extract_root"
+  fi
+}
+trap cleanup EXIT
+
+members="$(tar -tzf "$archive")"
+dupes="$(printf '%s\n' "$members" | LC_ALL=C sort | uniq -d)"
+if [[ -n "$dupes" ]]; then
+  echo "smoke-dist: archive has duplicate member names:" >&2
+  printf '%s\n' "$dupes" | head -20 >&2
+  exit 1
+fi
 
 tar -xzf "$archive" -C "$extract_root"
 stage="$(find "$extract_root" -mindepth 1 -maxdepth 1 -type d | head -1)"
@@ -26,8 +46,12 @@ check_no_home_leak() {
   local bad
   bad="$(strings "$binpath" | grep -E '/home/[^/]+/|/Users/[^/]+/' \
     | grep -v '/potoca-build/home/' || true)"
-  if [[ -n "${SMOKE_FORBID_PREFIX:-}" ]]; then
-    bad="$(printf '%s\n' "$bad" | grep -F "${SMOKE_FORBID_PREFIX}/" || true)"
+  if [[ -n "${HOME:-}" ]]; then
+    local extra
+    extra="$(strings "$binpath" | grep -F "$HOME" || true)"
+    if [[ -n "$extra" ]]; then
+      bad="$(printf '%s\n%s' "$bad" "$extra" | sed '/^$/d' | LC_ALL=C sort -u)"
+    fi
   fi
   if [[ -n "$bad" ]]; then
     echo "smoke-dist: $binpath embeds a builder path:" >&2

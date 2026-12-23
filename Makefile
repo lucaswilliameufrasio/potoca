@@ -74,6 +74,8 @@ third-party-notices:
 
 # Fails when the committed notices file is out of date.
 third-party-notices-check: third-party-notices
+	chmod +x scripts/check-go-third-party-notices.sh
+	./scripts/check-go-third-party-notices.sh
 	git diff --exit-code -- THIRD_PARTY_NOTICES.txt
 
 # Host release archive under dist/ (see scripts/dist.sh). Uses committed notices.
