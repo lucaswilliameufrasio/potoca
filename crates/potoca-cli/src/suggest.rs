@@ -24,7 +24,10 @@ use potoca_contracts::{
     ActionSpec, Checks, ContractFile, DomainSpec, InvariantSpec, Literal, ModelSpec, TargetSpec,
 };
 use potoca_core::{Diagnostic, Status};
-use potoca_ir::{BinOp, Expr, FieldKind, InstrKind, Module, Place, Terminator, Type, Value};
+use potoca_ir::{
+    BinOp, Expr, FieldKind, InstrKind, Module, Place, Step, StructField, Terminator, Type, UnOp,
+    Value,
+};
 use potoca_tlaplus::PropertyKind;
 use potoca_tlaplus::codegen::{self, Witness};
 use potoca_tlaplus::tlc::{self, Outcome, TlcConfig};
@@ -43,6 +46,7 @@ const BOUNDED_FALLBACK_CALLS: u32 = 6;
 const DEFAULT_MAX_LEN: u32 = 3;
 const MAX_LEN_LIMIT: u32 = 32;
 const MAX_CANDIDATES: usize = 16;
+const MAX_STRUCT_DOMAIN: usize = 16;
 
 /// A candidate invariant before TLC checks it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,13 +88,17 @@ impl CandidateProposer for DeterministicProposer {
 pub enum CandidateVerdict {
     /// Confirmed exhaustively by TLC (`MODEL_CHECKED`).
     Confirmed,
-    /// Confirmed up to a call bound (`BOUNDED_VERIFIED`).
+    /// Confirmed up to a call/length bound or with a safety caveat (`BOUNDED_VERIFIED`).
     ConfirmedBounded,
     /// TLC found a counterexample: the candidate does NOT hold.
     DoesNotHold,
     /// Candidate is trivially true or unsatisfiable on sampled field values.
     Vacuous,
-    /// TLC could not reach a verdict (integer range overflow, timeout, etc.).
+    /// Candidate held on explored states, but one or more actions never changed state.
+    VacuousActions,
+    /// Candidate held on explored states, but action vacuity could not be fully established.
+    VacuityInconclusive,
+    /// TLC could not reach a verdict (integer range overflow, timeout, zero states, etc.).
     Inconclusive,
     /// Target type is outside today's supported subset; not checked.
     Unchecked,
@@ -192,13 +200,14 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
         opts.package.as_deref(),
     )?;
 
-    // Check output path safety BEFORE running TLC so we fail fast on conflicts.
+    // Check output path safety BEFORE running TLC so we fail fast on conflicts,
+    // and carry the resolved path so we open the exact path that was checked.
     let target_path = if opts.no_write {
         None
     } else {
         let p = resolve_output_path(&env.project, &package, &type_name, opts.output.as_deref())?;
-        validate_draft_output_path(&env.project, &p, opts.output.is_none())?;
-        Some(p)
+        let resolved = validate_draft_output_path(&env.project, &p, opts.output.is_none())?;
+        Some(resolved)
     };
 
     let module = frontend
@@ -300,12 +309,40 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
         .as_ref()
         .map_err(|e| SuggestError::Tool(e.clone()))?;
 
+    let mut notes = Vec::new();
+    // When running single-caller drafts, pure read-only methods (no shared-state
+    // writes at all) would always fail `ActionEffective` without `ensures:`
+    // postconditions. Keep them only if no mutating method exists or callers > 1.
+    let mut action_methods = supported_methods.clone();
+    if opts.callers == 1 {
+        let mutating: Vec<String> = supported_methods
+            .iter()
+            .filter(|name| {
+                module
+                    .procedure(name)
+                    .is_some_and(procedure_mutates_shared_state)
+            })
+            .cloned()
+            .collect();
+        if !mutating.is_empty() && mutating.len() < supported_methods.len() {
+            let read_only: Vec<String> = supported_methods
+                .iter()
+                .filter(|name| !mutating.contains(name))
+                .cloned()
+                .collect();
+            notes.push(format!(
+                "Excluded read-only method(s) with no shared-state writes: {} (add with `ensures:` postconditions or `--callers 2` to verify them).",
+                read_only.join(", ")
+            ));
+            action_methods = mutating;
+        }
+    }
+
     let initial = synthesize_initial(&module);
-    let actions = synthesize_actions(&module, &supported_methods, &initial);
+    let (actions, domain_notes) = synthesize_actions(&module, &action_methods, &initial);
+    notes.extend(domain_notes);
     let proposer = DeterministicProposer;
     let proposed = proposer.propose(&module, &initial);
-
-    let mut notes = Vec::new();
     let sync_names: Vec<&str> = module
         .state
         .fields
@@ -324,7 +361,7 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
             sync_names.join(", ")
         ));
     }
-    let grows_collection = supported_methods.iter().any(|name| {
+    let grows_collection = action_methods.iter().any(|name| {
         module
             .procedure(name)
             .is_some_and(|p| p.instrs().any(InstrKind::grows))
@@ -375,28 +412,37 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
         assumptions: vec![],
     };
 
-    let (outcomes, builtin_findings, effective_actions, ineffective_actions, check_notes) =
-        check_candidates(
-            tlc_cfg,
-            &module,
-            &base_contract,
-            &proposed,
-            opts.explicit_timeout,
-        )?;
-    notes.extend(check_notes);
+    let check_res = check_candidates(
+        tlc_cfg,
+        &module,
+        &base_contract,
+        &proposed,
+        opts.explicit_timeout,
+    )?;
+    notes.extend(check_res.notes);
 
-    if !ineffective_actions.is_empty() {
+    let mut draft_contract = base_contract.clone();
+    if draft_contract.model.max_calls.is_none()
+        && let Some(fb) = check_res.fallback_max_calls
+    {
+        draft_contract.model.max_calls = Some(fb);
+        notes.push(format!(
+            "Set model.max_calls: {fb} in the draft because unbounded TLC exploration did not terminate."
+        ));
+    }
+
+    if !check_res.ineffective_actions.is_empty() {
         notes.push(format!(
             "Action(s) {} never changed state under the synthesized initial state/domains; review initial values and parameter domains.",
-            ineffective_actions.join(", ")
+            check_res.ineffective_actions.join(", ")
         ));
     }
 
     let draft_yaml = render_draft_yaml(
-        &base_contract,
-        &outcomes,
-        &builtin_findings,
-        &ineffective_actions,
+        &draft_contract,
+        &check_res.outcomes,
+        &check_res.builtin_findings,
+        &check_res.ineffective_actions,
         &notes,
     );
 
@@ -407,7 +453,7 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
         None
     };
 
-    let exit_code = compute_exit_code(&outcomes);
+    let exit_code = compute_exit_code(&check_res.outcomes);
 
     Ok(SuggestOutput {
         report: SuggestReport {
@@ -421,14 +467,27 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
             draft_path,
             supported_methods,
             unsupported_methods,
-            effective_actions,
-            ineffective_actions,
-            candidates: outcomes,
-            builtin_findings,
+            effective_actions: check_res.effective_actions,
+            ineffective_actions: check_res.ineffective_actions,
+            candidates: check_res.outcomes,
+            builtin_findings: check_res.builtin_findings,
             notes,
             diagnostics,
         },
         exit_code,
+    })
+}
+
+fn procedure_mutates_shared_state(proc: &potoca_ir::Procedure) -> bool {
+    proc.instrs().any(|k| {
+        matches!(
+            k,
+            InstrKind::Store { .. }
+                | InstrKind::Atomic { value: Some(_), .. }
+                | InstrKind::MapSet { .. }
+                | InstrKind::MapDelete { .. }
+                | InstrKind::GroupAdd { .. }
+        )
     })
 }
 
@@ -441,14 +500,15 @@ fn compute_exit_code(outcomes: &[CandidateOutcome]) -> u8 {
                 | CandidateVerdict::DoesNotHold
         )
     });
-    let any_inconclusive = outcomes
-        .iter()
-        .any(|c| c.verdict == CandidateVerdict::Inconclusive);
-    if !any_decided && any_inconclusive {
-        2
-    } else {
-        0
-    }
+    let any_unresolved = outcomes.iter().any(|c| {
+        matches!(
+            c.verdict,
+            CandidateVerdict::Inconclusive
+                | CandidateVerdict::VacuousActions
+                | CandidateVerdict::VacuityInconclusive
+        )
+    });
+    if !any_decided && any_unresolved { 2 } else { 0 }
 }
 
 fn param_type_supports_domain(ty: &Type) -> bool {
@@ -491,23 +551,19 @@ fn resolve_target(
             "invalid type target `{type_spec}`; pass `<package>.<Type>` (e.g. `./correct/inventory.Inventory`) or `--package <pkg> <Type>`"
         )));
     }
-    // Auto-resolve bare type name using `discover` over `./...`.
-    let rep =
-        discover::run_go_discover(frontend, root, &["./...".into()]).map_err(SuggestError::Tool)?;
-    let matches: Vec<&discover::Candidate> = rep
-        .candidates
-        .iter()
-        .filter(|c| c.type_name == type_spec)
-        .collect();
+    // Auto-resolve bare type name against ALL package-level struct types in `./...`
+    // (not just discovery heuristic candidates), so unique non-heuristic types
+    // resolve and duplicates across packages are always reported as ambiguous.
+    let matches = discover::find_go_types(frontend, root, type_spec).map_err(SuggestError::Tool)?;
     match matches.as_slice() {
         [] => Err(SuggestError::Usage(format!(
-            "no candidate type named `{type_spec}` found in `./...`; pass `<package>.{type_spec}` or `--package <pkg> {type_spec}`"
+            "no struct type named `{type_spec}` found in `./...`; pass `<package>.{type_spec}` or `--package <pkg> {type_spec}`"
         ))),
         [one] => Ok((one.package.clone(), one.type_name.clone())),
         many => {
             let options: Vec<String> = many
                 .iter()
-                .map(|c| format!("  {}.{}", c.package, c.type_name))
+                .map(|m| format!("  {}.{}", m.package, m.type_name))
                 .collect();
             Err(SuggestError::Usage(format!(
                 "type `{type_spec}` exists in multiple packages; specify one:\n{}",
@@ -572,59 +628,96 @@ fn resolve_output_path(
         .join(format!("{slug}.draft.yaml")))
 }
 
-/// Canonicalize the deepest existing ancestor of `path` and append the
-/// remaining non-existing components lexically. This defeats symlink tricks
-/// even when the leaf file does not exist yet.
-pub fn resolve_canonical_or_lexical(path: &Path) -> PathBuf {
-    let lex = normalize_lexical(path);
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    let mut cur = lex.as_path();
-    loop {
-        if let Ok(canon) = std::fs::canonicalize(cur) {
-            let mut out = canon;
-            for part in tail.into_iter().rev() {
-                out.push(part);
+/// Resolve `path` component-by-component the way the kernel does: every
+/// existing component (including symlinks) is canonicalized BEFORE any
+/// subsequent `..` (`ParentDir`) is applied. Broken symlinks are refused.
+pub fn resolve_kernel_path(path: &Path) -> Result<PathBuf, SuggestError> {
+    let mut cur = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::Prefix(p) => cur.push(p.as_os_str()),
+            std::path::Component::RootDir => cur.push(comp.as_os_str()),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !cur.pop() {
+                    return Err(SuggestError::Usage(format!(
+                        "invalid output path `{}`",
+                        path.display()
+                    )));
+                }
             }
-            return out;
-        }
-        let Some(name) = cur.file_name() else {
-            return lex;
-        };
-        tail.push(name.to_os_string());
-        match cur.parent() {
-            Some(p) if !p.as_os_str().is_empty() => cur = p,
-            _ => return lex,
+            std::path::Component::Normal(seg) => {
+                let next = cur.join(seg);
+                match std::fs::symlink_metadata(&next) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        cur = std::fs::canonicalize(&next).map_err(|_| {
+                            SuggestError::Usage(format!(
+                                "refusing to follow broken or unreadable symlink `{}`",
+                                next.display()
+                            ))
+                        })?;
+                    }
+                    Ok(_) => {
+                        cur = std::fs::canonicalize(&next).unwrap_or(next);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        cur = next;
+                    }
+                    Err(e) => {
+                        return Err(SuggestError::Usage(format!(
+                            "cannot inspect path `{}`: {e}",
+                            next.display()
+                        )));
+                    }
+                }
+            }
         }
     }
+    Ok(cur)
 }
 
 /// Ensure drafts are stored apart from approved contracts and never overwrite
-/// an existing file (including broken symlinks or symlinked parent dirs).
+/// an existing file (including broken symlinks or symlink+`..` traversals).
+/// Returns the exact resolved path to open so check and open cannot diverge.
 pub fn validate_draft_output_path(
     project: &Project,
     path: &Path,
     must_stay_in_project: bool,
-) -> Result<(), SuggestError> {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if name.ends_with(".proof.yaml") || name.ends_with(".proof.yml") {
+) -> Result<PathBuf, SuggestError> {
+    let raw_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if raw_name.ends_with(".proof.yaml") || raw_name.ends_with(".proof.yml") {
         return Err(SuggestError::Usage(format!(
             "refusing to write an unreviewed draft as `{}`: drafts must use a `.draft.yaml` name and live apart from approved `*.proof.yaml` contracts",
             path.display()
         )));
     }
-    let resolved_path = resolve_canonical_or_lexical(path);
-    if must_stay_in_project {
-        let resolved_root = resolve_canonical_or_lexical(&project.root);
+    let resolved_path = resolve_kernel_path(path)?;
+    let resolved_name = resolved_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    if resolved_name.ends_with(".proof.yaml") || resolved_name.ends_with(".proof.yml") {
+        return Err(SuggestError::Usage(format!(
+            "refusing to write an unreviewed draft as `{}`: drafts must use a `.draft.yaml` name and live apart from approved `*.proof.yaml` contracts",
+            resolved_path.display()
+        )));
+    }
+    // Check whether the caller's path began inside the project (including
+    // relative `--output` paths joined onto `project.root`). If a symlink or
+    // `..` component escapes the project root, refuse it.
+    let lexical_in_project = normalize_lexical(path).starts_with(normalize_lexical(&project.root));
+    if must_stay_in_project || lexical_in_project {
+        let resolved_root = resolve_kernel_path(&project.root)?;
         if !resolved_path.starts_with(&resolved_root) {
             return Err(SuggestError::Usage(format!(
-                "refusing to write draft outside project root `{}` (resolved path `{}` escapes via symlink)",
+                "refusing to write draft outside project root `{}` (resolved path `{}` escapes via symlink or `..`)",
                 resolved_root.display(),
                 resolved_path.display()
             )));
         }
     }
     for dir in &project.config.paths.contracts {
-        let contracts_dir = resolve_canonical_or_lexical(&project.root.join(dir));
+        let contracts_dir = resolve_kernel_path(&project.root.join(dir))?;
         if resolved_path.starts_with(&contracts_dir) {
             return Err(SuggestError::Usage(format!(
                 "refusing to write an unreviewed draft inside contracts directory `{}`: store drafts under `{SUGGESTIONS_DIR}/` until reviewed",
@@ -632,13 +725,13 @@ pub fn validate_draft_output_path(
             )));
         }
     }
-    if path.symlink_metadata().is_ok() {
+    if path.symlink_metadata().is_ok() || resolved_path.symlink_metadata().is_ok() {
         return Err(SuggestError::Usage(format!(
             "refusing to overwrite existing file `{}`; remove it or pass `--output <new-path>`",
-            path.display()
+            resolved_path.display()
         )));
     }
-    Ok(())
+    Ok(resolved_path)
 }
 
 fn normalize_lexical(p: &Path) -> PathBuf {
@@ -661,31 +754,31 @@ fn write_draft_exclusively(
     default_in_project: bool,
     content: &str,
 ) -> Result<(), SuggestError> {
+    // Re-validate and open the EXACT resolved path checked by validation.
+    let resolved = validate_draft_output_path(project, path, default_in_project)?;
     if default_in_project {
         // Never follow symlinks when creating `.potoca/suggestions/` inside the project.
         output::ensure_dir(&project.root, Path::new(SUGGESTIONS_DIR))
             .map_err(SuggestError::Usage)?;
-    } else if let Some(parent) = path.parent() {
-        // Re-verify existing ancestors do not escape via symlinks.
-        validate_draft_output_path(project, path, false)?;
+    } else if let Some(parent) = resolved.parent() {
         std::fs::create_dir_all(parent).map_err(|e| SuggestError::Tool(e.to_string()))?;
     }
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(path)
+        .open(&resolved)
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 SuggestError::Usage(format!(
                     "refusing to overwrite existing file `{}`",
-                    path.display()
+                    resolved.display()
                 ))
             } else {
-                SuggestError::Tool(format!("writing {}: {e}", path.display()))
+                SuggestError::Tool(format!("writing {}: {e}", resolved.display()))
             }
         })?;
     file.write_all(content.as_bytes())
-        .map_err(|e| SuggestError::Tool(format!("writing {}: {e}", path.display())))?;
+        .map_err(|e| SuggestError::Tool(format!("writing {}: {e}", resolved.display())))?;
     Ok(())
 }
 
@@ -697,6 +790,7 @@ fn write_draft_exclusively(
 enum RegOrigin {
     Field(String),
     Index(String),
+    ParamField,
     Expr(Expr),
 }
 
@@ -742,6 +836,8 @@ struct IrSummary {
     param_delta_used: BTreeSet<(String, String)>,
     /// Parameters stored into an array field (e.g. `Holder[seat] = buyer`).
     param_nonzero_id: BTreeSet<(String, String)>,
+    /// Constants directly compared with a parameter (e.g. `code == 5000`).
+    param_compared_consts: BTreeMap<(String, String), Vec<(BinOp, i128)>>,
 }
 
 fn analyze_ir(module: &Module) -> IrSummary {
@@ -760,9 +856,29 @@ fn analyze_ir(module: &Module) -> IrSummary {
 
     for proc in module.procedures.iter().filter(|p| p.supported) {
         let mut regs: BTreeMap<String, RegOrigin> = BTreeMap::new();
+        let mut local_params: BTreeMap<String, String> = BTreeMap::new();
         for b in &proc.blocks {
             for ins in &b.instrs {
                 match &ins.kind {
+                    InstrKind::StoreLocal {
+                        local, path, value, ..
+                    } if path.is_empty() => {
+                        if let Some(p) = extract_param_name(value, &regs) {
+                            local_params.insert(local.clone(), p);
+                        }
+                    }
+                    InstrKind::LoadLocal { dst, local, path } => {
+                        if let Some(p) = local_params.get(local) {
+                            if path.is_empty() {
+                                regs.insert(
+                                    dst.clone(),
+                                    RegOrigin::Expr(Expr::Param { name: p.clone() }),
+                                );
+                            } else if matches!(path.first(), Some(Step::Field { .. })) {
+                                regs.insert(dst.clone(), RegOrigin::ParamField);
+                            }
+                        }
+                    }
                     InstrKind::Load { dst, place } => match place {
                         Place::Field { field } => {
                             sum.read_fields.insert(field.clone());
@@ -771,6 +887,25 @@ fn analyze_ir(module: &Module) -> IrSummary {
                         Place::Index { field, index } => {
                             sum.read_fields.insert(field.clone());
                             regs.insert(dst.clone(), RegOrigin::Index(field.clone()));
+                            if let Some(p) = extract_param_name(index, &regs)
+                                && let Some(&len) = array_lens.get(field.as_str())
+                            {
+                                sum.param_array_lens.insert((proc.name.clone(), p), len);
+                            }
+                        }
+                        Place::Path { field, .. } => {
+                            sum.read_fields.insert(field.clone());
+                        }
+                        Place::Elem { .. } => {}
+                    },
+                    InstrKind::Atomic { place, old, .. } => match place {
+                        Place::Field { field } => {
+                            sum.read_fields.insert(field.clone());
+                            regs.insert(old.clone(), RegOrigin::Field(field.clone()));
+                        }
+                        Place::Index { field, index } => {
+                            sum.read_fields.insert(field.clone());
+                            regs.insert(old.clone(), RegOrigin::Index(field.clone()));
                             if let Some(p) = extract_param_name(index, &regs)
                                 && let Some(&len) = array_lens.get(field.as_str())
                             {
@@ -792,6 +927,7 @@ fn analyze_ir(module: &Module) -> IrSummary {
 
         // Collect all branch conditions in this procedure to see which fields are guarded.
         let mut proc_guarded_fields: BTreeSet<String> = BTreeSet::new();
+        let mut proc_has_nontrivial_guard = false;
         let mut proc_array_zero_checked: BTreeSet<String> = BTreeSet::new();
         let mut proc_array_written: BTreeSet<String> = BTreeSet::new();
 
@@ -802,22 +938,38 @@ fn analyze_ir(module: &Module) -> IrSummary {
                     &regs,
                     &proc.name,
                     &mut proc_guarded_fields,
+                    &mut proc_has_nontrivial_guard,
                     &mut proc_array_zero_checked,
                     &mut sum,
+                    0,
                 );
             }
         }
 
-        // Inspect stores across blocks.
+        // Inspect stores and atomic writes across blocks.
         let mut proc_inc_fields: BTreeSet<String> = BTreeSet::new();
         let mut proc_dec_fields: BTreeSet<String> = BTreeSet::new();
 
         for b in &proc.blocks {
             for ins in &b.instrs {
-                if let InstrKind::Store { place, value } = &ins.kind {
+                let write: Option<(&Place, &Expr, bool)> = match &ins.kind {
+                    InstrKind::Store { place, value } => Some((place, value, false)),
+                    InstrKind::Atomic {
+                        place,
+                        value: Some(value),
+                        expect,
+                        ..
+                    } => Some((place, value, expect.is_some())),
+                    _ => None,
+                };
+                if let Some((place, value, is_cas)) = write {
                     match place {
                         Place::Field { field } => {
                             sum.written_fields.insert(field.clone());
+                            if is_cas {
+                                proc_guarded_fields.insert(field.clone());
+                                proc_has_nontrivial_guard = true;
+                            }
                             if let Some((is_add, delta)) = match_field_delta(field, value, &regs) {
                                 if let DeltaKind::Param(ref p) = delta {
                                     sum.param_delta_used.insert((proc.name.clone(), p.clone()));
@@ -842,6 +994,10 @@ fn analyze_ir(module: &Module) -> IrSummary {
                         Place::Index { field, index } => {
                             sum.written_fields.insert(field.clone());
                             proc_array_written.insert(field.clone());
+                            if is_cas {
+                                proc_guarded_fields.insert(field.clone());
+                                proc_has_nontrivial_guard = true;
+                            }
                             if let Some(p) = extract_param_name(index, &regs)
                                 && let Some(&len) = array_lens.get(field.as_str())
                             {
@@ -868,8 +1024,9 @@ fn analyze_ir(module: &Module) -> IrSummary {
                 sum.guarded_decrement_fields.insert(f.clone());
             }
         }
-        // If a procedure increments a field without guarding any integer field > 0, record it.
-        if proc_guarded_fields.is_empty() {
+        // Only record unconditional increments when the procedure has no
+        // state-field, struct-field, or non-zero constant guard.
+        if proc_guarded_fields.is_empty() && !proc_has_nontrivial_guard {
             for f in &proc_inc_fields {
                 sum.unconditionally_incrementable.insert(f.clone());
             }
@@ -964,6 +1121,12 @@ fn match_field_delta(
         return None;
     };
     let delta = if let Some(c) = resolve_const_int(other, regs) {
+        if is_add && c < 0 {
+            return Some((false, DeltaKind::Const(c.saturating_neg())));
+        }
+        if !is_add && c < 0 {
+            return Some((true, DeltaKind::Const(c.saturating_neg())));
+        }
         DeltaKind::Const(c)
     } else if let Some(p) = extract_param_name(other, regs) {
         DeltaKind::Param(p)
@@ -997,18 +1160,75 @@ fn is_array_unit_update(field: &str, value: &Expr, regs: &BTreeMap<String, RegOr
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn inspect_condition(
     cond: &Expr,
     regs: &BTreeMap<String, RegOrigin>,
     proc_name: &str,
     guarded_fields: &mut BTreeSet<String>,
+    has_nontrivial_guard: &mut bool,
     array_zero_checked: &mut BTreeSet<String>,
     sum: &mut IrSummary,
+    depth: u8,
 ) {
+    if depth > 16 {
+        return;
+    }
     let r = resolve_expr(cond, regs, 0);
+    // Recursively inspect boolean negation and compound And/Or conditions.
+    if let Expr::Unary {
+        op: UnOp::Not,
+        operand,
+        ..
+    } = r
+    {
+        inspect_condition(
+            operand,
+            regs,
+            proc_name,
+            guarded_fields,
+            has_nontrivial_guard,
+            array_zero_checked,
+            sum,
+            depth + 1,
+        );
+        return;
+    }
+    if let Expr::Reg { id } = r {
+        match regs.get(id) {
+            Some(RegOrigin::Field(_)) | Some(RegOrigin::ParamField) => {
+                *has_nontrivial_guard = true;
+            }
+            _ => {}
+        }
+        return;
+    }
     let Expr::Binary { op, lhs, rhs, .. } = r else {
         return;
     };
+    if matches!(op, BinOp::And | BinOp::Or) {
+        inspect_condition(
+            lhs,
+            regs,
+            proc_name,
+            guarded_fields,
+            has_nontrivial_guard,
+            array_zero_checked,
+            sum,
+            depth + 1,
+        );
+        inspect_condition(
+            rhs,
+            regs,
+            proc_name,
+            guarded_fields,
+            has_nontrivial_guard,
+            array_zero_checked,
+            sum,
+            depth + 1,
+        );
+        return;
+    }
     let is_ord = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
     let is_cmp = is_ord || matches!(op, BinOp::Eq | BinOp::Ne);
     if !is_cmp {
@@ -1016,6 +1236,7 @@ fn inspect_condition(
     }
     for (a, b) in [(lhs, rhs), (rhs, lhs)] {
         if let Some(f) = resolve_field_name(a, regs) {
+            *has_nontrivial_guard = true;
             if is_ord {
                 guarded_fields.insert(f.clone());
             }
@@ -1025,10 +1246,28 @@ fn inspect_condition(
                 sum.param_seq_fields.insert((proc_name.to_string(), p));
             }
         }
+        if let Expr::Reg { id } = resolve_expr(a, regs, 0)
+            && matches!(regs.get(id), Some(RegOrigin::ParamField))
+        {
+            *has_nontrivial_guard = true;
+        }
         if let Some(arr) = resolve_index_field_name(a, regs)
             && resolve_const_int(b, regs) == Some(0)
         {
+            *has_nontrivial_guard = true;
             array_zero_checked.insert(arr);
+        }
+        // Record direct integer constant comparisons against parameters (e.g. `code == 5000`).
+        if let Some(p) = extract_param_name(a, regs)
+            && let Some(c) = resolve_const_int(b, regs)
+        {
+            sum.param_compared_consts
+                .entry((proc_name.to_string(), p))
+                .or_default()
+                .push((*op, c));
+            if c != 0 {
+                *has_nontrivial_guard = true;
+            }
         }
         // Detect `param >= field + const` or `param < field + const` (deadline comparisons).
         if let Some(p) = extract_param_name(a, regs)
@@ -1044,6 +1283,7 @@ fn inspect_condition(
                 && c > 0
                 && c <= 10_000
             {
+                *has_nontrivial_guard = true;
                 sum.param_deadlines
                     .entry((proc_name.to_string(), p.clone()))
                     .or_default()
@@ -1053,6 +1293,7 @@ fn inspect_condition(
                 && c > 0
                 && c <= 10_000
             {
+                *has_nontrivial_guard = true;
                 sum.param_deadlines
                     .entry((proc_name.to_string(), p))
                     .or_default()
@@ -1151,7 +1392,48 @@ fn int_range_domain(ty: &Type, want_lo: i128, want_hi: i128) -> DomainSpec {
     }
 }
 
-fn enum_domain(ty: &Type, consts: &[i128]) -> DomainSpec {
+/// Select at most `limit` representative sorted values, always keeping the
+/// mandatory boundary values (`must_keep`) and evenly spacing interior entries.
+fn sample_sorted_preserving(pts: &[i128], must_keep: &[i128], limit: usize) -> (Vec<i128>, bool) {
+    if pts.len() <= limit {
+        return (pts.to_vec(), false);
+    }
+    let mut kept: BTreeSet<i128> = BTreeSet::new();
+    if let Some(&first) = pts.first() {
+        kept.insert(first);
+    }
+    if let Some(&last) = pts.last() {
+        kept.insert(last);
+    }
+    for &v in must_keep {
+        if pts.binary_search(&v).is_ok() {
+            kept.insert(v);
+        }
+    }
+    // Fill remaining slots with evenly spaced entries across `pts`.
+    if kept.len() < limit && pts.len() > 2 {
+        let slots = limit - kept.len();
+        let max_idx = pts.len() - 1;
+        for step in 1..=slots {
+            let idx = (step * max_idx) / (slots + 1);
+            kept.insert(pts[idx]);
+            if kept.len() >= limit {
+                break;
+            }
+        }
+        // Top up deterministically if integer division collided on an already-kept entry.
+        for &v in pts {
+            if kept.len() >= limit {
+                break;
+            }
+            kept.insert(v);
+        }
+    }
+    let out: Vec<i128> = kept.into_iter().take(limit).collect();
+    (out, true)
+}
+
+fn enum_domain_with_note(ty: &Type, consts: &[i128]) -> (DomainSpec, Option<String>) {
     let (t_lo, t_hi) = ty
         .int_range()
         .unwrap_or((i64::MIN as i128, i64::MAX as i128));
@@ -1163,13 +1445,17 @@ fn enum_domain(ty: &Type, consts: &[i128]) -> DomainSpec {
     if span < potoca_contracts::MAX_DOMAIN as i128
         && let (Ok(lo64), Ok(hi64)) = (i64::try_from(lo), i64::try_from(hi))
     {
-        return DomainSpec {
-            range: Some([lo64, hi64]),
-            values: None,
-            clock: None,
-        };
+        return (
+            DomainSpec {
+                range: Some([lo64, hi64]),
+                values: None,
+                clock: None,
+            },
+            None,
+        );
     }
-    // Sparse or wide enum (e.g. HTTP 200..500 or uint64 constants): emit bounded values list.
+    // Sparse or wide enum (e.g. HTTP 200..500 or >256 constants): preserve
+    // lo, min_v, max_v, hi and sample interior constants evenly.
     let mut pts = Vec::new();
     pts.push(lo);
     for &v in consts {
@@ -1180,53 +1466,293 @@ fn enum_domain(ty: &Type, consts: &[i128]) -> DomainSpec {
     pts.push(hi);
     pts.sort();
     pts.dedup();
-    let vals: Vec<Literal> = pts
-        .into_iter()
-        .filter_map(i128_to_literal)
-        .take(potoca_contracts::MAX_DOMAIN)
-        .collect();
-    DomainSpec {
-        range: None,
-        values: Some(vals),
-        clock: None,
+    let total = pts.len();
+    let (sampled, truncated) =
+        sample_sorted_preserving(&pts, &[lo, min_v, max_v, hi], potoca_contracts::MAX_DOMAIN);
+    let vals: Vec<Literal> = sampled.into_iter().filter_map(i128_to_literal).collect();
+    let note = truncated.then(|| {
+        format!(
+            "enum domain truncated from {total} values to {} representative values (preserving lo={lo}, min={min_v}, max={max_v}, hi={hi})",
+            vals.len()
+        )
+    });
+    (
+        DomainSpec {
+            range: None,
+            values: Some(vals),
+            clock: None,
+        },
+        note,
+    )
+}
+
+#[cfg(test)]
+fn enum_domain(ty: &Type, consts: &[i128]) -> DomainSpec {
+    enum_domain_with_note(ty, consts).0
+}
+
+fn clock_domain_with_note(ty: &Type, deadlines: &[i128]) -> (DomainSpec, Option<String>) {
+    let (t_lo, t_hi) = ty.int_range().unwrap_or((0, i64::MAX as i128));
+    let mut pts: Vec<i128> = Vec::new();
+    let mut must_keep: Vec<i128> = Vec::new();
+    if deadlines.is_empty() {
+        for v in [0i128, 1, 2, 3] {
+            pts.push(v.clamp(t_lo, t_hi));
+        }
+    } else {
+        let zero = 0i128.clamp(t_lo, t_hi);
+        pts.push(zero);
+        must_keep.push(zero);
+        let mut distinct: Vec<i128> = deadlines.iter().map(|&d| d.clamp(t_lo, t_hi)).collect();
+        distinct.sort();
+        distinct.dedup();
+        if distinct.len() == 1 {
+            let d = distinct[0];
+            let half = (d / 2).max(0).clamp(t_lo, t_hi);
+            let step = (d / 2).max(1);
+            pts.push(half);
+            pts.push(d.saturating_sub(1).clamp(t_lo, t_hi));
+            pts.push(d);
+            pts.push(d.saturating_add(step).clamp(t_lo, t_hi));
+            must_keep.extend([d, d.saturating_add(step).clamp(t_lo, t_hi)]);
+        } else {
+            for &d in &distinct {
+                pts.push(d.saturating_sub(1).clamp(t_lo, t_hi));
+                pts.push(d);
+                pts.push(d.saturating_add(1).clamp(t_lo, t_hi));
+            }
+            if let Some(&first_d) = distinct.first() {
+                must_keep.push(first_d);
+            }
+            if let Some(&last_d) = distinct.last() {
+                let past = last_d.saturating_add((last_d / 2).max(1)).clamp(t_lo, t_hi);
+                pts.push(past);
+                must_keep.extend([last_d.saturating_sub(1).clamp(t_lo, t_hi), last_d, past]);
+            }
+        }
+    }
+    pts.sort();
+    pts.dedup();
+    let total = pts.len();
+    let (sampled, truncated) =
+        sample_sorted_preserving(&pts, &must_keep, potoca_contracts::MAX_DOMAIN);
+    let vals: Vec<Literal> = sampled.into_iter().filter_map(i128_to_literal).collect();
+    let note = truncated.then(|| {
+        format!(
+            "clock domain truncated from {total} deadline sample points to {} representative values",
+            vals.len()
+        )
+    });
+    (
+        DomainSpec {
+            range: None,
+            values: Some(vals),
+            clock: Some("wall".into()),
+        },
+        note,
+    )
+}
+
+#[cfg(test)]
+fn clock_domain_for_type(ty: &Type, deadlines: &[i128]) -> DomainSpec {
+    clock_domain_with_note(ty, deadlines).0
+}
+
+fn small_field_values(
+    ty: &Type,
+    consts_by_type: &BTreeMap<String, Vec<i128>>,
+    string_consts_by_type: &BTreeMap<String, Vec<String>>,
+    plain_string_consts: &[String],
+    depth: u8,
+) -> (Vec<Literal>, bool) {
+    if depth > 3 {
+        return (vec![zero_literal(ty)], true);
+    }
+    match ty {
+        Type::Bool => (vec![Literal::Bool(false), Literal::Bool(true)], false),
+        Type::Int { name: Some(tn), .. } => {
+            if let Some(cs) = consts_by_type.get(tn)
+                && !cs.is_empty()
+            {
+                let mut vals: Vec<Literal> = cs
+                    .iter()
+                    .take(3)
+                    .copied()
+                    .filter_map(i128_to_literal)
+                    .collect();
+                if vals.is_empty() {
+                    vals.push(Literal::Int(0));
+                }
+                return (vals, cs.len() > 3);
+            }
+            let (lo, hi) = ty.int_range().unwrap_or((0, 1));
+            let mut v = vec![0i128.clamp(lo, hi)];
+            if 1 >= lo && 1 <= hi {
+                v.push(1);
+            }
+            v.sort();
+            v.dedup();
+            (v.into_iter().filter_map(i128_to_literal).collect(), true)
+        }
+        Type::Int { .. } => {
+            let (lo, hi) = ty.int_range().unwrap_or((0, 1));
+            let mut v = vec![0i128.clamp(lo, hi)];
+            if 1 >= lo && 1 <= hi {
+                v.push(1);
+            }
+            v.sort();
+            v.dedup();
+            (v.into_iter().filter_map(i128_to_literal).collect(), false)
+        }
+        Type::String { name } => {
+            let mut vals: Vec<String> = if let Some(tn) = name
+                && let Some(cs) = string_consts_by_type.get(tn)
+                && !cs.is_empty()
+            {
+                cs.iter().take(2).cloned().collect()
+            } else if !plain_string_consts.is_empty() {
+                plain_string_consts.iter().take(2).cloned().collect()
+            } else {
+                vec![String::new(), "a".into()]
+            };
+            vals.sort();
+            vals.dedup();
+            (vals.into_iter().map(Literal::Str).collect(), false)
+        }
+        Type::Struct { fields, .. } => {
+            let (spec, trunc) = struct_domain(
+                fields,
+                consts_by_type,
+                string_consts_by_type,
+                plain_string_consts,
+                depth + 1,
+            );
+            (spec.values.unwrap_or_default(), trunc.is_some())
+        }
+        Type::Array { len, elem } => {
+            let z = zero_literal(elem);
+            let mut out = vec![Literal::List(vec![z.clone(); *len as usize])];
+            if *len > 0 {
+                let (ev, _) = small_field_values(
+                    elem,
+                    consts_by_type,
+                    string_consts_by_type,
+                    plain_string_consts,
+                    depth + 1,
+                );
+                if let Some(nz) = ev.into_iter().find(|v| *v != z) {
+                    let mut one = vec![z; *len as usize];
+                    one[0] = nz;
+                    out.push(Literal::List(one));
+                }
+            }
+            (out, *len > 1)
+        }
+        _ => (vec![zero_literal(ty)], true),
     }
 }
 
-fn clock_domain_for_type(ty: &Type, deadlines: &[i128]) -> DomainSpec {
-    let (t_lo, t_hi) = ty.int_range().unwrap_or((0, i64::MAX as i128));
-    let mut pts: Vec<i128> = if let Some(&d) = deadlines.first() {
-        let d_clamped = d.clamp(t_lo, t_hi);
-        let half = (d_clamped / 2).max(0);
-        let step = half.max(1);
-        vec![
-            0i128.clamp(t_lo, t_hi),
-            half.clamp(t_lo, t_hi),
-            d_clamped.saturating_sub(1).clamp(t_lo, t_hi),
-            d_clamped,
-            d_clamped.saturating_add(step).clamp(t_lo, t_hi),
-        ]
-    } else {
-        vec![0, 1, 2, 3]
-            .into_iter()
-            .map(|v| v.clamp(t_lo, t_hi))
-            .collect()
-    };
-    pts.sort();
-    pts.dedup();
-    let vals: Vec<Literal> = pts.into_iter().filter_map(i128_to_literal).collect();
-    DomainSpec {
-        range: None,
-        values: Some(vals),
-        clock: Some("wall".into()),
+fn struct_domain(
+    fields: &[StructField],
+    consts_by_type: &BTreeMap<String, Vec<i128>>,
+    string_consts_by_type: &BTreeMap<String, Vec<String>>,
+    plain_string_consts: &[String],
+    depth: u8,
+) -> (DomainSpec, Option<String>) {
+    if fields.is_empty() {
+        return (
+            DomainSpec {
+                range: None,
+                values: Some(vec![Literal::Map(BTreeMap::new())]),
+                clock: None,
+            },
+            None,
+        );
     }
+
+    let mut per_field: Vec<(&str, Vec<Literal>)> = Vec::with_capacity(fields.len());
+    let mut any_field_truncated = false;
+    let mut total_combos: usize = 1;
+    for f in fields {
+        let (vals, f_trunc) = small_field_values(
+            &f.ty,
+            consts_by_type,
+            string_consts_by_type,
+            plain_string_consts,
+            depth,
+        );
+        any_field_truncated |= f_trunc;
+        let vals = if vals.is_empty() {
+            vec![zero_literal(&f.ty)]
+        } else {
+            vals
+        };
+        total_combos = total_combos.saturating_mul(vals.len());
+        per_field.push((f.name.as_str(), vals));
+    }
+
+    let (combos, truncated_note) = if total_combos <= MAX_STRUCT_DOMAIN {
+        // Exact bounded Cartesian product of field sample domains.
+        let mut acc: Vec<BTreeMap<String, Literal>> = vec![BTreeMap::new()];
+        for (fname, vals) in &per_field {
+            let mut next = Vec::with_capacity(acc.len() * vals.len());
+            for base in &acc {
+                for v in vals {
+                    let mut m = base.clone();
+                    m.insert((*fname).to_string(), v.clone());
+                    next.push(m);
+                }
+            }
+            acc = next;
+        }
+        let note = any_field_truncated.then(|| {
+            format!(
+                "struct parameter explored {} bounded combinations (some field sub-domains were truncated)",
+                acc.len()
+            )
+        });
+        (acc, note)
+    } else {
+        // Representative one-field-at-a-time variations around the all-zero struct.
+        let mut base = BTreeMap::new();
+        for (fname, vals) in &per_field {
+            base.insert((*fname).to_string(), vals[0].clone());
+        }
+        let mut acc = vec![base.clone()];
+        for (fname, vals) in &per_field {
+            for v in vals.iter().skip(1) {
+                if acc.len() >= MAX_STRUCT_DOMAIN {
+                    break;
+                }
+                let mut m = base.clone();
+                m.insert((*fname).to_string(), v.clone());
+                acc.push(m);
+            }
+        }
+        let note = Some(format!(
+            "struct parameter domain truncated from {total_combos} field combinations to {} representative values",
+            acc.len()
+        ));
+        (acc, note)
+    };
+
+    (
+        DomainSpec {
+            range: None,
+            values: Some(combos.into_iter().map(Literal::Map).collect()),
+            clock: None,
+        },
+        truncated_note,
+    )
 }
 
 fn synthesize_actions(
     module: &Module,
     supported_methods: &[String],
     _initial: &BTreeMap<String, Literal>,
-) -> Vec<ActionSpec> {
+) -> (Vec<ActionSpec>, Vec<String>) {
     let sum = analyze_ir(module);
+    let mut domain_notes: Vec<String> = Vec::new();
 
     // Collect named integer constants grouped by named type (e.g. Event -> [1, 2, 3]).
     let mut consts_by_type: BTreeMap<String, Vec<i128>> = BTreeMap::new();
@@ -1286,7 +1812,10 @@ fn synthesize_actions(
                 name: None,
             }
         };
-        let mut dom = clock_domain_for_type(&fake_ty, &all_deadlines);
+        let (mut dom, clk_note) = clock_domain_with_note(&fake_ty, &all_deadlines);
+        if let Some(n) = clk_note {
+            domain_notes.push(n);
+        }
         if let Some(ref mut vals) = dom.values {
             let mut clamped: Vec<i128> = vals
                 .iter()
@@ -1356,23 +1885,61 @@ fn synthesize_actions(
                     } else {
                         vec!["a".into(), "b".into()]
                     };
-                    vals.truncate(potoca_contracts::MAX_DOMAIN);
+                    if vals.len() > potoca_contracts::MAX_DOMAIN {
+                        let total = vals.len();
+                        vals.truncate(potoca_contracts::MAX_DOMAIN);
+                        domain_notes.push(format!(
+                            "string domain for {name}.{} truncated from {total} constants to {} values",
+                            p.name,
+                            vals.len()
+                        ));
+                    }
                     DomainSpec {
                         range: None,
                         values: Some(vals.into_iter().map(Literal::Str).collect()),
                         clock: None,
                     }
                 }
-                Type::Struct { .. } => DomainSpec {
-                    range: None,
-                    values: Some(vec![Literal::Map(BTreeMap::new())]),
-                    clock: None,
-                },
+                Type::Struct { fields, .. } => {
+                    let (spec, trunc) = struct_domain(
+                        fields,
+                        &consts_by_type,
+                        &string_consts_by_type,
+                        &plain_string_consts,
+                        0,
+                    );
+                    if let Some(n) = trunc {
+                        domain_notes.push(format!("{name}.{}: {n}", p.name));
+                    }
+                    spec
+                }
                 Type::Array { len, elem } => {
-                    let zero = zero_literal(elem);
+                    let z = zero_literal(elem);
+                    let mut vals = vec![Literal::List(vec![z.clone(); *len as usize])];
+                    if *len > 0 {
+                        let (ev, _) = small_field_values(
+                            elem,
+                            &consts_by_type,
+                            &string_consts_by_type,
+                            &plain_string_consts,
+                            1,
+                        );
+                        if let Some(nz) = ev.into_iter().find(|v| *v != z) {
+                            let mut one = vec![z; *len as usize];
+                            one[0] = nz;
+                            vals.push(Literal::List(one));
+                        }
+                        if *len > 1 {
+                            domain_notes.push(format!(
+                                "array parameter domain for {name}.{} sampled to {} representative value(s)",
+                                p.name,
+                                vals.len()
+                            ));
+                        }
+                    }
                     DomainSpec {
                         range: None,
-                        values: Some(vec![Literal::List(vec![zero; *len as usize])]),
+                        values: Some(vals),
                         clock: None,
                     }
                 }
@@ -1385,15 +1952,34 @@ fn synthesize_actions(
                         && let Some(vals) = consts_by_type.get(tn)
                         && !vals.is_empty()
                     {
-                        enum_domain(&p.ty, vals)
+                        let (spec, trunc) = enum_domain_with_note(&p.ty, vals);
+                        if let Some(n) = trunc {
+                            domain_notes.push(format!("{name}.{}: {n}", p.name));
+                        }
+                        spec
                     } else if sum.param_deadlines.contains_key(&key) || is_clock_param_name(&p.name)
                     {
-                        shared_clock_domain
-                            .clone()
-                            .unwrap_or_else(|| clock_domain_for_type(&p.ty, &all_deadlines))
+                        match &shared_clock_domain {
+                            Some(d) => d.clone(),
+                            None => {
+                                let (spec, trunc) = clock_domain_with_note(&p.ty, &all_deadlines);
+                                if let Some(n) = trunc {
+                                    domain_notes.push(format!("{name}.{}: {n}", p.name));
+                                }
+                                spec
+                            }
+                        }
                     } else if let Some(&len) = sum.param_array_lens.get(&key) {
                         let lo = if *signed { -1i128 } else { 0i128 };
-                        int_range_domain(&p.ty, lo, i128::from(len))
+                        let spec = int_range_domain(&p.ty, lo, i128::from(len));
+                        if spec.range.is_none() {
+                            domain_notes.push(format!(
+                                "array index domain for {name}.{} truncated to {} boundary values (length {len})",
+                                p.name,
+                                spec.values.as_ref().map_or(0, Vec::len)
+                            ));
+                        }
+                        spec
                     } else if sum.param_seq_fields.contains(&key) {
                         int_range_domain(&p.ty, 1, 3)
                     } else if sum.param_nonzero_id.contains(&key) {
@@ -1401,6 +1987,55 @@ fn synthesize_actions(
                             range: None,
                             values: Some(vec![Literal::Int(1), Literal::Int(2)]),
                             clock: None,
+                        }
+                    } else if let Some(cmps) = sum.param_compared_consts.get(&key) {
+                        let (t_lo, t_hi) =
+                            p.ty.int_range()
+                                .unwrap_or((i64::MIN as i128, i64::MAX as i128));
+                        let outside_default = cmps
+                            .iter()
+                            .any(|&(_, c)| c >= t_lo && c <= t_hi && !(0..=2).contains(&c));
+                        if outside_default {
+                            let mut pts: Vec<i128> = [0i128, 1, 2]
+                                .into_iter()
+                                .map(|v| v.clamp(t_lo, t_hi))
+                                .collect();
+                            let mut must_keep = pts.clone();
+                            for &(op, c) in cmps {
+                                if c < t_lo || c > t_hi {
+                                    continue;
+                                }
+                                pts.push(c);
+                                must_keep.push(c);
+                                if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+                                    pts.push(c.saturating_sub(1).clamp(t_lo, t_hi));
+                                    pts.push(c.saturating_add(1).clamp(t_lo, t_hi));
+                                }
+                            }
+                            pts.sort();
+                            pts.dedup();
+                            let total = pts.len();
+                            let (sampled, truncated) = sample_sorted_preserving(
+                                &pts,
+                                &must_keep,
+                                potoca_contracts::MAX_DOMAIN,
+                            );
+                            if truncated {
+                                domain_notes.push(format!(
+                                    "integer domain for {name}.{} truncated from {total} compared constants to {} values",
+                                    p.name,
+                                    sampled.len()
+                                ));
+                            }
+                            DomainSpec {
+                                range: None,
+                                values: Some(
+                                    sampled.into_iter().filter_map(i128_to_literal).collect(),
+                                ),
+                                clock: None,
+                            }
+                        } else {
+                            int_range_domain(&p.ty, 0, 2)
                         }
                     } else {
                         int_range_domain(&p.ty, 0, 2)
@@ -1417,7 +2052,7 @@ fn synthesize_actions(
             ensures: vec![],
         });
     }
-    actions
+    (actions, domain_notes)
 }
 
 fn zero_literal(ty: &Type) -> Literal {
@@ -1974,13 +2609,42 @@ fn is_count_name(name: &str) -> bool {
 // TLC Truth and Vacuity Verification
 // ============================================================================
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 struct BuiltinFlags {
     raced: bool,
     unhealthy: bool,
-    /// Set when `WithinBound` (`model.max_len`) was hit during exploration,
-    /// meaning behaviours needing longer slices/maps were cut.
+    /// Set ONLY when `WithinBound` (`model.max_len`) was actually violated
+    /// during exploration, meaning behaviours needing longer slices/maps were cut.
     bound_cut: Option<u32>,
+    /// Built-in safety checks (including `WithinBound`) that timed out, errored,
+    /// went out of range, or explored 0 states.
+    inconclusive_builtins: Vec<String>,
+    /// Built-in safety checks that only held under the automatic call bound.
+    bounded_builtins: Vec<String>,
+}
+
+#[derive(Debug, Default, Clone)]
+struct VacuityOutcome {
+    effective: Vec<String>,
+    ineffective: Vec<String>,
+    /// Actions whose effectiveness could not be proved (vacuity check was
+    /// bounded without witnessing them, timed out, errored, or explored 0 states).
+    unchecked: Vec<String>,
+    /// Explicit failure/incompleteness reason for the vacuity check, if any.
+    failure_reason: Option<String>,
+    notes: Vec<String>,
+}
+
+struct CheckCandidatesResult {
+    outcomes: Vec<CandidateOutcome>,
+    builtin_findings: Vec<BuiltinFinding>,
+    effective_actions: Vec<String>,
+    ineffective_actions: Vec<String>,
+    notes: Vec<String>,
+    /// Set to `Some(BOUNDED_FALLBACK_CALLS)` when any confirmed candidate
+    /// relied on the automatic fallback call bound while `base.model.max_calls`
+    /// was `None`.
+    fallback_max_calls: Option<u32>,
 }
 
 fn capped_timeout(tlc_cfg: &TlcConfig, explicit: bool, default_cap_secs: u64) -> Duration {
@@ -2010,16 +2674,7 @@ fn check_candidates(
     base: &ContractFile,
     proposed: &[Candidate],
     explicit_timeout: bool,
-) -> Result<
-    (
-        Vec<CandidateOutcome>,
-        Vec<BuiltinFinding>,
-        Vec<String>,
-        Vec<String>,
-        Vec<String>,
-    ),
-    SuggestError,
-> {
+) -> Result<CheckCandidatesResult, SuggestError> {
     let tmp = tempfile::tempdir().map_err(|e| SuggestError::Tool(e.to_string()))?;
     let mut extra_notes: Vec<String> = Vec::new();
 
@@ -2083,26 +2738,28 @@ fn check_candidates(
         .map_err(|e| SuggestError::Tool(format!("internal draft resolution failed: {e}")))?;
 
     // 2. Check action vacuity (ActionEffective) so we know whether the
-    //    synthesized initial state & domains actually exercise the methods.
-    let (effective_actions, ineffective_actions, vac_notes) = check_action_vacuity(
+    //    synthesized initial state & domains actually exercise every method.
+    let vacuity = check_action_vacuity(
         tlc_cfg,
         module,
         &resolved_full,
         tmp.path(),
         explicit_timeout,
     )?;
-    extra_notes.extend(vac_notes);
+    extra_notes.extend(vacuity.notes.clone());
 
     // 3. Fast path: run TLC once with ALL candidates + built-ins + WithinBound.
     //    If TLC returns NoError with NO pruning and distinct > 0, every candidate
-    //    holds on the unpruned, healthy, race-free model! If WithinBound is hit,
-    //    re-run without WithinBound and mark passing candidates BOUNDED_VERIFIED.
+    //    holds on the unpruned, healthy, race-free model (still qualified by
+    //    vacuity and WithinBound!). If WithinBound is violated, re-run without
+    //    WithinBound and mark passing candidates BOUNDED_VERIFIED.
     let mut builtin_findings: Vec<BuiltinFinding> = Vec::new();
     let mut fast_cfg = tlc_cfg.clone();
     fast_cfg.timeout = capped_timeout(tlc_cfg, explicit_timeout, 20);
 
     let mut combined_builtin_violation: Option<BuiltinFinding> = None;
     let mut bound_cut: Option<u32> = None;
+    let mut fallback_max_calls: Option<u32> = None;
 
     let combined_ok = match codegen::generate(module, &resolved_full, codegen::Options::default()) {
         Ok(model) => {
@@ -2159,11 +2816,11 @@ fn check_candidates(
                             )
                         };
                         let flags = BuiltinFlags {
-                            raced: false,
-                            unhealthy: false,
                             bound_cut,
+                            ..BuiltinFlags::default()
                         };
-                        let (verdict, status, detail) = qualify_pass(base_detail, bounded, flags);
+                        let (verdict, status, detail) =
+                            qualify_pass(base_detail, bounded, &flags, &vacuity);
                         for cand in &valid_candidates {
                             outcomes.insert(
                                 cand.name.clone(),
@@ -2241,15 +2898,7 @@ fn check_candidates(
             builtin_findings.push(bf);
         }
 
-        let flags = BuiltinFlags {
-            raced: builtin_findings
-                .iter()
-                .any(|b| b.name == "NoDataRace" && b.status == Status::Violated),
-            unhealthy: builtin_findings.iter().any(|b| {
-                matches!(b.name.as_str(), "NoPanic" | "NoOverflow") && b.status == Status::Violated
-            }),
-            bound_cut,
-        };
+        let flags = flags_from_builtins(&builtin_findings, bound_cut);
 
         // If an unpruned check hits OutOfRange or Timeout on an unbounded model,
         // remaining holding candidates would hit the same infinite state space;
@@ -2265,17 +2914,22 @@ fn check_candidates(
             let Ok(resolved) = potoca_contracts::resolve("draft.yaml", &single, module) else {
                 continue;
             };
-            let (outcome, hit_unbounded) = check_one_candidate(
+            let (outcome, hit_unbounded, used_fallback_bound) = check_one_candidate(
                 &probe_cfg,
                 module,
                 &resolved,
                 cand,
                 &tmp.path().join(format!("cand_{idx}")),
                 model_unbounded,
-                flags,
+                &flags,
+                &vacuity,
             )?;
             if hit_unbounded {
                 model_unbounded = true;
+            }
+            if used_fallback_bound && matches!(outcome.verdict, CandidateVerdict::ConfirmedBounded)
+            {
+                fallback_max_calls = Some(BOUNDED_FALLBACK_CALLS);
             }
             outcomes.insert(cand.name.clone(), outcome);
         }
@@ -2287,41 +2941,133 @@ fn check_candidates(
         .filter_map(|c| outcomes.remove(&c.name))
         .collect();
 
-    Ok((
-        ordered,
+    Ok(CheckCandidatesResult {
+        outcomes: ordered,
         builtin_findings,
-        effective_actions,
-        ineffective_actions,
-        extra_notes,
-    ))
+        effective_actions: vacuity.effective,
+        ineffective_actions: vacuity.ineffective,
+        notes: extra_notes,
+        fallback_max_calls,
+    })
+}
+
+fn flags_from_builtins(
+    builtin_findings: &[BuiltinFinding],
+    bound_cut: Option<u32>,
+) -> BuiltinFlags {
+    let mut inconclusive_builtins = Vec::new();
+    let mut bounded_builtins = Vec::new();
+    for b in builtin_findings {
+        match b.status {
+            Status::Inconclusive | Status::Timeout | Status::Error => {
+                inconclusive_builtins.push(b.name.clone());
+            }
+            Status::BoundedVerified => {
+                bounded_builtins.push(b.name.clone());
+            }
+            _ => {}
+        }
+    }
+    inconclusive_builtins.sort();
+    inconclusive_builtins.dedup();
+    bounded_builtins.sort();
+    bounded_builtins.dedup();
+    BuiltinFlags {
+        raced: builtin_findings
+            .iter()
+            .any(|b| b.name == "NoDataRace" && b.status == Status::Violated),
+        unhealthy: builtin_findings.iter().any(|b| {
+            matches!(b.name.as_str(), "NoPanic" | "NoOverflow") && b.status == Status::Violated
+        }),
+        bound_cut,
+        inconclusive_builtins,
+        bounded_builtins,
+    }
 }
 
 fn qualify_pass(
     base_detail: String,
     bounded: bool,
-    flags: BuiltinFlags,
+    flags: &BuiltinFlags,
+    vacuity: &VacuityOutcome,
 ) -> (CandidateVerdict, Status, String) {
+    // Vacuity takes precedence: a candidate that only passed because some
+    // actions never changed state (or because vacuity could not be established)
+    // must NEVER be reported as CONFIRMED / MODEL_CHECKED.
+    if !vacuity.ineffective.is_empty() {
+        let mut detail = format!(
+            "held on explored states, but action(s) {} never changed state under the synthesized initial state/domains ({base_detail})",
+            vacuity.ineffective.join(", ")
+        );
+        if !vacuity.unchecked.is_empty() {
+            let _ = write!(
+                detail,
+                "; action(s) {} could not be verified for effectiveness",
+                vacuity.unchecked.join(", ")
+            );
+        }
+        return (
+            CandidateVerdict::VacuousActions,
+            Status::Inconclusive,
+            detail,
+        );
+    }
+    if !vacuity.unchecked.is_empty() || vacuity.failure_reason.is_some() {
+        let mut parts = Vec::new();
+        if !vacuity.unchecked.is_empty() {
+            parts.push(format!(
+                "action(s) {} were not proven effective",
+                vacuity.unchecked.join(", ")
+            ));
+        }
+        if let Some(reason) = &vacuity.failure_reason {
+            parts.push(reason.clone());
+        }
+        return (
+            CandidateVerdict::VacuityInconclusive,
+            Status::Inconclusive,
+            format!(
+                "held on explored states, but vacuity check did not establish all actions: {} ({base_detail})",
+                parts.join("; ")
+            ),
+        );
+    }
+
     let mut parts = vec![base_detail];
+    let mut downgraded = bounded;
     if let Some(ml) = flags.bound_cut {
+        downgraded = true;
         parts.push(format!(
             "bounded: behaviours needing slices or maps longer than model.max_len = {ml} were cut"
         ));
     }
     if flags.unhealthy {
+        downgraded = true;
         parts.push("conditional: checked only in healthy pre-panic/pre-overflow states".into());
     }
     if flags.raced {
+        downgraded = true;
         parts.push(
             "conditional: the code has a data race, so this covers sequentially consistent interleavings only; Go may produce other results"
                 .into(),
         );
-        return (
-            CandidateVerdict::ConfirmedBounded,
-            Status::BoundedVerified,
-            parts.join("; "),
-        );
     }
-    if bounded || flags.bound_cut.is_some() {
+    if !flags.bounded_builtins.is_empty() {
+        downgraded = true;
+        parts.push(format!(
+            "conditional: built-in safety check(s) {} held only up to {BOUNDED_FALLBACK_CALLS} calls",
+            flags.bounded_builtins.join(", ")
+        ));
+    }
+    if !flags.inconclusive_builtins.is_empty() {
+        downgraded = true;
+        parts.push(format!(
+            "conditional: built-in check(s) {} did not conclude",
+            flags.inconclusive_builtins.join(", ")
+        ));
+    }
+
+    if downgraded {
         (
             CandidateVerdict::ConfirmedBounded,
             Status::BoundedVerified,
@@ -2341,6 +3087,7 @@ enum ProbeError {
     Tlc(String),
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_one_candidate(
     tlc_cfg: &TlcConfig,
     module: &Module,
@@ -2348,8 +3095,9 @@ fn check_one_candidate(
     cand: &Candidate,
     dir: &Path,
     known_unbounded: bool,
-    flags: BuiltinFlags,
-) -> Result<(CandidateOutcome, bool), SuggestError> {
+    flags: &BuiltinFlags,
+    vacuity: &VacuityOutcome,
+) -> Result<(CandidateOutcome, bool, bool), SuggestError> {
     let tla_inv = format!("Inv_{}", cand.name);
     let run_once = |max_calls: Option<u32>, subdir: &str| -> Result<tlc::Run, ProbeError> {
         let model = codegen::generate(
@@ -2380,14 +3128,15 @@ fn check_one_candidate(
             cand,
             "unbounded state space did not terminate",
             flags,
+            vacuity,
         )?;
-        return Ok((outcome, true));
+        return Ok((outcome, true, true));
     }
 
     match run_once(resolved.max_calls, "unbounded") {
         Ok(run) => match run.outcome {
             Outcome::NoError if run.stats.distinct == Some(0) => {
-                Ok((zero_states_outcome(cand), false))
+                Ok((zero_states_outcome(cand), false, false))
             }
             Outcome::NoError => {
                 let (base_detail, bounded) = if let Some(mc) = resolved.max_calls {
@@ -2415,7 +3164,7 @@ fn check_one_candidate(
                         false,
                     )
                 };
-                let (verdict, status, detail) = qualify_pass(base_detail, bounded, flags);
+                let (verdict, status, detail) = qualify_pass(base_detail, bounded, flags, vacuity);
                 Ok((
                     CandidateOutcome {
                         name: cand.name.clone(),
@@ -2427,6 +3176,7 @@ fn check_one_candidate(
                         detail: Some(detail),
                         counterexample_summary: None,
                     },
+                    false,
                     false,
                 ))
             }
@@ -2444,14 +3194,16 @@ fn check_one_candidate(
                         counterexample_summary: Some(summary),
                     },
                     false,
+                    false,
                 ))
             }
             Outcome::OutOfRange { message } if resolved.max_calls.is_none() => {
                 // Unbounded buggy models often grow counters forever; retry once
                 // with a small explicit call bound so real violations surface
                 // quickly and passing checks are honestly marked BOUNDED_VERIFIED.
-                let outcome = bounded_fallback(run_once, module, resolved, cand, &message, flags)?;
-                Ok((outcome, true))
+                let outcome =
+                    bounded_fallback(run_once, module, resolved, cand, &message, flags, vacuity)?;
+                Ok((outcome, true, true))
             }
             Outcome::Timeout if resolved.max_calls.is_none() => {
                 let outcome = bounded_fallback(
@@ -2461,8 +3213,9 @@ fn check_one_candidate(
                     cand,
                     "unbounded check timed out",
                     flags,
+                    vacuity,
                 )?;
-                Ok((outcome, true))
+                Ok((outcome, true, true))
             }
             Outcome::OutOfRange { message } => Ok((
                 CandidateOutcome {
@@ -2475,6 +3228,7 @@ fn check_one_candidate(
                     detail: Some(message),
                     counterexample_summary: None,
                 },
+                false,
                 false,
             )),
             Outcome::Timeout => Ok((
@@ -2492,6 +3246,7 @@ fn check_one_candidate(
                     counterexample_summary: None,
                 },
                 false,
+                false,
             )),
             // Do NOT trigger bounded fallback or mark model_unbounded on TLC errors.
             Outcome::Error { message } => Ok((
@@ -2505,6 +3260,7 @@ fn check_one_candidate(
                     detail: Some(message),
                     counterexample_summary: None,
                 },
+                false,
                 false,
             )),
         },
@@ -2521,6 +3277,7 @@ fn check_one_candidate(
                 counterexample_summary: None,
             },
             false,
+            false,
         )),
     }
 }
@@ -2531,7 +3288,8 @@ fn bounded_fallback<F>(
     resolved: &potoca_contracts::Resolved,
     cand: &Candidate,
     unbounded_reason: &str,
-    flags: BuiltinFlags,
+    flags: &BuiltinFlags,
+    vacuity: &VacuityOutcome,
 ) -> Result<CandidateOutcome, SuggestError>
 where
     F: Fn(Option<u32>, &str) -> Result<tlc::Run, ProbeError>,
@@ -2556,7 +3314,7 @@ where
                 let base_detail = format!(
                     "confirmed up to {BOUNDED_FALLBACK_CALLS} calls (unbounded check stopped: {unbounded_reason})"
                 );
-                let (verdict, status, detail) = qualify_pass(base_detail, true, flags);
+                let (verdict, status, detail) = qualify_pass(base_detail, true, flags, vacuity);
                 Ok(CandidateOutcome {
                     name: cand.name.clone(),
                     assert: cand.assert.clone(),
@@ -2617,6 +3375,55 @@ where
     }
 }
 
+/// Interpret a `WithinBound` TLC run honestly: only `Outcome::Violated` proves
+/// that `model.max_len` was reached; Timeout / OutOfRange / Error / zero-states
+/// produce an explicit finding rather than a fabricated `max_len` cut.
+fn interpret_within_bound(
+    run: &tlc::Run,
+    max_len: Option<u32>,
+) -> (Option<u32>, Option<BuiltinFinding>) {
+    match &run.outcome {
+        Outcome::NoError if run.stats.distinct == Some(0) => (
+            None,
+            Some(BuiltinFinding {
+                name: "WithinBound".into(),
+                status: Status::Inconclusive,
+                message: "WithinBound check explored 0 distinct states; could not verify whether model.max_len was reached".into(),
+                counterexample_summary: None,
+            }),
+        ),
+        Outcome::NoError => (None, None),
+        Outcome::Violated { .. } => (max_len, None),
+        Outcome::Timeout => (
+            None,
+            Some(BuiltinFinding {
+                name: "WithinBound".into(),
+                status: Status::Timeout,
+                message: "WithinBound check timed out; could not verify whether model.max_len was reached".into(),
+                counterexample_summary: None,
+            }),
+        ),
+        Outcome::OutOfRange { message } => (
+            None,
+            Some(BuiltinFinding {
+                name: "WithinBound".into(),
+                status: Status::Inconclusive,
+                message: format!("WithinBound check was inconclusive: {message}"),
+                counterexample_summary: None,
+            }),
+        ),
+        Outcome::Error { message } => (
+            None,
+            Some(BuiltinFinding {
+                name: "WithinBound".into(),
+                status: Status::Error,
+                message: message.clone(),
+                counterexample_summary: None,
+            }),
+        ),
+    }
+}
+
 fn check_builtins_only(
     tlc_cfg: &TlcConfig,
     module: &Module,
@@ -2643,7 +3450,14 @@ fn check_builtins_only(
     ) {
         Ok(m) => m,
         Err(e) => {
-            notes.push(format!("Built-in safety checks did not run: {e}"));
+            let msg = format!("Built-in safety checks did not run: {e}");
+            notes.push(msg.clone());
+            findings.push(BuiltinFinding {
+                name: "Builtins".into(),
+                status: Status::Inconclusive,
+                message: msg,
+                counterexample_summary: None,
+            });
             return Ok((findings, notes, bound_cut));
         }
     };
@@ -2677,8 +3491,11 @@ fn check_builtins_only(
             &bcfg,
         )
         .map_err(|e| SuggestError::Tool(e.to_string()))?;
-        if !matches!(brun.outcome, Outcome::NoError) || brun.stats.distinct == Some(0) {
-            bound_cut = resolved.max_len;
+        let (cut, finding) = interpret_within_bound(&brun, resolved.max_len);
+        bound_cut = cut;
+        if let Some(f) = finding {
+            notes.push(f.message.clone());
+            findings.push(f);
         }
     }
 
@@ -2688,20 +3505,44 @@ fn check_builtins_only(
         .filter(|p| matches!(p.kind, PropertyKind::Builtin(_)))
         .cloned()
         .collect();
+    // Once one builtin hits Timeout/OutOfRange on an unbounded model, the
+    // remaining builtins on the same unbounded model would time out the same
+    // way; switch straight to the bounded fallback model (still emitting
+    // BOUNDED_VERIFIED / TIMEOUT / INCONCLUSIVE findings honestly).
+    let mut builtins_unbounded = false;
     for b in builtins {
         if seen_names.contains(&b.tla_name) {
             continue;
         }
-        let cfg = model.cfg(&[b.tla_name.as_str()]);
-        let run = tlc::run(
-            tlc_cfg,
-            &dir.join(&b.tla_name),
-            &model.module_name,
-            &model.tla,
-            &cfg,
-        )
-        .map_err(|e| SuggestError::Tool(e.to_string()))?;
+        let run = if builtins_unbounded && bounded_model.is_some() {
+            tlc::Run {
+                outcome: Outcome::Timeout,
+                stats: tlc::Stats::default(),
+                elapsed: Duration::ZERO,
+                version: None,
+                sandboxed: true,
+                output_tail: String::new(),
+            }
+        } else {
+            let cfg = model.cfg(&[b.tla_name.as_str()]);
+            tlc::run(
+                tlc_cfg,
+                &dir.join(&b.tla_name),
+                &model.module_name,
+                &model.tla,
+                &cfg,
+            )
+            .map_err(|e| SuggestError::Tool(e.to_string()))?
+        };
         match run.outcome {
+            Outcome::NoError if run.stats.distinct == Some(0) => {
+                findings.push(BuiltinFinding {
+                    name: b.tla_name,
+                    status: Status::Inconclusive,
+                    message: "built-in safety check explored 0 distinct states".into(),
+                    counterexample_summary: None,
+                });
+            }
             Outcome::NoError => {}
             Outcome::Violated { trace, .. } => {
                 let summary = summarize_trace(&trace, module, resolved.callers > 1);
@@ -2713,7 +3554,9 @@ fn check_builtins_only(
                 });
             }
             Outcome::Timeout | Outcome::OutOfRange { .. } => {
+                let is_timeout = matches!(run.outcome, Outcome::Timeout);
                 if let Some(bm) = &bounded_model {
+                    builtins_unbounded = true;
                     let bcfg = bm.cfg(&[b.tla_name.as_str()]);
                     let brun = tlc::run(
                         tlc_cfg,
@@ -2735,23 +3578,48 @@ fn check_builtins_only(
                                 counterexample_summary: Some(summary),
                             });
                         }
+                        Outcome::NoError if brun.stats.distinct == Some(0) => {
+                            findings.push(BuiltinFinding {
+                                name: b.tla_name,
+                                status: Status::Inconclusive,
+                                message: "bounded built-in safety check explored 0 distinct states"
+                                    .into(),
+                                counterexample_summary: None,
+                            });
+                        }
                         Outcome::NoError => {
-                            notes.push(format!(
-                                "Built-in {} held up to {BOUNDED_FALLBACK_CALLS} calls (unbounded check did not terminate).",
-                                b.tla_name
-                            ));
+                            let msg = format!(
+                                "built-in safety property held up to {BOUNDED_FALLBACK_CALLS} calls (unbounded check did not terminate)"
+                            );
+                            notes.push(format!("{}: {msg}", b.tla_name));
+                            findings.push(BuiltinFinding {
+                                name: b.tla_name,
+                                status: Status::BoundedVerified,
+                                message: msg,
+                                counterexample_summary: None,
+                            });
                         }
                         Outcome::Timeout => {
-                            notes.push(format!(
-                                "Built-in {} check timed out and could not be concluded.",
-                                b.tla_name
-                            ));
+                            let msg = format!(
+                                "built-in safety check timed out even up to {BOUNDED_FALLBACK_CALLS} calls"
+                            );
+                            notes.push(format!("{}: {msg}", b.tla_name));
+                            findings.push(BuiltinFinding {
+                                name: b.tla_name,
+                                status: Status::Timeout,
+                                message: msg,
+                                counterexample_summary: None,
+                            });
                         }
                         Outcome::OutOfRange { message } => {
-                            notes.push(format!(
-                                "Built-in {} check was inconclusive: {message}",
-                                b.tla_name
-                            ));
+                            let msg = format!("built-in safety check was inconclusive: {message}");
+                            notes.push(format!("{}: {msg}", b.tla_name));
+                            findings.push(BuiltinFinding {
+                                name: b.tla_name,
+                                status: Status::Inconclusive,
+                                message: msg,
+                                counterexample_summary: None,
+                            });
                         }
                         Outcome::Error { message } => {
                             findings.push(BuiltinFinding {
@@ -2763,10 +3631,21 @@ fn check_builtins_only(
                         }
                     }
                 } else {
-                    notes.push(format!(
-                        "Built-in {} check did not conclude (timeout or out of range).",
-                        b.tla_name
-                    ));
+                    let (status, msg) = if is_timeout {
+                        (Status::Timeout, "built-in safety check timed out".into())
+                    } else {
+                        (
+                            Status::Inconclusive,
+                            "built-in safety check did not conclude (out of range)".into(),
+                        )
+                    };
+                    notes.push(format!("{}: {msg}", b.tla_name));
+                    findings.push(BuiltinFinding {
+                        name: b.tla_name,
+                        status,
+                        message: msg,
+                        counterexample_summary: None,
+                    });
                 }
             }
             Outcome::Error { message } => {
@@ -2788,92 +3667,173 @@ fn check_action_vacuity(
     resolved: &potoca_contracts::Resolved,
     workdir: &Path,
     explicit_timeout: bool,
-) -> Result<(Vec<String>, Vec<String>, Vec<String>), SuggestError> {
+) -> Result<VacuityOutcome, SuggestError> {
     let mut all_actions: Vec<String> = resolved.actions.iter().map(|a| a.name.clone()).collect();
     all_actions.sort();
     let mut notes = Vec::new();
+    let mut effective = BTreeSet::new();
+    let mut ineffective = BTreeSet::new();
+    let mut unchecked = BTreeSet::new();
+    let mut failure_reason: Option<String> = None;
 
-    let max_calls = resolved.max_calls.or(Some(BOUNDED_FALLBACK_CALLS));
+    let run_pass = |model: &potoca_tlaplus::GeneratedModel,
+                    remaining: &mut Vec<codegen::Property>,
+                    tag: &str,
+                    fast_cfg: &TlcConfig,
+                    effective: &mut BTreeSet<String>|
+     -> Result<Option<Result<Option<u64>, String>>, SuggestError> {
+        // Returns:
+        // - Ok(None) if all witnesses were found (`remaining` empty)
+        // - Ok(Some(Ok(distinct))) if TLC returned `NoError` (no witness found)
+        // - Ok(Some(Err(reason))) if TLC timed out, went out of range, or errored
+        let max_runs = remaining.len().saturating_add(1).max(64);
+        let mut run_no = 0;
+        while !remaining.is_empty() && run_no < max_runs {
+            run_no += 1;
+            let names: Vec<&str> = remaining.iter().map(|w| w.tla_name.as_str()).collect();
+            let dir = workdir.join(format!("vacuity_{tag}_{run_no}"));
+            let run = tlc::run(
+                fast_cfg,
+                &dir,
+                &model.module_name,
+                &model.tla,
+                &model.cfg(&names),
+            )
+            .map_err(|e| SuggestError::Tool(e.to_string()))?;
+            match run.outcome {
+                Outcome::Violated { invariant, .. } => {
+                    if let Some(pos) = remaining.iter().position(|w| w.tla_name == invariant) {
+                        if let PropertyKind::Witness(Witness::Effective(a)) = &remaining[pos].kind {
+                            effective.insert(a.clone());
+                        }
+                        remaining.remove(pos);
+                    } else {
+                        return Ok(Some(Err(format!(
+                            "vacuity check stopped on unexpected witness `{invariant}`"
+                        ))));
+                    }
+                }
+                Outcome::NoError => return Ok(Some(Ok(run.stats.distinct))),
+                Outcome::Timeout => {
+                    return Ok(Some(Err("vacuity check timed out".into())));
+                }
+                Outcome::OutOfRange { message } => {
+                    return Ok(Some(Err(format!(
+                        "vacuity check hit out of range: {message}"
+                    ))));
+                }
+                Outcome::Error { message } => {
+                    return Ok(Some(Err(format!("vacuity check failed: {message}"))));
+                }
+            }
+        }
+        Ok(None)
+    };
+
+    // First run vacuity on the exact model (`resolved.max_calls`, unbounded if None)
+    // so we never falsely label actions as permanently ineffective due to an
+    // artificial call cap.
     let model = match codegen::generate(
         module,
         resolved,
         codegen::Options {
             track_changes: true,
-            max_calls,
+            max_calls: resolved.max_calls,
         },
     ) {
         Ok(m) => m,
         Err(e) => {
-            notes.push(format!("Action vacuity check did not run: {e}"));
-            return Ok((vec![], vec![], notes));
+            let reason = format!("action vacuity check did not run: {e}");
+            notes.push(reason.clone());
+            return Ok(VacuityOutcome {
+                effective: vec![],
+                ineffective: vec![],
+                unchecked: all_actions,
+                failure_reason: Some(reason),
+                notes,
+            });
         }
     };
 
-    let mut remaining: Vec<&codegen::Property> = model
+    let mut remaining: Vec<codegen::Property> = model
         .properties
         .iter()
         .filter(|p| matches!(p.kind, PropertyKind::Witness(Witness::Effective(_))))
+        .cloned()
         .collect();
-    let mut effective = BTreeSet::new();
-    let mut ineffective = BTreeSet::new();
+
     let mut fast_cfg = tlc_cfg.clone();
     fast_cfg.timeout = capped_timeout(tlc_cfg, explicit_timeout, 15);
 
-    let max_runs = remaining.len().saturating_add(1).max(64);
-    let mut run_no = 0;
-    while !remaining.is_empty() && run_no < max_runs {
-        run_no += 1;
-        let names: Vec<&str> = remaining.iter().map(|w| w.tla_name.as_str()).collect();
-        let dir = workdir.join(format!("vacuity_{run_no}"));
-        let run = tlc::run(
-            &fast_cfg,
-            &dir,
-            &model.module_name,
-            &model.tla,
-            &model.cfg(&names),
-        )
-        .map_err(|e| SuggestError::Tool(e.to_string()))?;
-        match run.outcome {
-            Outcome::Violated { invariant, .. } => {
-                if let Some(pos) = remaining.iter().position(|w| w.tla_name == invariant) {
-                    if let PropertyKind::Witness(Witness::Effective(a)) = &remaining[pos].kind {
-                        effective.insert(a.clone());
-                    }
-                    remaining.remove(pos);
-                } else {
-                    notes.push(format!(
-                        "Action vacuity check stopped on unexpected witness `{invariant}`."
-                    ));
-                    break;
+    match run_pass(&model, &mut remaining, "exact", &fast_cfg, &mut effective)? {
+        None => {}
+        Some(Ok(Some(0))) => {
+            let reason = "action vacuity check explored 0 distinct states".to_string();
+            notes.push(reason.clone());
+            failure_reason = Some(reason);
+            for w in remaining.drain(..) {
+                if let PropertyKind::Witness(Witness::Effective(a)) = w.kind {
+                    unchecked.insert(a);
                 }
             }
-            Outcome::NoError => {
-                // Only when TLC exhaustively finds no witness are the remaining
-                // actions genuinely ineffective.
-                for w in remaining.drain(..) {
-                    if let PropertyKind::Witness(Witness::Effective(a)) = &w.kind {
-                        ineffective.insert(a.clone());
-                    }
+        }
+        Some(Ok(_)) => {
+            // Exhaustive (or user-bounded) model genuinely has no witness for
+            // the remaining actions.
+            for w in remaining.drain(..) {
+                if let PropertyKind::Witness(Witness::Effective(a)) = w.kind {
+                    ineffective.insert(a);
                 }
             }
-            Outcome::Timeout => {
-                notes.push(
-                    "Action vacuity check timed out before checking every action; unchecked actions were not classified as ineffective."
-                        .into(),
-                );
-                break;
+        }
+        Some(Err(first_err)) => {
+            // If unbounded vacuity timed out or went out of range, try a bounded
+            // fallback to find witnesses quickly — any remaining unwitnessed
+            // actions stay `unchecked` (never claimed permanently ineffective!).
+            if resolved.max_calls.is_none()
+                && !remaining.is_empty()
+                && let Ok(bm) = codegen::generate(
+                    module,
+                    resolved,
+                    codegen::Options {
+                        track_changes: true,
+                        max_calls: Some(BOUNDED_FALLBACK_CALLS),
+                    },
+                )
+            {
+                match run_pass(&bm, &mut remaining, "bounded", &fast_cfg, &mut effective)? {
+                    None => {
+                        // Every remaining action was witnessed within the bound:
+                        // existential witnesses hold on the unbounded model too!
+                    }
+                    Some(Ok(Some(0))) => {
+                        let reason = format!(
+                            "bounded vacuity fallback explored 0 distinct states ({first_err})"
+                        );
+                        notes.push(reason.clone());
+                        failure_reason = Some(reason);
+                    }
+                    Some(Ok(_)) => {
+                        let reason = format!(
+                            "remaining action(s) did not change state within {BOUNDED_FALLBACK_CALLS} calls ({first_err})"
+                        );
+                        notes.push(reason.clone());
+                        failure_reason = Some(reason);
+                    }
+                    Some(Err(second_err)) => {
+                        let reason = format!("{second_err} (after: {first_err})");
+                        notes.push(reason.clone());
+                        failure_reason = Some(reason);
+                    }
+                }
+            } else {
+                notes.push(first_err.clone());
+                failure_reason = Some(first_err);
             }
-            Outcome::OutOfRange { message } => {
-                notes.push(format!(
-                    "Action vacuity check stopped (out of range: {message}); unchecked actions were not classified as ineffective."
-                ));
-                break;
-            }
-            Outcome::Error { message } => {
-                notes.push(format!(
-                    "Action vacuity check stopped with a TLC error ({message}); unchecked actions were not classified as ineffective."
-                ));
-                break;
+            for w in remaining.drain(..) {
+                if let PropertyKind::Witness(Witness::Effective(a)) = w.kind {
+                    unchecked.insert(a);
+                }
             }
         }
     }
@@ -2888,7 +3848,18 @@ fn check_action_vacuity(
         .filter(|a| ineffective.contains(*a))
         .cloned()
         .collect();
-    Ok((eff, ineff, notes))
+    let unchk: Vec<String> = all_actions
+        .iter()
+        .filter(|a| unchecked.contains(*a))
+        .cloned()
+        .collect();
+    Ok(VacuityOutcome {
+        effective: eff,
+        ineffective: ineff,
+        unchecked: unchk,
+        failure_reason,
+        notes,
+    })
 }
 
 fn summarize_trace(trace: &serde_json::Value, module: &Module, concurrent: bool) -> String {
@@ -3023,10 +3994,23 @@ fn render_draft_yaml(
         }
     }
 
-    if base.model.callers != 1 || base.model.max_calls.is_some() || base.model.max_len.is_some() {
+    let inferred_max_calls = base.model.max_calls.or_else(|| {
+        let fallback_marker = format!("up to {BOUNDED_FALLBACK_CALLS} calls");
+        outcomes
+            .iter()
+            .any(|o| {
+                o.verdict == CandidateVerdict::ConfirmedBounded
+                    && o.detail
+                        .as_deref()
+                        .is_some_and(|d| d.contains(&fallback_marker))
+            })
+            .then_some(BOUNDED_FALLBACK_CALLS)
+    });
+
+    if base.model.callers != 1 || inferred_max_calls.is_some() || base.model.max_len.is_some() {
         let _ = writeln!(out, "model:");
         let _ = writeln!(out, "  callers: {}", base.model.callers);
-        if let Some(mc) = base.model.max_calls {
+        if let Some(mc) = inferred_max_calls {
             let _ = writeln!(out, "  max_calls: {mc}");
         }
         if let Some(ml) = base.model.max_len {
@@ -3051,6 +4035,9 @@ fn render_draft_yaml(
         for c in &confirmed {
             let status_tag = c.status.map(|s| s.as_str()).unwrap_or("CHECKED");
             let desc = format!("Suggested ({status_tag}): {}", c.rationale);
+            if let Some(d) = &c.detail {
+                write_yaml_comment(&mut out, "  # verified: ", d);
+            }
             let _ = writeln!(out, "  - name: {}", c.name);
             let _ = writeln!(out, "    description: {}", yaml_quote(&desc));
             let _ = writeln!(out, "    assert: {}", yaml_quote(&c.assert));
@@ -3091,6 +4078,8 @@ fn render_draft_yaml(
             let label = match c.verdict {
                 CandidateVerdict::DoesNotHold => "DOES NOT HOLD",
                 CandidateVerdict::Vacuous => "VACUOUS",
+                CandidateVerdict::VacuousActions => "VACUOUS (ACTIONS)",
+                CandidateVerdict::VacuityInconclusive => "VACUITY UNVERIFIED",
                 CandidateVerdict::Inconclusive => "INCONCLUSIVE",
                 CandidateVerdict::Unchecked => "UNCHECKED",
                 _ => "NOTE",
@@ -3212,11 +4201,15 @@ pub fn render_human(report: &SuggestReport, st: &Style) -> String {
     let mut inconclusive = 0usize;
 
     for bf in &report.builtin_findings {
-        let _ = writeln!(
-            out,
-            "  {:<18} {}  ({})",
-            "DOES NOT HOLD", bf.name, bf.message
-        );
+        let tag = match bf.status {
+            Status::Violated => "DOES NOT HOLD",
+            Status::Timeout => "TIMEOUT",
+            Status::Error => "ERROR",
+            Status::Inconclusive => "INCONCLUSIVE",
+            Status::BoundedVerified => "BOUNDED",
+            other => other.as_str(),
+        };
+        let _ = writeln!(out, "  {:<19} {}  ({})", tag, bf.name, bf.message);
         if let Some(cx) = &bf.counterexample_summary {
             let _ = writeln!(out, "      counterexample: {cx}");
         }
@@ -3240,13 +4233,21 @@ pub fn render_human(report: &SuggestReport, st: &Style) -> String {
                 vacuous += 1;
                 "VACUOUS"
             }
+            CandidateVerdict::VacuousActions => {
+                vacuous += 1;
+                "VACUOUS (ACTIONS)"
+            }
+            CandidateVerdict::VacuityInconclusive => {
+                inconclusive += 1;
+                "VACUITY UNVERIFIED"
+            }
             CandidateVerdict::Inconclusive => {
                 inconclusive += 1;
                 "INCONCLUSIVE"
             }
             CandidateVerdict::Unchecked => "UNCHECKED",
         };
-        let _ = writeln!(out, "  {:<18} {}  {}", tag, c.name, st.dim(&c.assert));
+        let _ = writeln!(out, "  {:<19} {}  {}", tag, c.name, st.dim(&c.assert));
         if let Some(d) = &c.detail {
             let _ = writeln!(out, "      {d}");
         }
@@ -3601,15 +4602,16 @@ mod tests {
         assert_eq!(capped_timeout(&cfg, true, 5), Duration::from_secs(60));
         assert_eq!(capped_timeout(&cfg, false, 5), Duration::from_secs(5));
 
+        let clean_vac = VacuityOutcome::default();
         // Data race prevents Status::ModelChecked.
         let (verdict, status, detail) = qualify_pass(
             "ok".into(),
             false,
-            BuiltinFlags {
+            &BuiltinFlags {
                 raced: true,
-                unhealthy: false,
-                bound_cut: None,
+                ..BuiltinFlags::default()
             },
+            &clean_vac,
         );
         assert_eq!(verdict, CandidateVerdict::ConfirmedBounded);
         assert_ne!(status, Status::ModelChecked);
@@ -3619,15 +4621,119 @@ mod tests {
         let (b_verdict, b_status, b_detail) = qualify_pass(
             "ok".into(),
             false,
-            BuiltinFlags {
-                raced: false,
-                unhealthy: false,
+            &BuiltinFlags {
                 bound_cut: Some(3),
+                ..BuiltinFlags::default()
             },
+            &clean_vac,
         );
         assert_eq!(b_verdict, CandidateVerdict::ConfirmedBounded);
         assert_eq!(b_status, Status::BoundedVerified);
         assert!(b_detail.contains("model.max_len = 3"));
+
+        // Item 1: ineffective actions downgrade pass to VacuousActions / INCONCLUSIVE, naming them.
+        let vac_ineff = VacuityOutcome {
+            effective: vec!["Reserve".into()],
+            ineffective: vec!["Boost".into()],
+            ..VacuityOutcome::default()
+        };
+        let (v_verdict, v_status, v_detail) =
+            qualify_pass("ok".into(), false, &BuiltinFlags::default(), &vac_ineff);
+        assert_eq!(v_verdict, CandidateVerdict::VacuousActions);
+        assert_eq!(v_status, Status::Inconclusive);
+        assert!(v_detail.contains("Boost"), "{v_detail}");
+
+        // Item 1: bounded/timed-out/failed vacuity check downgrades to VacuityInconclusive / INCONCLUSIVE.
+        let vac_fail = VacuityOutcome {
+            effective: vec!["Reserve".into()],
+            unchecked: vec!["Slow".into()],
+            failure_reason: Some("vacuity check timed out".into()),
+            ..VacuityOutcome::default()
+        };
+        let (vf_verdict, vf_status, vf_detail) =
+            qualify_pass("ok".into(), false, &BuiltinFlags::default(), &vac_fail);
+        assert_eq!(vf_verdict, CandidateVerdict::VacuityInconclusive);
+        assert_eq!(vf_status, Status::Inconclusive);
+        assert!(
+            vf_detail.contains("Slow") && vf_detail.contains("timed out"),
+            "{vf_detail}"
+        );
+
+        // Item 7: inconclusive or bounded-only builtin checks prevent Status::ModelChecked.
+        let bf_inconc = flags_from_builtins(
+            &[BuiltinFinding {
+                name: "NoDeadlock".into(),
+                status: Status::Timeout,
+                message: "timed out".into(),
+                counterexample_summary: None,
+            }],
+            None,
+        );
+        let (i_verdict, i_status, i_detail) =
+            qualify_pass("ok".into(), false, &bf_inconc, &clean_vac);
+        assert_eq!(i_verdict, CandidateVerdict::ConfirmedBounded);
+        assert_eq!(i_status, Status::BoundedVerified);
+        assert!(i_detail.contains("NoDeadlock"), "{i_detail}");
+
+        // Item 8: WithinBound timeout/error/out-of-range/zero-states NEVER fabricate a max_len cut.
+        let mk_run = |outcome: Outcome, distinct: Option<u64>| tlc::Run {
+            outcome,
+            stats: tlc::Stats {
+                generated: distinct,
+                distinct,
+                depth: Some(1),
+                fingerprint_collision: None,
+            },
+            elapsed: Duration::from_millis(1),
+            version: None,
+            sandboxed: true,
+            output_tail: String::new(),
+        };
+        let (cut_t, f_t) = interpret_within_bound(&mk_run(Outcome::Timeout, Some(10)), Some(3));
+        assert_eq!(
+            cut_t, None,
+            "Timeout on WithinBound must not fabricate a max_len cut"
+        );
+        assert_eq!(f_t.unwrap().status, Status::Timeout);
+
+        let (cut_e, f_e) = interpret_within_bound(
+            &mk_run(
+                Outcome::Error {
+                    message: "boom".into(),
+                },
+                Some(0),
+            ),
+            Some(3),
+        );
+        assert_eq!(
+            cut_e, None,
+            "Error on WithinBound must not fabricate a max_len cut"
+        );
+        assert_eq!(f_e.unwrap().status, Status::Error);
+
+        let (cut_z, f_z) = interpret_within_bound(&mk_run(Outcome::NoError, Some(0)), Some(3));
+        assert_eq!(
+            cut_z, None,
+            "Zero-state WithinBound must not fabricate a max_len cut"
+        );
+        assert_eq!(f_z.unwrap().status, Status::Inconclusive);
+
+        let (cut_v, f_v) = interpret_within_bound(
+            &mk_run(
+                Outcome::Violated {
+                    invariant: "WithinBound".into(),
+                    trace: serde_json::Value::Null,
+                },
+                Some(5),
+            ),
+            Some(3),
+        );
+        assert_eq!(
+            cut_v,
+            Some(3),
+            "Violated WithinBound must record max_len cut"
+        );
+        assert!(f_v.is_none());
 
         // Reserved property names are sanitized away from built-in / TLA+ names.
         for bad in [
@@ -3707,5 +4813,830 @@ mod tests {
         assert_eq!(pkg, "./pkgB");
         assert_eq!(ty, "Inventory");
         assert!(!param_type_supports_domain(&Type::Error));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_with_parent_dir_cannot_bypass_contracts_or_project_root() {
+        use std::os::unix::fs::symlink;
+
+        // Item 4a: `link -> .potoca/sub`, `--output link/../contracts/a.draft.yaml`
+        // resolves inside `.potoca/contracts/` and MUST be refused.
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".potoca/contracts")).unwrap();
+        std::fs::create_dir_all(tmp.path().join(".potoca/sub")).unwrap();
+        symlink(tmp.path().join(".potoca/sub"), tmp.path().join("link")).unwrap();
+        let proj = Project {
+            root: tmp.path().to_path_buf(),
+            config: crate::config::Config::default(),
+        };
+        let sneaky = tmp.path().join("link/../contracts/a.draft.yaml");
+        assert!(
+            validate_draft_output_path(&proj, &sneaky, false).is_err(),
+            "symlink + `..` targeting .potoca/contracts must be refused"
+        );
+
+        // Item 4b: relative `--output escape/a.draft.yaml` where `escape -> <outside>`
+        // leaves the project via symlink and MUST be refused.
+        let outside = tempfile::tempdir().unwrap();
+        symlink(outside.path(), tmp.path().join("escape")).unwrap();
+        let escaped = tmp.path().join("escape/a.draft.yaml");
+        assert!(
+            validate_draft_output_path(&proj, &escaped, false).is_err(),
+            "relative output path traversing a symlink outside project must be refused"
+        );
+    }
+
+    #[test]
+    fn compound_conditions_and_bool_guarded_increments_synthesize_stock_and_deadlines() {
+        use potoca_ir::{Block, Field, Instr, Param, Procedure, Register, Span, StateType};
+        let sp = Span {
+            file: "s.go".into(),
+            line: 1,
+            column: 1,
+            call: 0,
+        };
+        let i64_ty = Type::Int {
+            bits: 64,
+            signed: true,
+            name: None,
+        };
+        let m = Module {
+            protocol_version: potoca_ir::PROTOCOL_VERSION,
+            language: "go".into(),
+            package: "example.com/w".into(),
+            package_name: "w".into(),
+            package_dir: "w".into(),
+            source_hash: "h".into(),
+            state: StateType {
+                name: "Stock".into(),
+                fields: vec![
+                    Field {
+                        name: "Available".into(),
+                        kind: FieldKind::Data { ty: i64_ty.clone() },
+                        atomic: false,
+                        span: sp.clone(),
+                    },
+                    Field {
+                        name: "Capacity".into(),
+                        kind: FieldKind::Data { ty: i64_ty.clone() },
+                        atomic: false,
+                        span: sp.clone(),
+                    },
+                    Field {
+                        name: "Ready".into(),
+                        kind: FieldKind::Data { ty: Type::Bool },
+                        atomic: false,
+                        span: sp.clone(),
+                    },
+                    Field {
+                        name: "Started".into(),
+                        kind: FieldKind::Data { ty: i64_ty.clone() },
+                        atomic: false,
+                        span: sp.clone(),
+                    },
+                ],
+                span: sp.clone(),
+            },
+            constants: vec![],
+            errors: vec![],
+            procedures: vec![
+                // Reserve: `if qty <= 0 || qty > s.Available` (compound Or in IR!)
+                Procedure {
+                    name: "Reserve".into(),
+                    params: vec![Param {
+                        name: "qty".into(),
+                        ty: i64_ty.clone(),
+                    }],
+                    results: vec![],
+                    locals: vec![],
+                    registers: vec![
+                        Register {
+                            id: "r0".into(),
+                            ty: i64_ty.clone(),
+                        },
+                        Register {
+                            id: "r1".into(),
+                            ty: Type::Bool,
+                        },
+                        Register {
+                            id: "r2".into(),
+                            ty: i64_ty.clone(),
+                        },
+                    ],
+                    blocks: vec![
+                        Block {
+                            id: 0,
+                            instrs: vec![
+                                Instr {
+                                    kind: InstrKind::Load {
+                                        dst: "r0".into(),
+                                        place: Place::Field {
+                                            field: "Available".into(),
+                                        },
+                                    },
+                                    span: sp.clone(),
+                                },
+                                Instr {
+                                    kind: InstrKind::Let {
+                                        dst: "r1".into(),
+                                        value: Expr::Binary {
+                                            op: BinOp::Or,
+                                            ty: Type::Bool,
+                                            lhs: Box::new(Expr::Binary {
+                                                op: BinOp::Le,
+                                                ty: Type::Bool,
+                                                lhs: Box::new(Expr::Param { name: "qty".into() }),
+                                                rhs: Box::new(Expr::Const {
+                                                    ty: i64_ty.clone(),
+                                                    value: Value::Int(0),
+                                                }),
+                                            }),
+                                            rhs: Box::new(Expr::Binary {
+                                                op: BinOp::Gt,
+                                                ty: Type::Bool,
+                                                lhs: Box::new(Expr::Param { name: "qty".into() }),
+                                                rhs: Box::new(Expr::Reg { id: "r0".into() }),
+                                            }),
+                                        },
+                                    },
+                                    span: sp.clone(),
+                                },
+                            ],
+                            term: Terminator::Branch {
+                                cond: Expr::Reg { id: "r1".into() },
+                                then_target: potoca_ir::Target {
+                                    block: 1,
+                                    moves: vec![],
+                                },
+                                else_target: potoca_ir::Target {
+                                    block: 2,
+                                    moves: vec![],
+                                },
+                                span: sp.clone(),
+                            },
+                        },
+                        Block {
+                            id: 1,
+                            instrs: vec![],
+                            term: Terminator::Return {
+                                values: vec![],
+                                span: sp.clone(),
+                            },
+                        },
+                        Block {
+                            id: 2,
+                            instrs: vec![
+                                Instr {
+                                    kind: InstrKind::Let {
+                                        dst: "r2".into(),
+                                        value: Expr::Binary {
+                                            op: BinOp::Sub,
+                                            ty: i64_ty.clone(),
+                                            lhs: Box::new(Expr::Reg { id: "r0".into() }),
+                                            rhs: Box::new(Expr::Param { name: "qty".into() }),
+                                        },
+                                    },
+                                    span: sp.clone(),
+                                },
+                                Instr {
+                                    kind: InstrKind::Store {
+                                        place: Place::Field {
+                                            field: "Available".into(),
+                                        },
+                                        value: Expr::Reg { id: "r2".into() },
+                                    },
+                                    span: sp.clone(),
+                                },
+                            ],
+                            term: Terminator::Return {
+                                values: vec![],
+                                span: sp.clone(),
+                            },
+                        },
+                    ],
+                    span: sp.clone(),
+                    supported: true,
+                    calls: vec![],
+                    defers_effects: false,
+                    unordered_reads: vec![],
+                },
+                // Boost: `if s.Ready { s.Available += 100 }` (bool-guarded increment!)
+                Procedure {
+                    name: "Boost".into(),
+                    params: vec![],
+                    results: vec![],
+                    locals: vec![],
+                    registers: vec![
+                        Register {
+                            id: "b0".into(),
+                            ty: Type::Bool,
+                        },
+                        Register {
+                            id: "a0".into(),
+                            ty: i64_ty.clone(),
+                        },
+                        Register {
+                            id: "a1".into(),
+                            ty: i64_ty.clone(),
+                        },
+                    ],
+                    blocks: vec![
+                        Block {
+                            id: 0,
+                            instrs: vec![Instr {
+                                kind: InstrKind::Load {
+                                    dst: "b0".into(),
+                                    place: Place::Field {
+                                        field: "Ready".into(),
+                                    },
+                                },
+                                span: sp.clone(),
+                            }],
+                            term: Terminator::Branch {
+                                cond: Expr::Reg { id: "b0".into() },
+                                then_target: potoca_ir::Target {
+                                    block: 1,
+                                    moves: vec![],
+                                },
+                                else_target: potoca_ir::Target {
+                                    block: 2,
+                                    moves: vec![],
+                                },
+                                span: sp.clone(),
+                            },
+                        },
+                        Block {
+                            id: 1,
+                            instrs: vec![
+                                Instr {
+                                    kind: InstrKind::Load {
+                                        dst: "a0".into(),
+                                        place: Place::Field {
+                                            field: "Available".into(),
+                                        },
+                                    },
+                                    span: sp.clone(),
+                                },
+                                Instr {
+                                    kind: InstrKind::Let {
+                                        dst: "a1".into(),
+                                        value: Expr::Binary {
+                                            op: BinOp::Add,
+                                            ty: i64_ty.clone(),
+                                            lhs: Box::new(Expr::Reg { id: "a0".into() }),
+                                            rhs: Box::new(Expr::Const {
+                                                ty: i64_ty.clone(),
+                                                value: Value::Int(100),
+                                            }),
+                                        },
+                                    },
+                                    span: sp.clone(),
+                                },
+                                Instr {
+                                    kind: InstrKind::Store {
+                                        place: Place::Field {
+                                            field: "Available".into(),
+                                        },
+                                        value: Expr::Reg { id: "a1".into() },
+                                    },
+                                    span: sp.clone(),
+                                },
+                            ],
+                            term: Terminator::Return {
+                                values: vec![],
+                                span: sp.clone(),
+                            },
+                        },
+                        Block {
+                            id: 2,
+                            instrs: vec![],
+                            term: Terminator::Return {
+                                values: vec![],
+                                span: sp.clone(),
+                            },
+                        },
+                    ],
+                    span: sp.clone(),
+                    supported: true,
+                    calls: vec![],
+                    defers_effects: false,
+                    unordered_reads: vec![],
+                },
+                // Expire: `if now >= s.Started + 100 && s.Ready` (compound And deadline!)
+                Procedure {
+                    name: "Expire".into(),
+                    params: vec![Param {
+                        name: "now".into(),
+                        ty: i64_ty.clone(),
+                    }],
+                    results: vec![],
+                    locals: vec![],
+                    registers: vec![
+                        Register {
+                            id: "s0".into(),
+                            ty: i64_ty.clone(),
+                        },
+                        Register {
+                            id: "r0".into(),
+                            ty: Type::Bool,
+                        },
+                        Register {
+                            id: "c0".into(),
+                            ty: Type::Bool,
+                        },
+                    ],
+                    blocks: vec![Block {
+                        id: 0,
+                        instrs: vec![
+                            Instr {
+                                kind: InstrKind::Load {
+                                    dst: "s0".into(),
+                                    place: Place::Field {
+                                        field: "Started".into(),
+                                    },
+                                },
+                                span: sp.clone(),
+                            },
+                            Instr {
+                                kind: InstrKind::Load {
+                                    dst: "r0".into(),
+                                    place: Place::Field {
+                                        field: "Ready".into(),
+                                    },
+                                },
+                                span: sp.clone(),
+                            },
+                            Instr {
+                                kind: InstrKind::Let {
+                                    dst: "c0".into(),
+                                    value: Expr::Binary {
+                                        op: BinOp::And,
+                                        ty: Type::Bool,
+                                        lhs: Box::new(Expr::Binary {
+                                            op: BinOp::Ge,
+                                            ty: Type::Bool,
+                                            lhs: Box::new(Expr::Param { name: "now".into() }),
+                                            rhs: Box::new(Expr::Binary {
+                                                op: BinOp::Add,
+                                                ty: i64_ty.clone(),
+                                                lhs: Box::new(Expr::Reg { id: "s0".into() }),
+                                                rhs: Box::new(Expr::Const {
+                                                    ty: i64_ty.clone(),
+                                                    value: Value::Int(100),
+                                                }),
+                                            }),
+                                        }),
+                                        rhs: Box::new(Expr::Reg { id: "r0".into() }),
+                                    },
+                                },
+                                span: sp.clone(),
+                            },
+                        ],
+                        term: Terminator::Branch {
+                            cond: Expr::Reg { id: "c0".into() },
+                            then_target: potoca_ir::Target {
+                                block: 0,
+                                moves: vec![],
+                            },
+                            else_target: potoca_ir::Target {
+                                block: 0,
+                                moves: vec![],
+                            },
+                            span: sp.clone(),
+                        },
+                    }],
+                    span: sp.clone(),
+                    supported: true,
+                    calls: vec![],
+                    defers_effects: false,
+                    unordered_reads: vec![],
+                },
+            ],
+            diagnostics: vec![],
+        };
+
+        let sum = analyze_ir(&m);
+        assert!(
+            sum.guarded_decrement_fields.contains("Available"),
+            "compound Or guard on Available must be recognised"
+        );
+        assert!(
+            !sum.unconditionally_incrementable.contains("Available"),
+            "bool-guarded Boost must not mark Available unconditionally incrementable"
+        );
+        assert_eq!(
+            sum.param_deadlines
+                .get(&("Expire".into(), "now".into()))
+                .cloned(),
+            Some(vec![100]),
+            "compound And deadline must be recognised"
+        );
+        let init = synthesize_initial(&m);
+        assert_eq!(
+            init.get("Available"),
+            Some(&Literal::Int(INIT_CAPACITY)),
+            "Available must start with stock"
+        );
+    }
+
+    #[test]
+    fn domain_synthesis_handles_structs_compared_consts_wide_enums_and_multi_deadlines() {
+        use potoca_ir::{Block, Field, Instr, Param, Procedure, Span, StateType, StructField};
+        let sp = Span {
+            file: "d.go".into(),
+            line: 1,
+            column: 1,
+            call: 0,
+        };
+        let i64_ty = Type::Int {
+            bits: 64,
+            signed: true,
+            name: None,
+        };
+        let point_ty = Type::Struct {
+            name: "Point".into(),
+            fields: vec![
+                StructField {
+                    name: "Delta".into(),
+                    ty: i64_ty.clone(),
+                },
+                StructField {
+                    name: "Ok".into(),
+                    ty: Type::Bool,
+                },
+            ],
+        };
+
+        // 1. Struct params must explore non-zero combinations (Ok: true) and int compared const (5000).
+        let m = Module {
+            protocol_version: potoca_ir::PROTOCOL_VERSION,
+            language: "go".into(),
+            package: "example.com/d".into(),
+            package_name: "d".into(),
+            package_dir: "d".into(),
+            source_hash: "h".into(),
+            state: StateType {
+                name: "S".into(),
+                fields: vec![Field {
+                    name: "Available".into(),
+                    kind: FieldKind::Data { ty: i64_ty.clone() },
+                    atomic: false,
+                    span: sp.clone(),
+                }],
+                span: sp.clone(),
+            },
+            constants: vec![],
+            errors: vec![],
+            procedures: vec![
+                Procedure {
+                    name: "Add".into(),
+                    params: vec![Param {
+                        name: "p".into(),
+                        ty: point_ty,
+                    }],
+                    results: vec![],
+                    locals: vec![],
+                    registers: vec![],
+                    blocks: vec![Block {
+                        id: 0,
+                        instrs: vec![],
+                        term: Terminator::Return {
+                            values: vec![],
+                            span: sp.clone(),
+                        },
+                    }],
+                    span: sp.clone(),
+                    supported: true,
+                    calls: vec![],
+                    defers_effects: false,
+                    unordered_reads: vec![],
+                },
+                Procedure {
+                    name: "Big".into(),
+                    params: vec![Param {
+                        name: "code".into(),
+                        ty: i64_ty.clone(),
+                    }],
+                    results: vec![],
+                    locals: vec![],
+                    registers: vec![],
+                    blocks: vec![Block {
+                        id: 0,
+                        instrs: vec![Instr {
+                            kind: InstrKind::Let {
+                                dst: "c".into(),
+                                value: Expr::Binary {
+                                    op: BinOp::Eq,
+                                    ty: Type::Bool,
+                                    lhs: Box::new(Expr::Param {
+                                        name: "code".into(),
+                                    }),
+                                    rhs: Box::new(Expr::Const {
+                                        ty: i64_ty.clone(),
+                                        value: Value::Int(5000),
+                                    }),
+                                },
+                            },
+                            span: sp.clone(),
+                        }],
+                        term: Terminator::Branch {
+                            cond: Expr::Reg { id: "c".into() },
+                            then_target: potoca_ir::Target {
+                                block: 0,
+                                moves: vec![],
+                            },
+                            else_target: potoca_ir::Target {
+                                block: 0,
+                                moves: vec![],
+                            },
+                            span: sp.clone(),
+                        },
+                    }],
+                    span: sp.clone(),
+                    supported: true,
+                    calls: vec![],
+                    defers_effects: false,
+                    unordered_reads: vec![],
+                },
+            ],
+            diagnostics: vec![],
+        };
+
+        let (acts, _domain_notes) =
+            synthesize_actions(&m, &["Add".into(), "Big".into()], &BTreeMap::new());
+        let add_vals = match &acts[0] {
+            ActionSpec::Full { params, .. } => params["p"].values.as_ref().unwrap(),
+            _ => panic!("expected ActionSpec::Full for Add"),
+        };
+        assert!(
+            add_vals.iter().any(|v| matches!(
+                v,
+                Literal::Map(map) if map.get("Ok") == Some(&Literal::Bool(true))
+            )),
+            "struct param domain must include Ok=true, got: {add_vals:?}"
+        );
+        let big_vals = match &acts[1] {
+            ActionSpec::Full { params, .. } => params["code"].values.as_ref().unwrap(),
+            _ => panic!("expected ActionSpec::Full for Big"),
+        };
+        assert!(
+            big_vals.contains(&Literal::Int(5000)),
+            "int param compared with 5000 must sample 5000, got: {big_vals:?}"
+        );
+
+        // 2. Wide enum (> MAX_DOMAIN constants) must keep lo, min, max, hi AND report truncation.
+        let wide: Vec<i128> = (0..300).map(|i| i * 10).collect();
+        let (d_wide, wide_note) = enum_domain_with_note(&i64_ty, &wide);
+        assert!(wide_note.is_some(), "wide enum truncation must be reported");
+        let wvals = d_wide.values.unwrap();
+        assert_eq!(wvals.len(), potoca_contracts::MAX_DOMAIN);
+        assert!(wvals.contains(&Literal::Int(-1)), "missing lo=-1");
+        assert!(wvals.contains(&Literal::Int(0)), "missing min=0");
+        assert!(wvals.contains(&Literal::Int(2990)), "missing max=2990");
+        assert!(wvals.contains(&Literal::Int(2991)), "missing hi=2991");
+
+        // 3. Multiple clock deadlines (10 and 1000) must sample boundaries around BOTH.
+        let d_clk = clock_domain_for_type(&i64_ty, &[10, 1000]);
+        let cvals = d_clk.values.unwrap();
+        assert!(
+            cvals.contains(&Literal::Int(10)),
+            "missing first deadline 10: {cvals:?}"
+        );
+        assert!(
+            cvals.contains(&Literal::Int(999)),
+            "missing second deadline-1 (999): {cvals:?}"
+        );
+        assert!(
+            cvals.contains(&Literal::Int(1000)),
+            "missing second deadline 1000: {cvals:?}"
+        );
+        assert!(
+            cvals
+                .iter()
+                .any(|v| matches!(v, Literal::Int(i) if *i > 1000)),
+            "missing value past second deadline 1000: {cvals:?}"
+        );
+    }
+
+    #[test]
+    fn atomic_fields_are_tracked_in_ir_analysis_and_proposals() {
+        use potoca_ir::{Block, Field, Instr, Procedure, Register, Span, StateType};
+        let sp = Span {
+            file: "a.go".into(),
+            line: 1,
+            column: 1,
+            call: 0,
+        };
+        let i64_ty = Type::Int {
+            bits: 64,
+            signed: true,
+            name: None,
+        };
+        let m = Module {
+            protocol_version: potoca_ir::PROTOCOL_VERSION,
+            language: "go".into(),
+            package: "example.com/a".into(),
+            package_name: "a".into(),
+            package_dir: "a".into(),
+            source_hash: "h".into(),
+            state: StateType {
+                name: "Atom".into(),
+                fields: vec![
+                    Field {
+                        name: "Capacity".into(),
+                        kind: FieldKind::Data { ty: i64_ty.clone() },
+                        atomic: true,
+                        span: sp.clone(),
+                    },
+                    Field {
+                        name: "Count".into(),
+                        kind: FieldKind::Data { ty: i64_ty.clone() },
+                        atomic: true,
+                        span: sp.clone(),
+                    },
+                ],
+                span: sp.clone(),
+            },
+            constants: vec![],
+            errors: vec![],
+            procedures: vec![Procedure {
+                name: "Inc".into(),
+                params: vec![],
+                results: vec![],
+                locals: vec![],
+                registers: vec![
+                    Register {
+                        id: "old_cap".into(),
+                        ty: i64_ty.clone(),
+                    },
+                    Register {
+                        id: "old_cnt".into(),
+                        ty: i64_ty.clone(),
+                    },
+                ],
+                blocks: vec![Block {
+                    id: 0,
+                    instrs: vec![
+                        Instr {
+                            kind: InstrKind::Atomic {
+                                place: Place::Field {
+                                    field: "Capacity".into(),
+                                },
+                                old: "old_cap".into(),
+                                value: Some(Expr::Const {
+                                    ty: i64_ty.clone(),
+                                    value: Value::Int(5),
+                                }),
+                                expect: None,
+                                swapped: None,
+                            },
+                            span: sp.clone(),
+                        },
+                        Instr {
+                            kind: InstrKind::Atomic {
+                                place: Place::Field {
+                                    field: "Count".into(),
+                                },
+                                old: "old_cnt".into(),
+                                value: Some(Expr::Binary {
+                                    op: BinOp::Add,
+                                    ty: i64_ty.clone(),
+                                    lhs: Box::new(Expr::Reg {
+                                        id: "old_cnt".into(),
+                                    }),
+                                    rhs: Box::new(Expr::Const {
+                                        ty: i64_ty.clone(),
+                                        value: Value::Int(1),
+                                    }),
+                                }),
+                                expect: None,
+                                swapped: None,
+                            },
+                            span: sp.clone(),
+                        },
+                    ],
+                    term: Terminator::Return {
+                        values: vec![],
+                        span: sp.clone(),
+                    },
+                }],
+                span: sp.clone(),
+                supported: true,
+                calls: vec![],
+                defers_effects: false,
+                unordered_reads: vec![],
+            }],
+            diagnostics: vec![],
+        };
+
+        let sum = analyze_ir(&m);
+        assert!(
+            sum.written_fields.contains("Capacity"),
+            "atomically written Capacity must be in written_fields"
+        );
+        assert!(
+            sum.written_fields.contains("Count"),
+            "atomically incremented Count must be in written_fields"
+        );
+        assert!(
+            sum.updates.iter().any(|u| u.field == "Count" && u.is_add),
+            "atomic Add(1) must be recorded as an arithmetic update"
+        );
+        let init = synthesize_initial(&m);
+        assert!(
+            !init.contains_key("Capacity"),
+            "atomically mutated Capacity must not be initialized as read-only"
+        );
+        let cands = propose_from_ir(&m, &init);
+        assert!(
+            cands.iter().any(|c| c.assert == "Count >= 0"),
+            "atomic counter should propose NonNegativeCount: {cands:?}"
+        );
+    }
+
+    #[test]
+    fn builtin_errors_are_not_rendered_as_does_not_hold_and_bounded_draft_keeps_detail() {
+        let rep = SuggestReport {
+            format_version: SUGGEST_FORMAT_VERSION,
+            draft: true,
+            language: "go".into(),
+            package: "./p".into(),
+            type_name: "T".into(),
+            proposer: "deterministic".into(),
+            support: "supported".into(),
+            draft_path: None,
+            supported_methods: vec!["A".into()],
+            unsupported_methods: vec![],
+            effective_actions: vec!["A".into()],
+            ineffective_actions: vec![],
+            candidates: vec![],
+            builtin_findings: vec![
+                BuiltinFinding {
+                    name: "NoPanic".into(),
+                    status: Status::Error,
+                    message: "java crashed".into(),
+                    counterexample_summary: None,
+                },
+                BuiltinFinding {
+                    name: "NoDeadlock".into(),
+                    status: Status::Timeout,
+                    message: "timed out after 5s".into(),
+                    counterexample_summary: None,
+                },
+            ],
+            notes: vec![],
+            diagnostics: vec![],
+        };
+        let human = render_human(&rep, &Style::plain());
+        assert!(
+            !human.contains("DOES NOT HOLD"),
+            "builtin Error/Timeout must never be printed as DOES NOT HOLD:\n{human}"
+        );
+        assert!(
+            human.contains("ERROR") && human.contains("NoPanic"),
+            "{human}"
+        );
+        assert!(
+            human.contains("TIMEOUT") && human.contains("NoDeadlock"),
+            "{human}"
+        );
+
+        // Item 5: bounded confirmed candidate must preserve detail in draft YAML.
+        let base = ContractFile {
+            version: 1,
+            name: Some("t".into()),
+            description: None,
+            target: TargetSpec {
+                language: "go".into(),
+                package: "./p".into(),
+                type_name: "T".into(),
+            },
+            initial: BTreeMap::new(),
+            actions: vec![ActionSpec::Name("A".into())],
+            model: ModelSpec::default(),
+            invariants: vec![],
+            checks: Checks::default(),
+            assumptions: vec![],
+        };
+        let outcomes = vec![CandidateOutcome {
+            name: "NonNegativeX".into(),
+            assert: "X >= 0".into(),
+            kind: "non_negative".into(),
+            rationale: "X is modified by arithmetic.".into(),
+            verdict: CandidateVerdict::ConfirmedBounded,
+            status: Some(Status::BoundedVerified),
+            detail: Some("confirmed up to 6 calls (unbounded check stopped: out of range)".into()),
+            counterexample_summary: None,
+        }];
+        let yaml = render_draft_yaml(&base, &outcomes, &[], &[], &[]);
+        assert!(
+            yaml.contains("max_calls: 6"),
+            "bounded-only confirmation must preserve max_calls in draft:\n{yaml}"
+        );
+        assert!(
+            yaml.contains("confirmed up to 6 calls"),
+            "draft YAML must preserve confirmation detail:\n{yaml}"
+        );
     }
 }

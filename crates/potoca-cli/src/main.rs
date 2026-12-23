@@ -566,10 +566,11 @@ fn is_unreviewed_draft(p: &Project, path: &Path) -> bool {
     if name.ends_with(".draft.yaml") || name.ends_with(".draft.yml") {
         return true;
     }
-    let suggestions_dir =
-        suggest::resolve_canonical_or_lexical(&p.root.join(suggest::SUGGESTIONS_DIR));
-    let resolved_path = suggest::resolve_canonical_or_lexical(path);
-    if resolved_path.starts_with(&suggestions_dir) {
+    if let (Ok(suggestions_dir), Ok(resolved_path)) = (
+        suggest::resolve_kernel_path(&p.root.join(suggest::SUGGESTIONS_DIR)),
+        suggest::resolve_kernel_path(path),
+    ) && resolved_path.starts_with(&suggestions_dir)
+    {
         return true;
     }
     if let Ok(text) = std::fs::read_to_string(path) {

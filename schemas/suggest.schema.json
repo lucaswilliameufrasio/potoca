@@ -69,6 +69,8 @@
         "confirmed_bounded",
         "does_not_hold",
         "vacuous",
+        "vacuous_actions",
+        "vacuity_inconclusive",
         "inconclusive",
         "unchecked"
       ]

@@ -61,6 +61,14 @@ Candidates that fail TLC are **not** dropped silently: they are reported as
 `DOES NOT HOLD` findings (with a counterexample summary) in the CLI output,
 JSON report and draft comments, and are never placed under `invariants:`.
 Candidates that are trivially true or unsatisfiable are reported as `VACUOUS`.
+If any action never changes state under the synthesized initial state/domains,
+or if the vacuity check itself could not establish every action (bounded,
+timed out, or failed), passing candidates are reported as `VACUOUS (ACTIONS)`
+(`vacuous_actions`) or `VACUITY UNVERIFIED` (`vacuity_inconclusive`) with
+status `INCONCLUSIVE`, are not counted as confirmed, and are kept out of
+`invariants:`. Candidates explored only up to a call/length bound or alongside
+an inconclusive/bounded safety check are reported as `CONFIRMED (BOUND)`
+(`BOUNDED_VERIFIED`), preserving the bound in the draft.
 
 | Option | Effect |
 |---|---|

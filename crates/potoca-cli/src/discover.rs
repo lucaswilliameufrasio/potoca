@@ -31,6 +31,22 @@ pub struct DiscoverReport {
     pub format_version: u32,
     pub packages: Vec<String>,
     pub candidates: Vec<Candidate>,
+    #[serde(skip)]
+    pub excluded_by_filter: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeMatch {
+    pub package: String,
+    pub pkg_path: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TypeLookup {
+    format_version: u32,
+    matches: Vec<TypeMatch>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,12 +128,55 @@ pub fn run_go_discover(
     Ok(rep)
 }
 
+/// Find every package-level struct type named `type_name` across `./...`,
+/// regardless of whether it matches discovery heuristics.
+pub fn find_go_types(
+    frontend: &Frontend,
+    dir: &Path,
+    type_name: &str,
+) -> Result<Vec<TypeMatch>, String> {
+    if process::which("go").is_none() {
+        return Err("the Go toolchain (`go`) was not found on PATH".into());
+    }
+    let mut cmd = go_command(&frontend.binary);
+    cmd.arg("find-type")
+        .arg("-dir")
+        .arg(dir)
+        .arg("-type")
+        .arg(type_name)
+        .arg("--")
+        .arg("./...");
+    let out = process::run(cmd, frontend.timeout, Some(dir)).map_err(|e| e.to_string())?;
+    if out.timed_out {
+        return Err(format!(
+            "the Go frontend timed out after {:?}",
+            frontend.timeout
+        ));
+    }
+    if !out.success() {
+        return Err(format!(
+            "the Go frontend failed to look up type `{type_name}`:\n{}",
+            out.stderr.trim()
+        ));
+    }
+    let res: TypeLookup = serde_json::from_str(&out.stdout)
+        .map_err(|e| format!("the Go frontend produced invalid find-type output: {e}"))?;
+    if res.format_version != DISCOVER_FORMAT_VERSION {
+        return Err(format!(
+            "unsupported find-type format version {} (expected {DISCOVER_FORMAT_VERSION})",
+            res.format_version
+        ));
+    }
+    Ok(res.matches)
+}
+
 /// Filter candidates by optional category names and/or subset support.
 pub fn filter(
     mut report: DiscoverReport,
     categories: &[String],
     supported_only: bool,
 ) -> DiscoverReport {
+    let before = report.candidates.len();
     if !categories.is_empty() {
         report.candidates.retain(|c| {
             c.matches
@@ -130,17 +189,27 @@ pub fn filter(
             .candidates
             .retain(|c| c.support == "supported" || c.support == "partial");
     }
+    report.excluded_by_filter += before - report.candidates.len();
     report
 }
 
 pub fn render_human(report: &DiscoverReport, st: &Style) -> String {
     let mut out = String::new();
     if report.candidates.is_empty() {
-        let _ = writeln!(
-            out,
-            "no verification candidates found in {}",
-            report.packages.join(", ")
-        );
+        if report.excluded_by_filter > 0 {
+            let _ = writeln!(
+                out,
+                "no verification candidates matched the active filters ({} candidate(s) excluded in {})",
+                report.excluded_by_filter,
+                report.packages.join(", ")
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "no verification candidates found in {}",
+                report.packages.join(", ")
+            );
+        }
         return out;
     }
 
@@ -213,6 +282,7 @@ mod tests {
         DiscoverReport {
             format_version: DISCOVER_FORMAT_VERSION,
             packages: vec!["./...".into()],
+            excluded_by_filter: 0,
             candidates: vec![
                 Candidate {
                     language: "go".into(),
@@ -292,5 +362,20 @@ mod tests {
         assert!(text.contains("potoca suggest ./correct/inventory.Inventory"));
         assert!(text.contains("note: field ExpiresAt is not modelled"));
         assert!(text.contains("2 candidate(s): 1 supported, 0 partial, 1 unsupported"));
+    }
+
+    #[test]
+    fn filtered_empty_report_does_not_claim_no_candidates_found() {
+        let filtered = filter(sample_report(), &["money".into()], false);
+        assert!(filtered.candidates.is_empty());
+        let text = render_human(&filtered, &Style::plain());
+        assert!(
+            !text.contains("no verification candidates found"),
+            "filtered-empty report must not claim none were found:\n{text}"
+        );
+        assert!(
+            text.contains("excluded") || text.contains("matched"),
+            "expected filter-aware message:\n{text}"
+        );
     }
 }

@@ -121,6 +121,24 @@ fn suggest_schema_accepts_valid_and_rejects_non_draft() {
                 "verdict": "confirmed",
                 "status": "MODEL_CHECKED",
                 "detail": "confirmed exhaustively by TLC"
+            },
+            {
+                "name": "NonNegativeAvailable",
+                "assert": "Available >= 0",
+                "kind": "non_negative",
+                "rationale": "Modified by arithmetic.",
+                "verdict": "vacuous_actions",
+                "status": "INCONCLUSIVE",
+                "detail": "held on explored states, but action(s) Boost never changed state"
+            },
+            {
+                "name": "NonNegativeReserved",
+                "assert": "Reserved >= 0",
+                "kind": "non_negative",
+                "rationale": "Modified by arithmetic.",
+                "verdict": "vacuity_inconclusive",
+                "status": "INCONCLUSIVE",
+                "detail": "held on explored states, but vacuity check timed out"
             }
         ],
         "builtin_findings": [],
