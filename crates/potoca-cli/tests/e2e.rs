@@ -6474,6 +6474,115 @@ fn rust_overflow_rustflags_match_cargo() {
     );
 }
 
+/// Repository `-C debug-assertions` is the value Cargo compiles with.
+/// Extraction must use that value when it disagrees with the profile.
+#[test]
+fn rust_debug_assertions_rustflags_match_cargo() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = "#[derive(Default)]\npub struct Cell { pub n: i64 }\nimpl Cell { pub fn mark(&mut self) { debug_assert!(false); self.n = 1; } }\n";
+    let cargo = "[package]\nname = \"dbgflag\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n";
+    let panic_contract = "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 0 }\nactions: [mark]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    let value_contract = "version: 1\ntarget: { language: rust, package: ., type: Cell }\ninitial: { n: 0 }\nactions:\n  - name: mark\n    ensures: [{ name: R, assert: \"n == 1\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+
+    let release = rust_project_files(
+        &[
+            ("Cargo.toml", cargo),
+            (
+                ".cargo/config.toml",
+                "[build]\nrustflags = [\"-C\", \"debug-assertions=on\"]\n",
+            ),
+            ("src/lib.rs", lib),
+            (
+                "potoca.toml",
+                "version = 1\n[rust]\nprofile = \"release\"\n",
+            ),
+        ],
+        panic_contract,
+    );
+    let release_probe = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(release_probe.path().join("src")).unwrap();
+    std::fs::create_dir_all(release_probe.path().join(".cargo")).unwrap();
+    std::fs::write(release_probe.path().join("Cargo.toml"), cargo).unwrap();
+    std::fs::write(
+        release_probe.path().join(".cargo/config.toml"),
+        "[build]\nrustflags = [\"-C\", \"debug-assertions=on\"]\n",
+    )
+    .unwrap();
+    std::fs::write(release_probe.path().join("src/lib.rs"), lib).unwrap();
+    std::fs::write(
+        release_probe.path().join("src/main.rs"),
+        "fn main() { let mut s = dbgflag::Cell::default(); s.mark(); println!(\"{}\", s.n); }\n",
+    )
+    .unwrap();
+    let compiled_release = Command::new("cargo")
+        .args(["run", "--offline", "--quiet", "--release"])
+        .current_dir(release_probe.path())
+        .output()
+        .unwrap();
+    assert!(
+        !compiled_release.status.success(),
+        "release with debug-assertions=on must panic: {}",
+        String::from_utf8_lossy(&compiled_release.stdout)
+    );
+    let (code, rs) = json_in(release.path().into(), &["verify"]);
+    let assumptions = rs[0]["assumptions"].to_string();
+    assert!(
+        assumptions.contains("debug-assertions=on"),
+        "release rustflags must turn debug assertions on: {assumptions}"
+    );
+    assert_ne!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "NoPanic")["status"], "VIOLATED", "{}", rs[0]);
+
+    let debug = rust_project_files(
+        &[
+            ("Cargo.toml", cargo),
+            (
+                ".cargo/config.toml",
+                "[build]\nrustflags = [\"-C\", \"debug-assertions=off\"]\n",
+            ),
+            ("src/lib.rs", lib),
+            ("potoca.toml", "version = 1\n[rust]\nprofile = \"debug\"\n"),
+        ],
+        value_contract,
+    );
+    let debug_probe = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(debug_probe.path().join("src")).unwrap();
+    std::fs::create_dir_all(debug_probe.path().join(".cargo")).unwrap();
+    std::fs::write(debug_probe.path().join("Cargo.toml"), cargo).unwrap();
+    std::fs::write(
+        debug_probe.path().join(".cargo/config.toml"),
+        "[build]\nrustflags = [\"-C\", \"debug-assertions=off\"]\n",
+    )
+    .unwrap();
+    std::fs::write(debug_probe.path().join("src/lib.rs"), lib).unwrap();
+    std::fs::write(
+        debug_probe.path().join("src/main.rs"),
+        "fn main() { let mut s = dbgflag::Cell::default(); s.mark(); println!(\"{}\", s.n); }\n",
+    )
+    .unwrap();
+    let compiled_debug = Command::new("cargo")
+        .args(["run", "--offline", "--quiet"])
+        .current_dir(debug_probe.path())
+        .output()
+        .unwrap();
+    assert!(
+        compiled_debug.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled_debug.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&compiled_debug.stdout).trim(), "1");
+    let (code, rs) = json_in(debug.path().into(), &["verify"]);
+    let assumptions = rs[0]["assumptions"].to_string();
+    assert!(
+        assumptions.contains("debug-assertions=off"),
+        "debug rustflags must turn debug assertions off: {assumptions}"
+    );
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+}
+
 /// A package excluded from a parent workspace keeps its own profile.
 #[test]
 fn rust_excluded_workspace_package_keeps_its_profile() {
