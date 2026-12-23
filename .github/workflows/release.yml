@@ -60,7 +60,7 @@ jobs:
           rustup toolchain install 1.100.1 --profile minimal
           rustup default 1.100.1
       - name: Install cargo-about
-        run: cargo install cargo-about --version 0.9.0 --locked
+        run: cargo install cargo-about --version 0.9.0 --locked --features cli
       - name: Check THIRD_PARTY_NOTICES.txt
         run: make third-party-notices-check
       - name: Install TLC for smoke test
