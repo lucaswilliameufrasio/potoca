@@ -6,6 +6,12 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-23
+
+First published release. Versions before it existed only as source.
+**Experimental:** the contract format and the output can still change, and the
+Rust frontend is newer and covers less than the Go one.
+
 ### Security
 
 - Only `--exec` or `potoca reproduce` on the command line runs project code
@@ -108,6 +114,12 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `potoca discover` lists the Go types worth verifying, and `potoca suggest`
+  drafts a contract, for review, with invariants that TLC checked.
+- Prebuilt archives of `potoca` and `potoca-go-frontend` for Linux and macOS
+  (amd64 and arm64), with checksums and build provenance. The Rust frontend is
+  built from source with `make install-rust-frontend`.
+
 - Go: static calls to methods, functions and closures of the main module are
   inlined, in any package, with call stacks in counterexamples and
   diagnostics; `defer` of any supported call; pointer arguments to fields,
@@ -153,3 +165,6 @@ uses [Semantic Versioning](https://semver.org/).
   ticket-platform case study. See [ROADMAP.md](ROADMAP.md) (V0.1).
 - Values outside TLC's 32-bit integers are reported as `INCONCLUSIVE` before
   TLC runs, naming where the value came from.
+
+[Unreleased]: https://github.com/lucaswilliameufrasio/potoca/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/lucaswilliameufrasio/potoca/releases/tag/v0.2.0

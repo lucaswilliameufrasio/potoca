@@ -2,8 +2,16 @@
 
 Prebuilt archives ship `potoca` and `potoca-go-frontend` together. You still
 need **Go** (to analyse projects) and **Java 11+** with TLC (`potoca tools
-install tlc`) to run verification. Rust is not required to use a release
-binary.
+install tlc`) to run verification. Rust is not required to verify Go code.
+
+**To verify Rust code** you also need `potoca-rust-frontend`, which is not in
+the archives: it links against a pinned nightly compiler. Build it from a
+checkout of the same version:
+
+```sh
+rustup toolchain install nightly-2026-12-02 --component rustc-dev,llvm-tools,rust-src,clippy,rustfmt
+make install-rust-frontend   # into ~/.cargo/bin, which must be on your PATH
+```
 
 On Linux, the `potoca` binary is linked against **GNU libc**. Builds are
 produced on Ubuntu 24.04 today; `objdump -T` on those binaries shows symbols
@@ -13,16 +21,16 @@ static Go executable and does not add a separate libc requirement. A musl
 static build or an older glibc baseline is not offered yet; see
 [compatibility.md](compatibility.md).
 
-After the first version tag, archives will appear on the
+Archives are on the
 [GitHub Releases](https://github.com/lucaswilliameufrasio/potoca/releases) page.
-Each tagged release is expected to publish:
+Each release has:
 
 - `potoca-<version>-<platform>.tar.gz` for `linux-amd64`, `linux-arm64`,
   `darwin-amd64`, and `darwin-arm64`
 - `SHA256SUMS.txt` listing every archive hash
 
-Release archives also receive a build provenance attestation (GitHub's artifact
-attestations) when published from a matching version tag.
+Every archive also has a build provenance attestation:
+`gh attestation verify <archive> --repo lucaswilliameufrasio/potoca`.
 
 ## Verify the download
 
@@ -30,7 +38,7 @@ Pick the archive for your platform, then check it against `SHA256SUMS.txt`
 before extracting.
 
 ```sh
-VERSION=0.1.0
+VERSION=0.2.0
 PLATFORM=linux-amd64   # or linux-arm64, darwin-amd64, darwin-arm64
 curl -fL -o "potoca-${VERSION}-${PLATFORM}.tar.gz" \
   "https://github.com/lucaswilliameufrasio/potoca/releases/download/v${VERSION}/potoca-${VERSION}-${PLATFORM}.tar.gz"
@@ -66,7 +74,8 @@ Confirm:
 
 ```sh
 potoca --version
-potoca doctor
+potoca tools install tlc
+potoca doctor            # inside a project, after `potoca init`
 ```
 
 Licences for Potoca, for third-party Rust crates linked into `potoca`, and for

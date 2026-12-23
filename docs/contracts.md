@@ -162,7 +162,7 @@ Model checking is exhaustive over the domains you give, so:
 
 ## Keep values small and abstract
 
-TLC, the V0.1 backend, computes with 32-bit integers (about ±2.1 billion).
+TLC, the only backend for now, computes with 32-bit integers (about ±2.1 billion).
 Model checking doesn't need realistic magnitudes, only the *relations* that
 matter, so write contracts with small, abstract values:
 
@@ -193,7 +193,7 @@ a new assumption. It exits with code 5 when something weakened. With
 
 ## External TLA+ models
 
-V0.1 generates TLA+ only from code. Writing a TLA+ specification by hand and
+Potoca generates TLA+ only from code. Writing a TLA+ specification by hand and
 checking it against the code (refinement) is planned
 ([ROADMAP.md](../ROADMAP.md)). The generated module for each contract is
 kept in `.potoca/out/models/<name>/` so you can read it, run TLC on it

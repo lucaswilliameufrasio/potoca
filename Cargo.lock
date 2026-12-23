@@ -738,7 +738,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "potoca-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -760,7 +760,7 @@ dependencies = [
 
 [[package]]
 name = "potoca-contracts"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "potoca-ir",
  "proptest",
@@ -771,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "potoca-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "serde",
@@ -782,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "potoca-go"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hex",
  "potoca-core",
@@ -796,7 +796,7 @@ dependencies = [
 
 [[package]]
 name = "potoca-ir"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "serde",
@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "potoca-rust"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hex",
  "potoca-core",
@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "potoca-tlaplus"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "insta",
  "potoca-contracts",

@@ -3,7 +3,7 @@
 Versions are milestones, not dates. Each one ships only with tests and
 honest documentation of its limits.
 
-## V0.1: Go, TLC, counterexamples (this release)
+## V0.1: Go, TLC, counterexamples
 
 - [x] Rust core, CLI (`init`, `doctor`, `tools install`, `check`, `verify`,
       `model-check`, `explain`, `reproduce`, `report`, `contracts diff`,
@@ -22,7 +22,7 @@ honest documentation of its limits.
 - [x] Contract weakening detection
 - [x] Ticket-platform case study (correct, buggy, racy)
 
-## V0.2: wider Go, discovery, Rust frontend
+## V0.2: wider Go, discovery, Rust frontend (this release)
 
 - [x] Calls to other methods and functions (inlining with call stacks)
 - [x] Strings as opaque values, nested structs, value receivers, `fmt.Errorf`
@@ -31,14 +31,14 @@ honest documentation of its limits.
 - [x] Maps, with every iteration order and the same bound
 - [x] `sync.RWMutex`, `sync/atomic` and `sync.WaitGroup`
 - [x] Postconditions on return values (`ensures`) and per-action preconditions
-- `potoca discover`: heuristics that find state types, mutexes, status
+- [x] `potoca discover`: heuristics that find state types, mutexes, status
   enums, counters, time/expiry fields, idempotency guards, retries and
   money-like operations
-- `potoca suggest`: draft contracts with deterministic candidate invariants
+- [x] `potoca suggest`: draft contracts with deterministic candidate invariants
   checked by TLC for truth and vacuity (stored apart from approved contracts;
   extension point for future proposers where TLC always decides)
 - [x] Rust frontend (`rustc_public` on a pinned nightly), emitting the same IR
-- Prebuilt binaries for Linux and macOS, ARM64 and AMD64, with checksums
+- [x] Prebuilt binaries for Linux and macOS, ARM64 and AMD64, with checksums
 
 ## V0.3: more backends, coverage, generated tests
 

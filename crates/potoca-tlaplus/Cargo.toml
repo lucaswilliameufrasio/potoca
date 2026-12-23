@@ -8,9 +8,9 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-potoca-contracts = { version = "0.1.0", path = "../potoca-contracts" }
-potoca-core = { version = "0.1.0", path = "../potoca-core" }
-potoca-ir = { version = "0.1.0", path = "../potoca-ir" }
+potoca-contracts = { version = "0.2.0", path = "../potoca-contracts" }
+potoca-core = { version = "0.2.0", path = "../potoca-core" }
+potoca-ir = { version = "0.2.0", path = "../potoca-ir" }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
 
