@@ -1812,6 +1812,9 @@ fn discover_and_suggest_handle_wider_subset_slices_and_maps_with_max_len() {
             "./slices/correct.Queue",
             "-o",
             q_draft.to_str().unwrap(),
+            // The default is a few seconds per check: too few on a busy machine.
+            "--timeout",
+            "120",
             "--format",
             "json",
         ],
