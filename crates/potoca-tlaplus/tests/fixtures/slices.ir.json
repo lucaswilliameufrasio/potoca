@@ -1,0 +1,2285 @@
+{
+  "protocol_version": 2,
+  "language": "go",
+  "package": "github.com/lucaswilliameufrasio/potoca/examples/subset/slices/buggy",
+  "package_name": "buggy",
+  "package_dir": "slices/buggy",
+  "source_hash": "sha256:e55a14ed81f18b58b68a8326d8045a516ec4cafca10394e811a249a50f474f3e",
+  "state": {
+    "name": "Queue",
+    "fields": [
+      {
+        "name": "mu",
+        "field_kind": "mutex",
+        "span": {
+          "file": "slices/buggy/queue.go",
+          "line": 20,
+          "column": 2
+        }
+      },
+      {
+        "name": "Jobs",
+        "field_kind": "data",
+        "ty": {
+          "elem": {
+            "fields": [
+              {
+                "name": "ID",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              },
+              {
+                "name": "Owner",
+                "ty": {
+                  "kind": "string"
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Job"
+          },
+          "kind": "slice"
+        },
+        "span": {
+          "file": "slices/buggy/queue.go",
+          "line": 21,
+          "column": 2
+        }
+      },
+      {
+        "name": "Saved",
+        "field_kind": "data",
+        "ty": {
+          "elem": {
+            "fields": [
+              {
+                "name": "ID",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              },
+              {
+                "name": "Owner",
+                "ty": {
+                  "kind": "string"
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Job"
+          },
+          "kind": "slice"
+        },
+        "span": {
+          "file": "slices/buggy/queue.go",
+          "line": 23,
+          "column": 2
+        }
+      },
+      {
+        "name": "SavedID",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "slices/buggy/queue.go",
+          "line": 24,
+          "column": 2
+        }
+      }
+    ],
+    "span": {
+      "file": "slices/buggy/queue.go",
+      "line": 19,
+      "column": 6
+    }
+  },
+  "procedures": [
+    {
+      "name": "Push",
+      "params": [
+        {
+          "name": "id",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "results": [
+        {
+          "kind": "error"
+        }
+      ],
+      "locals": [
+        {
+          "id": "l0",
+          "name": "",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "l1",
+          "name": "complit",
+          "ty": {
+            "fields": [
+              {
+                "name": "ID",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              },
+              {
+                "name": "Owner",
+                "ty": {
+                  "kind": "string"
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Job"
+          }
+        }
+      ],
+      "registers": [
+        {
+          "id": "t5",
+          "ty": {
+            "elem": {
+              "fields": [
+                {
+                  "name": "ID",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                {
+                  "name": "Owner",
+                  "ty": {
+                    "kind": "string"
+                  }
+                }
+              ],
+              "kind": "struct",
+              "name": "Job"
+            },
+            "kind": "slice"
+          }
+        },
+        {
+          "id": "t6",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t7",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t9",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t10",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t12",
+          "ty": {
+            "elem": {
+              "fields": [
+                {
+                  "name": "ID",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                {
+                  "name": "Owner",
+                  "ty": {
+                    "kind": "string"
+                  }
+                }
+              ],
+              "kind": "struct",
+              "name": "Job"
+            },
+            "kind": "slice"
+          }
+        },
+        {
+          "id": "t16",
+          "ty": {
+            "fields": [
+              {
+                "name": "ID",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              },
+              {
+                "name": "Owner",
+                "ty": {
+                  "kind": "string"
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Job"
+          }
+        },
+        {
+          "id": "t20",
+          "ty": {
+            "elem": {
+              "fields": [
+                {
+                  "name": "ID",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                {
+                  "name": "Owner",
+                  "ty": {
+                    "kind": "string"
+                  }
+                }
+              ],
+              "kind": "struct",
+              "name": "Job"
+            },
+            "kind": "slice"
+          }
+        },
+        {
+          "id": "t22",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t8",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "x1",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "x2",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "x3",
+          "ty": {
+            "elem": {
+              "fields": [
+                {
+                  "name": "ID",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                {
+                  "name": "Owner",
+                  "ty": {
+                    "kind": "string"
+                  }
+                }
+              ],
+              "kind": "struct",
+              "name": "Job"
+            },
+            "kind": "slice"
+          }
+        },
+        {
+          "id": "x4",
+          "ty": {
+            "elem": {
+              "fields": [
+                {
+                  "name": "ID",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                {
+                  "name": "Owner",
+                  "ty": {
+                    "kind": "string"
+                  }
+                }
+              ],
+              "kind": "struct",
+              "name": "Job"
+            },
+            "kind": "slice"
+          }
+        },
+        {
+          "id": "x5",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "x6",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "x7",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "x8",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "x9",
+          "ty": {
+            "kind": "string"
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 27,
+                "column": 30
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": null
+                }
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 28,
+                "column": 11
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "defer_unlock",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 29,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t5",
+              "op": "load",
+              "place": {
+                "field": "Jobs",
+                "place": "field"
+              },
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 30,
+                "column": 11
+              }
+            },
+            {
+              "dst": "t6",
+              "op": "let",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 30,
+                "column": 8
+              },
+              "value": {
+                "expr": "unary",
+                "op": "len",
+                "operand": {
+                  "expr": "reg",
+                  "id": "t5"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "dst": "t7",
+              "op": "let",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 30,
+                "column": 17
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t6"
+                },
+                "op": "ge",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "2"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t7"
+            },
+            "else_target": {
+              "block": 3,
+              "moves": []
+            },
+            "span": {
+              "file": "slices/buggy/queue.go",
+              "line": 30,
+              "column": 17
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 2,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [
+            {
+              "dst": "t8",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 30,
+                "column": 17
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "slices/buggy/queue.go",
+              "line": 30,
+              "column": 17
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t8"
+              }
+            ]
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "dst": "t9",
+              "op": "let",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 31,
+                "column": 10
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": "ErrFull"
+                }
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 31,
+                "column": 3
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t9"
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 31,
+                "column": 3
+              }
+            },
+            {
+              "dst": "t10",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 31,
+                "column": 3
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "slices/buggy/queue.go",
+              "line": 31,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t10"
+              }
+            ]
+          }
+        },
+        {
+          "id": 3,
+          "instrs": [
+            {
+              "dst": "t12",
+              "op": "load",
+              "place": {
+                "field": "Jobs",
+                "place": "field"
+              },
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 20
+              }
+            },
+            {
+              "local": "l1",
+              "op": "store_local",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 29
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "fields": [
+                    {
+                      "name": "ID",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    },
+                    {
+                      "name": "Owner",
+                      "ty": {
+                        "kind": "string"
+                      }
+                    }
+                  ],
+                  "kind": "struct",
+                  "name": "Job"
+                },
+                "value": {
+                  "kind": "struct",
+                  "value": {
+                    "ID": {
+                      "kind": "int",
+                      "value": "0"
+                    },
+                    "Owner": {
+                      "kind": "string",
+                      "value": ""
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "local": "l1",
+              "op": "store_local",
+              "path": [
+                {
+                  "name": "ID",
+                  "step": "field"
+                }
+              ],
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 32
+              },
+              "value": {
+                "expr": "param",
+                "name": "id"
+              }
+            },
+            {
+              "local": "l1",
+              "op": "store_local",
+              "path": [
+                {
+                  "name": "Owner",
+                  "step": "field"
+                }
+              ],
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 43
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "string"
+                },
+                "value": {
+                  "kind": "string",
+                  "value": "me"
+                }
+              }
+            },
+            {
+              "dst": "t16",
+              "local": "l1",
+              "op": "load_local",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 29
+              }
+            },
+            {
+              "dst": "x1",
+              "op": "let",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 17
+              },
+              "value": {
+                "expr": "unary",
+                "op": "len",
+                "operand": {
+                  "expr": "reg",
+                  "id": "t12"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "dst": "x2",
+              "op": "let",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 17
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "x1"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "len": {
+                "expr": "reg",
+                "id": "x2"
+              },
+              "op": "bound",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 17
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "binary",
+              "lhs": {
+                "expr": "reg",
+                "id": "x2"
+              },
+              "op": "le",
+              "rhs": {
+                "expr": "unary",
+                "op": "cap",
+                "operand": {
+                  "expr": "reg",
+                  "id": "t12"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              },
+              "ty": {
+                "bits": 64,
+                "kind": "int",
+                "signed": true
+              }
+            },
+            "else_target": {
+              "block": 5,
+              "moves": []
+            },
+            "span": {
+              "file": "slices/buggy/queue.go",
+              "line": 33,
+              "column": 17
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 4,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 4,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "slices/buggy/queue.go",
+              "line": 33,
+              "column": 17
+            },
+            "target": {
+              "block": 6,
+              "moves": [
+                {
+                  "dst": "x3",
+                  "value": {
+                    "expr": "reslice",
+                    "high": {
+                      "expr": "reg",
+                      "id": "x2"
+                    },
+                    "low": {
+                      "expr": "const",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      },
+                      "value": {
+                        "kind": "int",
+                        "value": "0"
+                      }
+                    },
+                    "max": {
+                      "expr": "unary",
+                      "op": "cap",
+                      "operand": {
+                        "expr": "reg",
+                        "id": "t12"
+                      },
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    },
+                    "operand": {
+                      "expr": "reg",
+                      "id": "t12"
+                    }
+                  }
+                }
+              ]
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 5,
+          "instrs": [
+            {
+              "cap": {
+                "cap": {
+                  "expr": "unary",
+                  "op": "cap",
+                  "operand": {
+                    "expr": "reg",
+                    "id": "t12"
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "expr": "grow_cap",
+                "need": {
+                  "expr": "reg",
+                  "id": "x2"
+                },
+                "sizes": [
+                  0,
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6,
+                  7,
+                  8,
+                  9,
+                  10,
+                  12,
+                  12,
+                  13,
+                  14,
+                  16,
+                  16,
+                  17,
+                  18,
+                  20,
+                  20,
+                  21,
+                  23,
+                  23,
+                  26,
+                  26,
+                  26,
+                  29,
+                  29,
+                  29,
+                  31,
+                  31,
+                  37,
+                  37,
+                  37,
+                  37,
+                  37,
+                  37,
+                  42,
+                  42,
+                  42,
+                  42,
+                  42,
+                  47,
+                  47,
+                  47,
+                  47,
+                  47,
+                  53,
+                  53,
+                  53,
+                  53,
+                  53,
+                  53,
+                  58,
+                  58,
+                  58,
+                  58,
+                  58,
+                  63,
+                  63,
+                  63,
+                  63,
+                  63,
+                  74
+                ]
+              },
+              "dst": "x4",
+              "elem": {
+                "fields": [
+                  {
+                    "name": "ID",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    }
+                  },
+                  {
+                    "name": "Owner",
+                    "ty": {
+                      "kind": "string"
+                    }
+                  }
+                ],
+                "kind": "struct",
+                "name": "Job"
+              },
+              "len": {
+                "expr": "reg",
+                "id": "x2"
+              },
+              "op": "make_slice",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 17
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "binary",
+              "lhs": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "unary",
+                  "op": "array_id",
+                  "operand": {
+                    "expr": "reg",
+                    "id": "x4"
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "op": "eq",
+                "rhs": {
+                  "expr": "unary",
+                  "op": "array_id",
+                  "operand": {
+                    "expr": "reg",
+                    "id": "t12"
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              },
+              "op": "and",
+              "rhs": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "unary",
+                    "op": "offset",
+                    "operand": {
+                      "expr": "reg",
+                      "id": "x4"
+                    },
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    }
+                  },
+                  "op": "add",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "op": "gt",
+                "rhs": {
+                  "expr": "unary",
+                  "op": "offset",
+                  "operand": {
+                    "expr": "reg",
+                    "id": "t12"
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            "else_target": {
+              "block": 7,
+              "moves": []
+            },
+            "span": {
+              "file": "slices/buggy/queue.go",
+              "line": 33,
+              "column": 17
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 8,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 6,
+          "instrs": [
+            {
+              "op": "store",
+              "place": {
+                "index": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "reg",
+                    "id": "x1"
+                  },
+                  "op": "add",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "path": [
+                  {
+                    "name": "ID",
+                    "step": "field"
+                  }
+                ],
+                "place": "elem",
+                "slice": {
+                  "expr": "reg",
+                  "id": "x3"
+                }
+              },
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 17
+              },
+              "value": {
+                "expr": "project",
+                "operand": {
+                  "expr": "reg",
+                  "id": "t16"
+                },
+                "path": [
+                  {
+                    "name": "ID",
+                    "step": "field"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "index": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "reg",
+                    "id": "x1"
+                  },
+                  "op": "add",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "path": [
+                  {
+                    "name": "Owner",
+                    "step": "field"
+                  }
+                ],
+                "place": "elem",
+                "slice": {
+                  "expr": "reg",
+                  "id": "x3"
+                }
+              },
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 17
+              },
+              "value": {
+                "expr": "project",
+                "operand": {
+                  "expr": "reg",
+                  "id": "t16"
+                },
+                "path": [
+                  {
+                    "name": "Owner",
+                    "step": "field"
+                  }
+                ]
+              }
+            },
+            {
+              "dst": "t20",
+              "op": "let",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 17
+              },
+              "value": {
+                "expr": "reg",
+                "id": "x3"
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Jobs",
+                "place": "field"
+              },
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 4
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t20"
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 34,
+                "column": 2
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": null
+                }
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 34,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t22",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 34,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "slices/buggy/queue.go",
+              "line": 34,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t22"
+              }
+            ]
+          }
+        },
+        {
+          "id": 7,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "slices/buggy/queue.go",
+              "line": 33,
+              "column": 17
+            },
+            "target": {
+              "block": 9,
+              "moves": [
+                {
+                  "dst": "x5",
+                  "value": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  }
+                },
+                {
+                  "dst": "x6",
+                  "value": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "1"
+                    }
+                  }
+                },
+                {
+                  "dst": "x7",
+                  "value": {
+                    "expr": "reg",
+                    "id": "x1"
+                  }
+                }
+              ]
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 8,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "slices/buggy/queue.go",
+              "line": 33,
+              "column": 17
+            },
+            "target": {
+              "block": 9,
+              "moves": [
+                {
+                  "dst": "x5",
+                  "value": {
+                    "expr": "binary",
+                    "lhs": {
+                      "expr": "reg",
+                      "id": "x1"
+                    },
+                    "op": "sub",
+                    "rhs": {
+                      "expr": "const",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      },
+                      "value": {
+                        "kind": "int",
+                        "value": "1"
+                      }
+                    },
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    }
+                  }
+                },
+                {
+                  "dst": "x6",
+                  "value": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "-1"
+                    }
+                  }
+                },
+                {
+                  "dst": "x7",
+                  "value": {
+                    "expr": "reg",
+                    "id": "x1"
+                  }
+                }
+              ]
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 9,
+          "instrs": [],
+          "term": {
+            "cond": {
+              "expr": "binary",
+              "lhs": {
+                "expr": "reg",
+                "id": "x7"
+              },
+              "op": "gt",
+              "rhs": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "0"
+                }
+              },
+              "ty": {
+                "bits": 64,
+                "kind": "int",
+                "signed": true
+              }
+            },
+            "else_target": {
+              "block": 11,
+              "moves": []
+            },
+            "span": {
+              "file": "slices/buggy/queue.go",
+              "line": 33,
+              "column": 17
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 10,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 10,
+          "instrs": [
+            {
+              "dst": "x8",
+              "op": "load",
+              "place": {
+                "index": {
+                  "expr": "reg",
+                  "id": "x5"
+                },
+                "path": [
+                  {
+                    "name": "ID",
+                    "step": "field"
+                  }
+                ],
+                "place": "elem",
+                "slice": {
+                  "expr": "reg",
+                  "id": "t12"
+                }
+              },
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 17
+              }
+            },
+            {
+              "dst": "x9",
+              "op": "load",
+              "place": {
+                "index": {
+                  "expr": "reg",
+                  "id": "x5"
+                },
+                "path": [
+                  {
+                    "name": "Owner",
+                    "step": "field"
+                  }
+                ],
+                "place": "elem",
+                "slice": {
+                  "expr": "reg",
+                  "id": "t12"
+                }
+              },
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 17
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "index": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  },
+                  "op": "add",
+                  "rhs": {
+                    "expr": "reg",
+                    "id": "x5"
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "path": [
+                  {
+                    "name": "ID",
+                    "step": "field"
+                  }
+                ],
+                "place": "elem",
+                "slice": {
+                  "expr": "reg",
+                  "id": "x4"
+                }
+              },
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 17
+              },
+              "value": {
+                "expr": "project",
+                "operand": {
+                  "expr": "struct_lit",
+                  "fields": [
+                    {
+                      "expr": "reg",
+                      "id": "x8"
+                    },
+                    {
+                      "expr": "reg",
+                      "id": "x9"
+                    }
+                  ],
+                  "ty": {
+                    "fields": [
+                      {
+                        "name": "ID",
+                        "ty": {
+                          "bits": 64,
+                          "kind": "int",
+                          "signed": true
+                        }
+                      },
+                      {
+                        "name": "Owner",
+                        "ty": {
+                          "kind": "string"
+                        }
+                      }
+                    ],
+                    "kind": "struct",
+                    "name": "Job"
+                  }
+                },
+                "path": [
+                  {
+                    "name": "ID",
+                    "step": "field"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "index": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  },
+                  "op": "add",
+                  "rhs": {
+                    "expr": "reg",
+                    "id": "x5"
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "path": [
+                  {
+                    "name": "Owner",
+                    "step": "field"
+                  }
+                ],
+                "place": "elem",
+                "slice": {
+                  "expr": "reg",
+                  "id": "x4"
+                }
+              },
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 33,
+                "column": 17
+              },
+              "value": {
+                "expr": "project",
+                "operand": {
+                  "expr": "struct_lit",
+                  "fields": [
+                    {
+                      "expr": "reg",
+                      "id": "x8"
+                    },
+                    {
+                      "expr": "reg",
+                      "id": "x9"
+                    }
+                  ],
+                  "ty": {
+                    "fields": [
+                      {
+                        "name": "ID",
+                        "ty": {
+                          "bits": 64,
+                          "kind": "int",
+                          "signed": true
+                        }
+                      },
+                      {
+                        "name": "Owner",
+                        "ty": {
+                          "kind": "string"
+                        }
+                      }
+                    ],
+                    "kind": "struct",
+                    "name": "Job"
+                  }
+                },
+                "path": [
+                  {
+                    "name": "Owner",
+                    "step": "field"
+                  }
+                ]
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "slices/buggy/queue.go",
+              "line": 33,
+              "column": 17
+            },
+            "target": {
+              "block": 9,
+              "moves": [
+                {
+                  "dst": "x5",
+                  "value": {
+                    "expr": "binary",
+                    "lhs": {
+                      "expr": "reg",
+                      "id": "x5"
+                    },
+                    "op": "add",
+                    "rhs": {
+                      "expr": "reg",
+                      "id": "x6"
+                    },
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    }
+                  }
+                },
+                {
+                  "dst": "x7",
+                  "value": {
+                    "expr": "binary",
+                    "lhs": {
+                      "expr": "reg",
+                      "id": "x7"
+                    },
+                    "op": "sub",
+                    "rhs": {
+                      "expr": "const",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      },
+                      "value": {
+                        "kind": "int",
+                        "value": "1"
+                      }
+                    },
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    }
+                  }
+                }
+              ]
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 11,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "slices/buggy/queue.go",
+              "line": 33,
+              "column": 17
+            },
+            "target": {
+              "block": 6,
+              "moves": [
+                {
+                  "dst": "x3",
+                  "value": {
+                    "expr": "reg",
+                    "id": "x4"
+                  }
+                }
+              ]
+            },
+            "term": "jump"
+          }
+        }
+      ],
+      "span": {
+        "file": "slices/buggy/queue.go",
+        "line": 27,
+        "column": 17
+      },
+      "supported": true
+    },
+    {
+      "name": "Peek",
+      "params": [],
+      "results": [
+        {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        }
+      ],
+      "locals": [],
+      "registers": [
+        {
+          "id": "t1",
+          "ty": {
+            "elem": {
+              "fields": [
+                {
+                  "name": "ID",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                {
+                  "name": "Owner",
+                  "ty": {
+                    "kind": "string"
+                  }
+                }
+              ],
+              "kind": "struct",
+              "name": "Job"
+            },
+            "kind": "slice"
+          }
+        },
+        {
+          "id": "t2",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c1_t0",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c1_t1",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "c1_t4",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "dst": "t1",
+              "op": "load",
+              "place": {
+                "field": "Jobs",
+                "place": "field"
+              },
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 67,
+                "column": 17
+              }
+            },
+            {
+              "dst": "c1_t0",
+              "op": "let",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 59,
+                "column": 8,
+                "call": 1
+              },
+              "value": {
+                "expr": "unary",
+                "op": "len",
+                "operand": {
+                  "expr": "reg",
+                  "id": "t1"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "dst": "c1_t1",
+              "op": "let",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 59,
+                "column": 15,
+                "call": 1
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "c1_t0"
+                },
+                "op": "eq",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "0"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "c1_t1"
+            },
+            "else_target": {
+              "block": 2,
+              "moves": []
+            },
+            "span": {
+              "file": "slices/buggy/queue.go",
+              "line": 59,
+              "column": 15,
+              "call": 1
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 1,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "slices/buggy/queue.go",
+              "line": 60,
+              "column": 3,
+              "call": 1
+            },
+            "target": {
+              "block": 3,
+              "moves": [
+                {
+                  "dst": "t2",
+                  "value": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  }
+                }
+              ]
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "cond": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  },
+                  "op": "lt",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "op": "or",
+                "rhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  },
+                  "op": "ge",
+                  "rhs": {
+                    "expr": "unary",
+                    "op": "len",
+                    "operand": {
+                      "expr": "reg",
+                      "id": "t1"
+                    },
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              "message": "runtime error: index out of range",
+              "op": "panic_if",
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 62,
+                "column": 13,
+                "call": 1
+              }
+            },
+            {
+              "dst": "c1_t4",
+              "op": "load",
+              "place": {
+                "index": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "0"
+                  }
+                },
+                "path": [
+                  {
+                    "name": "ID",
+                    "step": "field"
+                  }
+                ],
+                "place": "elem",
+                "slice": {
+                  "expr": "reg",
+                  "id": "t1"
+                }
+              },
+              "span": {
+                "file": "slices/buggy/queue.go",
+                "line": 62,
+                "column": 17,
+                "call": 1
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "slices/buggy/queue.go",
+              "line": 62,
+              "column": 2,
+              "call": 1
+            },
+            "target": {
+              "block": 3,
+              "moves": [
+                {
+                  "dst": "t2",
+                  "value": {
+                    "expr": "reg",
+                    "id": "c1_t4"
+                  }
+                }
+              ]
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 3,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "slices/buggy/queue.go",
+              "line": 67,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t2"
+              }
+            ]
+          }
+        }
+      ],
+      "span": {
+        "file": "slices/buggy/queue.go",
+        "line": 66,
+        "column": 17
+      },
+      "supported": true,
+      "calls": [
+        {
+          "id": 1,
+          "function": "first",
+          "site": {
+            "file": "slices/buggy/queue.go",
+            "line": 67,
+            "column": 14
+          }
+        }
+      ]
+    }
+  ],
+  "constants": [
+    {
+      "name": "Limit",
+      "ty": {
+        "bits": 64,
+        "kind": "int",
+        "signed": true
+      },
+      "value": {
+        "kind": "int",
+        "value": "2"
+      },
+      "span": {
+        "file": "slices/buggy/queue.go",
+        "line": 10,
+        "column": 7
+      }
+    }
+  ],
+  "errors": [
+    {
+      "id": "ErrFull",
+      "message": "queue is full",
+      "span": {
+        "file": "slices/buggy/queue.go",
+        "line": 12,
+        "column": 5
+      }
+    }
+  ],
+  "diagnostics": [
+    {
+      "code": "go.assumption.sentinel",
+      "severity": "note",
+      "message": "assumes exported error variable ErrFull is never reassigned by other packages",
+      "span": {
+        "file": "slices/buggy/queue.go",
+        "line": 12,
+        "column": 5
+      }
+    },
+    {
+      "code": "go.assumption.append",
+      "severity": "note",
+      "message": "assumes append picks the capacities of the Go runtime the frontend was built with; the language does not specify them",
+      "span": {
+        "file": "slices/buggy/queue.go",
+        "line": 19,
+        "column": 6
+      }
+    }
+  ]
+}

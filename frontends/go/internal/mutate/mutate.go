@@ -40,18 +40,35 @@ var swaps = map[token.Token][]token.Token{
 	token.LOR:        {token.LAND},
 }
 
-// List returns the mutants of the selected methods of opts.TypeName.
+// List returns the mutants of the selected methods of opts.TypeName and of the
+// functions inlined into them.
 func List(opts extract.Options) ([]Mutant, error) {
-	pkg, _, err := extract.Load(opts)
+	prog, err := extract.Load(opts)
 	if err != nil {
 		return nil, err
+	}
+	pkg := prog.Target
+	inlined, err := extract.Inlined(opts, prog)
+	if err != nil {
+		return nil, err
+	}
+	reached := map[token.Pos]bool{}
+	for _, fn := range inlined {
+		if fd, ok := fn.Syntax().(*ast.FuncDecl); ok {
+			reached[fd.Pos()] = true
+		}
 	}
 	want := map[string]bool{}
 	for _, m := range opts.Methods {
 		want[m] = true
 	}
 	out := []Mutant{}
-	for _, file := range pkg.Syntax {
+	files := append([]*ast.File(nil), pkg.Syntax...)
+	for _, d := range prog.Deps {
+		files = append(files, d.Syntax...)
+	}
+	for i, file := range files {
+		inTarget := i < len(pkg.Syntax)
 		fname := pkg.Fset.File(file.Pos()).Name()
 		src, ok := opts.Overlay[fname]
 		if !ok {
@@ -62,10 +79,12 @@ func List(opts extract.Options) ([]Mutant, error) {
 		}
 		for _, decl := range file.Decls {
 			fd, ok := decl.(*ast.FuncDecl)
-			if !ok || fd.Recv == nil || fd.Body == nil || !receiverIs(fd, opts.TypeName) {
+			if !ok || fd.Body == nil {
 				continue
 			}
-			if len(want) > 0 && !want[fd.Name.Name] {
+			action := inTarget && fd.Recv != nil && receiverIs(fd, opts.TypeName) &&
+				(len(want) == 0 || want[fd.Name.Name])
+			if !action && !reached[fd.Pos()] {
 				continue
 			}
 			method := fd.Name.Name

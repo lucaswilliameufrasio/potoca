@@ -1,0 +1,26 @@
+version: 1
+description: "sync.RWMutex, sync/atomic and sync.WaitGroup, for the differential test (no interesting invariant)."
+target: { language: go, package: ./sync/semantics, type: Gauge }
+initial: { N: 1, On: true, Slots: [0, 5] }
+actions:
+  - Read
+  - name: Write
+    params: { v: { values: [3, 4] } }
+  - TwoReaders
+  - name: Add
+    params: { d: { values: [-1, 2] } }
+  - name: SwapN
+    params: { v: { values: [0, 1] } }
+  - name: Exchange
+    params: { old: { values: [0, 1] }, v: { values: [2] } }
+  - name: Toggle
+    params: { b: { values: [true, false] } }
+  - name: Functions
+    params: { i: { values: [0, 1] }, d: { values: [1, 2] } }
+  - name: Group
+    params: { n: { values: [-1, 0, 2] } }
+model: { max_calls: 3 }
+invariants:
+  - name: SmallIsAnIndex
+    assert: "Small <= 1"
+checks: { vacuity: false, no_panic: false } # Group panics on purpose

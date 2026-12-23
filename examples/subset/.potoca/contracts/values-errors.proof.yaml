@@ -1,0 +1,16 @@
+version: 1
+description: "Corners of wrapped errors, for the differential test."
+target: { language: go, package: ./values/semantics, type: Failures }
+initial: { Name: "é" }
+actions:
+  - name: Fail
+    params: { n: { range: [0, 4] } }
+  - WrapNil
+  - Last
+model: { max_calls: 3 }
+invariants:
+  - name: NameIsKept
+    assert: 'Name == "é"'
+  - name: ChainsReachTheirSentinelOnly
+    assert: "!Wrong"
+checks: { vacuity: false }

@@ -57,19 +57,22 @@ assumptions:                         # recorded in every result, not checked
 | Field | Required | Meaning |
 |---|---|---|
 | `version` | yes | Contract format version. Always `1` for now. |
-| `name` | no | Defaults to the file name without `.proof.yaml`. |
+| `name` | no | An identifier. Defaults to the file name without `.proof.yaml`, which cannot start with a dot. |
 | `description` | no | Free text. |
 | `target.language` | yes | `go` in V0.1. |
 | `target.package` | yes | One Go package, as a `go list` pattern relative to the project root. |
-| `target.type` | yes | Struct type. Its pointer-receiver methods are the actions. |
-| `initial` | no | Initial field values: integers, booleans or lists (for arrays). Unlisted fields start at Go's zero value, as they would after `var x T`. |
+| `target.type` | yes | Struct type. Its methods are the actions. |
+| `initial` | no | Initial field values: integers, booleans, strings, lists (for arrays and slices) or mappings (for structs, `Quota: { Tier: gold, Max: 2 }`, and for maps, `Stock: { a: 1 }`). Unlisted fields start at Go's zero value, as they would after `var x T`. |
 | `actions` | yes | Methods clients can call. A bare name, or `{name, params}`. |
 | `actions[].params.<p>.range` | | `[lo, hi]`, both inclusive. |
 | `actions[].params.<p>.values` | | An explicit list of values. |
 | `actions[].params.<p>.clock` | | Name of a clock. Across calls, the values of every parameter on the same clock never decrease. Clock parameters must be integers and share one domain. |
+| `actions[].requires` | no | A condition on the parameters and the state. Calls that do not satisfy it are not explored. See [below](#conditions-of-an-action). |
+| `actions[].ensures[]` | no | Conditions checked when the call returns: `name`, `assert`, optional `description`. Names are shared with `invariants`. |
 | `model.callers` | no | Number of concurrent callers, 1 (default) to 8. With more than one, every interleaving of field accesses is explored. |
 | `model.max_calls` | no | Bound on the total number of calls. Results become `BOUNDED_VERIFIED`. |
-| `invariants[]` | no | `name` (an identifier), `assert` (an expression), optional `description`. |
+| `model.max_len` | when a slice or map can grow | Longest slice or map explored, 1 to 32. A behaviour that needs a longer one is cut there. If that happens, results become `BOUNDED_VERIFIED`; if it never does, the bound changes nothing. |
+| `invariants[]` | no | `name` (an identifier other than a built-in property such as `NoPanic`), `assert` (an expression), optional `description`. |
 | `checks` | no | Turn built-in properties off. Turning one off counts as weakening the contract. |
 | `assumptions` | no | Facts about the environment the verification relies on. They are listed in results. |
 
@@ -84,15 +87,19 @@ Invariants use a small, typed, side-effect-free language:
 | Syntax | Meaning |
 |---|---|
 | `Sold`, `Capacity` | A field of the target type, or a package constant |
-| `Seats[2]`, `Seats[s]` | Array element |
-| `42`, `-1`, `true`, `false` | Literals |
+| `Seats[2]`, `Seats[s]` | Element of an array or slice |
+| `len(Jobs)`, `Jobs == nil` | Length of a slice, array or map; whether a slice or map is nil |
+| `"a" in Stock`, `Stock["a"]` | Whether a map has a key; its element, or the zero value if it has not |
+| `forall k in Stock: Stock[k] > 0` | Quantifiers over the keys of a map |
+| `Quota.Max`, `Rows[0].Name` | Field of a struct |
+| `42`, `-1`, `true`, `false`, `"open"` | Literals. In strings, only `\"` and `\\` are escapes. |
 | `+ - * / %` | Integer arithmetic, unbounded. Division truncates toward zero, and the divisor must be a non-zero literal. |
-| `== != < <= > >=` | Comparisons. They do not chain: write `a <= b && b <= c`. |
+| `== != < <= > >=` | Comparisons; strings only have `==` and `!=`. They do not chain: write `a <= b && b <= c`. |
 | `! && \|\| =>` | Logic, with `=>` for implication (lowest precedence, right-associative) |
-| `forall s in 0..NumSeats - 1: Tickets[s] <= 1` | Bounded quantifier over an inclusive integer range (`exists` too) |
+| `forall s in 0..NumSeats - 1: Tickets[s] <= 1` | Bounded quantifier over an inclusive integer range (`exists` too). It is evaluated from the lowest value up to the first that decides the result. |
 
 Expressions are checked against the extracted types before anything runs.
-Unknown names, type mismatches, comparisons of whole arrays and quantifier
+Unknown names, type mismatches, comparisons of whole arrays or structs and quantifier
 shadowing are errors, reported with the position in the contract file.
 
 In YAML, quote expressions that contain `: ` (quantifiers) or start with a
@@ -101,6 +108,43 @@ symbol YAML treats specially:
 ```yaml
 assert: "forall s in 0..NumSeats - 1: Used[s] <= Tickets[s]"
 ```
+
+Errors can only be compared with `nil` or with a package-level error of the
+code (`result1 == ErrFull`). Two errors made by the same statement are
+different in Go but equal in the model.
+
+## Conditions of an action
+
+```yaml
+actions:
+  - name: Take
+    params: { bin: { range: [0, 2] } }
+    requires: "bin < NumBins"
+    ensures:
+      - name: TakeReturnsWhatItRemoved
+        assert: "result == old(Bins[bin]) && Bins[bin] == 0"
+```
+
+These expressions can also use:
+
+| Syntax | Meaning |
+|---|---|
+| `bin` | A parameter. It hides a field of the same name. |
+| `self.limit` | Always the field |
+| `result`; `result0`, `result1`, ... | The result; with several results, each by position (`ensures` only). A parameter with one of these names, or `self.x` with a parameter called `self`, is an error: rename the parameter |
+| `old(Bins[bin])` | An integer, boolean, string or error as it was when the call started (`ensures` only) |
+
+- `requires` is about the clients, so it **removes behaviours from the check**.
+  Every result lists it as an assumption, and adding one counts as weakening
+  the contract. With several callers it can only mention parameters, because
+  another call can change the state between a client's check and its call.
+- `ensures` is checked on every return, in the state of that moment. With several
+  callers, that includes what other calls did in the meantime: `Take` with
+  `Bins[bin] == 0` fails if another caller can refill the bin before `Take`
+  returns. Say what no other call can undo.
+- A postcondition that has no value, because an index is out of range, is
+  violated. Put the guard first: `bin < NumBins => Bins[bin] == 0`.
+- A call that panics does not return; `no_panic` reports it.
 
 ## Choosing domains
 

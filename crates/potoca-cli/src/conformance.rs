@@ -8,7 +8,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use potoca_core::{PropertyResult, Status, Subject};
+use potoca_contracts::expr;
+use potoca_core::{Exploration, PropertyResult, Status, Subject};
 use potoca_go::harness::{self, Call};
 use potoca_ir::interp::{self, Outcome, State};
 use potoca_ir::{FieldKind, Value};
@@ -43,22 +44,18 @@ fn seed_for(name: &str) -> u64 {
     })
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Expected {
-    pub ret: Vec<String>,
-    pub panic: Option<String>,
-    pub state: BTreeMap<String, String>,
-}
-
 fn canon_state(s: &State, p: &Prepared) -> BTreeMap<String, String> {
     s.fields
         .iter()
-        .map(|(k, v)| (k.clone(), harness::canon(v, &p.module)))
+        .map(|(k, v)| (k.clone(), harness::canon(&s.deep(v), &p.module)))
         .collect()
 }
 
 /// Strip variable parts of Go runtime panic messages ("[5] ").
 pub fn normalize_panic(msg: &str) -> String {
+    if !msg.starts_with("runtime error:") {
+        return msg.to_string();
+    }
     let mut out = String::new();
     let mut skip = false;
     for c in msg.chars() {
@@ -72,24 +69,86 @@ pub fn normalize_panic(msg: &str) -> String {
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     // Go prints "[i] with length n" for i >= 0 but only "[i]" for negative
     // indices; the model records the length. Compare the panic kind.
-    const INDEX: &str = "runtime error: index out of range";
-    if out.starts_with(INDEX) {
-        INDEX.to_string()
-    } else {
-        out
+    // The same goes for the bounds and lengths of slices.
+    const KINDS: [&str; 2] = [
+        "runtime error: index out of range",
+        "runtime error: slice bounds out of range",
+    ];
+    match KINDS.iter().find(|k| out.starts_with(*k)) {
+        Some(kind) => kind.to_string(),
+        None => out,
     }
 }
 
-/// Generate `n` sequences and their IR-predicted observations.
-pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Vec<(Vec<Call>, Vec<Expected>)> {
+/// Steps an interpreted call may take.
+const FUEL: usize = 100_000;
+/// Outcomes of one call, or states after it, worth comparing.
+const LIMIT: usize = 5_000;
+
+fn initial_state(p: &Prepared) -> State {
+    let mut st = State::zero(&p.module);
+    for (k, v) in &p.resolved.initial {
+        st.set(k, v);
+    }
+    st
+}
+
+/// The state as contracts see it.
+fn contents(st: &State) -> BTreeMap<String, Value> {
+    let fields = st.fields.iter();
+    fields.map(|(k, v)| (k.clone(), st.deep(v))).collect()
+}
+
+/// A postcondition of the call that its outcome breaks. The implementation
+/// did the same, so this holds for it too.
+fn broken<'p>(
+    p: &'p Prepared,
+    call: &Call,
+    before: &State,
+    after: &State,
+    outcome: &Outcome,
+) -> Option<&'p str> {
+    let Outcome::Returned(results) = outcome else {
+        return None;
+    };
+    let action = p.resolved.action(&call.method)?;
+    if action.ensures.is_empty() {
+        return None;
+    }
+    let named = action.params.iter().map(|(n, _)| n.clone());
+    let facts = expr::CallFacts {
+        args: named.zip(call.args.iter().cloned()).collect(),
+        before: &contents(before),
+        after: &contents(after),
+        results: results.clone(),
+    };
+    let fails = |e: &&potoca_contracts::ResolvedInvariant| {
+        matches!(
+            expr::eval(&e.expr, &expr::after_call(&e.expr, &facts)),
+            Ok(expr::Val::Bool(false)) | Err(expr::EvalError::NoValue(_))
+        )
+    };
+    action.ensures.iter().find(fails).map(|e| e.name.as_str())
+}
+
+/// Call sequences to compare, and why others stopped early.
+#[derive(Default)]
+pub struct Sample {
+    pub seqs: Vec<Vec<Call>>,
+    /// Sequences cut before a call that never returns or that kills the
+    /// process, which a test cannot observe.
+    pub cut: usize,
+    /// The first call the interpreter could not run.
+    pub error: Option<String>,
+}
+
+/// Generate `n` call sequences that the model can follow to the end.
+pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Sample {
     let mut rng = Rng::new(seed_for(&p.resolved.name));
-    let mut out = Vec::new();
+    let mut out = Sample::default();
     for _ in 0..n {
         let len = 1 + rng.below(max_len);
-        let mut st = State::zero(&p.module);
-        for (k, v) in &p.resolved.initial {
-            st.fields.insert(k.clone(), v.clone());
-        }
+        let mut st = initial_state(p);
         let mut clocks: BTreeMap<String, i128> = p
             .resolved
             .clocks
@@ -97,7 +156,6 @@ pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Vec<(Vec<Call>, Vec<Exp
             .map(|(k, v)| (k.clone(), v[0]))
             .collect();
         let mut calls = Vec::new();
-        let mut expected = Vec::new();
         'seq: for _ in 0..len {
             let action = &p.resolved.actions[rng.below(p.resolved.actions.len())];
             let mut args = Vec::new();
@@ -120,31 +178,44 @@ pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Vec<(Vec<Call>, Vec<Exp
                 }
                 args.push(v);
             }
+            if let Some((_, e)) = &action.requires {
+                let named = action.params.iter().map(|(n, _)| n.clone());
+                let at = expr::before_call(&contents(&st), named.zip(args.iter().cloned()));
+                match expr::eval(e, &at) {
+                    Ok(expr::Val::Bool(true)) => {}
+                    Ok(_) => continue,
+                    Err(e) => {
+                        let why = format!("requires of {}: {e}", action.name);
+                        out.error.get_or_insert(why);
+                        break;
+                    }
+                }
+            }
             let mut next = st.clone();
-            let outcome = match interp::call(&p.module, &mut next, &action.name, &args, 100_000) {
+            let outcome = match interp::call(&p.module, &mut next, &action.name, &args, FUEL) {
                 Ok(o) => o,
-                Err(_) => break,
+                Err(e) => {
+                    out.error.get_or_insert(format!("{}: {e}", action.name));
+                    break;
+                }
             };
-            let (ret, panic) = match outcome {
-                Outcome::Returned(vals) => (
-                    vals.iter().map(|v| harness::canon(v, &p.module)).collect(),
-                    None,
-                ),
+            let stop = match outcome {
+                Outcome::Returned(_) => false,
                 // Unlocking an unlocked mutex is a fatal, unrecoverable error in Go.
-                Outcome::Panicked { message, .. } if message.starts_with("sync:") => break,
-                Outcome::Panicked { message, .. } => (Vec::new(), Some(message)),
-                Outcome::Deadlock { .. } | Outcome::OutOfFuel => break,
+                Outcome::Panicked { message, .. } if message.starts_with("sync:") => {
+                    out.cut += 1;
+                    break;
+                }
+                Outcome::Panicked { .. } => true,
+                Outcome::Deadlock { .. } | Outcome::OutOfFuel => {
+                    out.cut += 1;
+                    break;
+                }
             };
             for (c, i) in advance {
                 clocks.insert(c, i);
             }
             st = next;
-            let stop = panic.is_some();
-            expected.push(Expected {
-                ret,
-                panic,
-                state: canon_state(&st, p),
-            });
             calls.push(Call {
                 method: action.name.clone(),
                 args,
@@ -154,15 +225,26 @@ pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Vec<(Vec<Call>, Vec<Exp
             }
         }
         if !calls.is_empty() {
-            out.push((calls, expected));
+            out.seqs.push(calls);
         }
     }
     out
 }
 
-pub fn run(env: &Env, p: &Prepared) -> PropertyResult {
+pub fn run(
+    env: &Env,
+    p: &Prepared,
+    verdicts: &[PropertyResult],
+    explored: &Exploration,
+) -> PropertyResult {
+    // Calls that the model checker covered, if it found everything to hold.
+    let covered = match explored.max_calls {
+        _ if explored.max_len.is_some() || !verdicts.iter().all(|v| v.status.is_success()) => 0,
+        Some(n) => n as usize,
+        None => usize::MAX,
+    };
     let n = env.project.config.execution.conformance_samples.max(1) as usize;
-    let samples = sample(p, n, 8);
+    let Sample { seqs, cut, error } = sample(p, n, 8);
     let mk = |status, message: String| PropertyResult {
         name: "Conformance".into(),
         origin: "builtin".into(),
@@ -174,7 +256,20 @@ pub fn run(env: &Env, p: &Prepared) -> PropertyResult {
         replay: None,
         location: None,
     };
-    let seqs: Vec<Vec<Call>> = samples.iter().map(|(c, _)| c.clone()).collect();
+    if let Some(e) = error {
+        return mk(
+            Status::Inconclusive,
+            format!("the interpreter of the model could not run every sampled call: {e}"),
+        );
+    }
+    if seqs.is_empty() {
+        return mk(
+            Status::Inconclusive,
+            format!(
+                "none of {n} random sequences has a call that can be compared, so the implementation was not tested"
+            ),
+        );
+    }
     let timeout = Duration::from_secs(env.project.config.execution.timeout_seconds.max(1));
     let runs = match harness::run(
         &p.module,
@@ -200,20 +295,12 @@ pub fn run(env: &Env, p: &Prepared) -> PropertyResult {
         .map(|f| f.name.as_str())
         .collect();
     let mut total_calls = 0;
-    for (i, ((calls, expected), run)) in samples.iter().zip(&runs).enumerate() {
-        if run.calls.len() != expected.len() {
-            return mk(
-                Status::Error,
-                format!(
-                    "sequence {i}: the implementation ran {} calls, the model {}",
-                    run.calls.len(),
-                    expected.len()
-                ),
-            );
-        }
-        for (k, (exp, obs)) in expected.iter().zip(&run.calls).enumerate() {
-            total_calls += 1;
-            let call = &calls[k];
+    let mut chose = false;
+    for (i, (calls, run)) in seqs.iter().zip(&runs).enumerate() {
+        // Every state the model allows so far: with map iterations there can
+        // be more than one, and the implementation must match one of them.
+        let mut states = vec![initial_state(p)];
+        for (k, call) in calls.iter().enumerate() {
             let args: Vec<String> = call.args.iter().map(|a| a.to_string()).collect();
             let label = format!(
                 "sequence {i}, call {} {}({})",
@@ -221,58 +308,150 @@ pub fn run(env: &Env, p: &Prepared) -> PropertyResult {
                 call.method,
                 args.join(", ")
             );
-            match (&exp.panic, &obs.panic) {
-                (Some(a), Some(b)) if normalize_panic(a) != normalize_panic(b) => {
-                    return mk(
-                        Status::Error,
-                        format!("{label}: model panics with {a:?}, implementation with {b:?}"),
-                    );
+            let Some(obs) = run.calls.get(k) else {
+                return mk(
+                    Status::Error,
+                    format!("{label}: the implementation did not run this call"),
+                );
+            };
+            total_calls += 1;
+            let mut next: Vec<State> = Vec::new();
+            let mut tried = 0;
+            let mut mismatch = None;
+            let mut kept = false;
+            let mut contradiction = None;
+            for st in &states {
+                let allowed =
+                    match interp::outcomes(&p.module, st, &call.method, &call.args, FUEL, LIMIT) {
+                        Ok(a) => a,
+                        Err(e) => return mk(Status::Inconclusive, format!("{label}: {e}")),
+                    };
+                for (after, outcome) in allowed {
+                    tried += 1;
+                    let why = differs(p, call, &after, &outcome, obs, &data_fields);
+                    if why.is_none() && k < covered {
+                        match broken(p, call, st, &after, &outcome) {
+                            Some(name) => contradiction = Some(name),
+                            None => kept = true,
+                        }
+                    }
+                    match why {
+                        None if next.contains(&after) => {}
+                        None => next.push(after),
+                        Some(why) => {
+                            mismatch.get_or_insert(why);
+                        }
+                    }
                 }
-                (Some(a), None) => {
-                    return mk(
-                        Status::Error,
-                        format!("{label}: model panics ({a}), implementation returns"),
-                    );
-                }
-                (None, Some(b)) => {
-                    return mk(
-                        Status::Error,
-                        format!("{label}: implementation panics ({b}), model returns"),
-                    );
-                }
-                _ => {}
             }
-            if exp.panic.is_none() && exp.ret != obs.ret {
+            chose |= tried > 1;
+            if next.is_empty() {
+                let why = mismatch.unwrap_or_default();
+                let among = if tried > 1 {
+                    format!(" (and none of the {tried} outcomes the model allows matches)")
+                } else {
+                    String::new()
+                };
+                return mk(Status::Error, format!("{label}: {why}{among}"));
+            }
+            if let Some(name) = contradiction.filter(|_| !kept) {
                 return mk(
                     Status::Error,
                     format!(
-                        "{label}: model returns {:?}, implementation {:?}",
-                        exp.ret, obs.ret
+                        "{label}: the implementation and the model agree on a result that breaks {name}, but the model checker did not report it; this is a defect in Potoca"
                     ),
                 );
             }
-            for f in &data_fields {
-                if exp.state.get(*f) != obs.state.get(*f) {
-                    return mk(
-                        Status::Error,
-                        format!(
-                            "{label}: {f} is {:?} in the model but {:?} in the implementation",
-                            exp.state.get(*f),
-                            obs.state.get(*f)
-                        ),
-                    );
-                }
+            if next.len() > LIMIT {
+                return mk(
+                    Status::Inconclusive,
+                    format!("{label}: {}", interp::InterpError::TooManyOutcomes(LIMIT)),
+                );
+            }
+            states = next;
+            if obs.panic.is_some() {
+                break; // the harness stops here too
             }
         }
     }
     mk(
         Status::PropertyTested,
         format!(
-            "the IR and the implementation agreed on {} random sequences ({} calls): return values, panics and every field after every call",
-            samples.len(),
-            total_calls
+            "the IR and the implementation agreed on {} random sequences ({} calls): return values, panics and every field after every call{}{}",
+            seqs.len(),
+            total_calls,
+            if cut > 0 {
+                format!(
+                    "; {cut} sequences stop before a call that blocks, does not finish or kills the process"
+                )
+            } else {
+                String::new()
+            },
+            if chose {
+                "; where map iteration order matters, the implementation took one of the outcomes the model allows"
+            } else {
+                ""
+            }
         ),
     )
+}
+
+/// How an outcome of the model differs from what the implementation did.
+fn differs(
+    p: &Prepared,
+    call: &Call,
+    after: &State,
+    outcome: &Outcome,
+    obs: &harness::Observation,
+    data_fields: &[&str],
+) -> Option<String> {
+    match (outcome, &obs.panic) {
+        (Outcome::Panicked { message, .. }, Some(b)) => {
+            if normalize_panic(message) != normalize_panic(b) {
+                return Some(format!(
+                    "model panics with {message:?}, implementation with {b:?}"
+                ));
+            }
+            // Go ran deferred calls while panicking; the model stopped before
+            // them, so there is nothing to compare (ADR 0011).
+            let proc = p.module.procedure(&call.method);
+            if proc.is_some_and(|pr| pr.defers_effects) {
+                return None;
+            }
+        }
+        (Outcome::Panicked { message, .. }, None) => {
+            return Some(format!("model panics ({message}), implementation returns"));
+        }
+        (Outcome::Returned(_), Some(b)) => {
+            return Some(format!("implementation panics ({b}), model returns"));
+        }
+        (Outcome::Returned(vals), None) => {
+            let ret: Vec<String> = vals.iter().map(|v| harness::canon(v, &p.module)).collect();
+            let agree = ret.len() == obs.ret.len()
+                && ret
+                    .iter()
+                    .zip(&obs.ret)
+                    .all(|(a, b)| harness::matches(a, b));
+            if !agree {
+                return Some(format!(
+                    "model returns {ret:?}, implementation {:?}",
+                    obs.ret
+                ));
+            }
+        }
+        (Outcome::Deadlock { mutex }, _) => {
+            return Some(format!("model blocks on {mutex}, implementation does not"));
+        }
+        (Outcome::OutOfFuel, _) => {
+            return Some("model does not finish, implementation does".into());
+        }
+    }
+    let state = canon_state(after, p);
+    data_fields.iter().find_map(|f| {
+        let (a, b) = (state.get(*f), obs.state.get(*f));
+        let same = matches!((a, b), (Some(a), Some(b)) if harness::matches(a, b));
+        (!same).then(|| format!("{f} is {a:?} in the model but {b:?} in the implementation"))
+    })
 }
 
 #[cfg(test)]
@@ -285,6 +464,7 @@ mod tests {
             normalize_panic("runtime error: index out of range [5] with length 3"),
             normalize_panic("runtime error: index out of range [-1]")
         );
+        assert_ne!(normalize_panic("bad [a]"), normalize_panic("bad [b]"));
     }
 
     #[test]

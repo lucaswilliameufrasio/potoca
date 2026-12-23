@@ -4,7 +4,7 @@ PREFIX ?= $(or $(CARGO_HOME),$(HOME)/.cargo)
 BINDIR := $(PREFIX)/bin
 GO_ENV := CGO_ENABLED=0 GOTOOLCHAIN=local
 
-.PHONY: all build frontend install check fmt fmt-check lint test test-unit test-e2e go-check rust-examples examples
+.PHONY: all build frontend install check fmt fmt-check lint test test-unit test-e2e go-check rust-examples examples examples-tickets examples-subset
 
 all: build frontend
 
@@ -34,6 +34,7 @@ lint:
 go-check:
 	cd frontends/go && $(GO_ENV) go vet ./... && $(GO_ENV) go test ./...
 	cd examples/tickets && $(GO_ENV) go vet ./... && $(GO_ENV) go build ./...
+	cd examples/subset && $(GO_ENV) go vet ./... && $(GO_ENV) go build ./...
 
 # The Rust case study is a standalone crate (not part of the workspace).
 rust-examples:
@@ -49,11 +50,19 @@ test-e2e:
 
 test: test-unit test-e2e
 
-# Runs every contract of the case study. The buggy and racy variants are
-# expected to be VIOLATED, so this checks the summary line, not the exit code.
-examples: build
+# Runs every contract of the case study and of the Go subset examples. The
+# buggy and racy variants are expected to be VIOLATED, so this checks the
+# summary line, not the exit code. `make -j2 examples` runs both at once.
+examples: examples-tickets examples-subset
+
+examples-tickets: build frontend
 	-./target/release/potoca -C examples/tickets verify --conformance > target/examples.txt
 	cat target/examples.txt
 	grep -q '10 contract(s): 5 MODEL_CHECKED, 5 VIOLATED' target/examples.txt
+
+examples-subset: build frontend
+	-./target/release/potoca -C examples/subset verify --conformance > target/examples-subset.txt
+	cat target/examples-subset.txt
+	grep -q '26 contract(s): 9 MODEL_CHECKED, 8 BOUNDED_VERIFIED, 9 VIOLATED' target/examples-subset.txt
 
 check: fmt-check lint go-check rust-examples test

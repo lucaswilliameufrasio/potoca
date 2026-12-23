@@ -28,8 +28,16 @@ The repository being analysed is untrusted. Potoca:
 - type-checks Go code with the local toolchain (`CGO_ENABLED=0`,
   `GOTOOLCHAIN=local`, scrubbed environment). `go list` reads `go.mod`, but no
   toolchain is downloaded and no cgo runs;
+- takes the programs it runs (the Go frontend, Java, the TLC jar) from the
+  user's environment, never from the repository's `potoca.toml`, unless
+  `--trust-project-tools` is passed;
+- writes only inside `paths.output`, which must be below the project's root,
+  and deletes only models it generated there; symbolic links are refused and
+  contract names cannot contain path separators;
 - executes project code only when execution is explicitly allowed, always
-  through `go test -overlay` in temporary directories;
+  through `go test -overlay` in temporary directories. `execution.allow = true`
+  in the repository's own `potoca.toml` counts as permission (ADR 0009): pass
+  `--no-exec`, or use `potoca model-check`, on a repository you do not trust;
 - runs every subprocess with a scrubbed environment and a timeout, and runs
   TLC without network access where Linux user namespaces exist
   (`backends.tlc.sandbox = "required"` makes that mandatory);

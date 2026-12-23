@@ -11,21 +11,22 @@
 //! or      := and ('||' and)*
 //! and     := not ('&&' not)*
 //! not     := '!' not | cmp
-//! cmp     := add (('=='|'!='|'<'|'<='|'>'|'>=') add)?
+//! cmp     := add (('=='|'!='|'<'|'<='|'>'|'>='|'in') add)?
 //! add     := mul (('+'|'-') mul)*
 //! mul     := unary (('*'|'/'|'%') unary)*
 //! unary   := '-' unary | postfix
-//! postfix := primary ('[' expr ']')*
-//! primary := INT | 'true' | 'false' | 'nil' | IDENT | '(' expr ')'
-//!          | ('forall'|'exists') IDENT 'in' add '..' add ':' expr
+//! postfix := primary ('[' expr ']' | '.' IDENT)*
+//! primary := INT | STRING | ('len'|'old') '(' expr ')' | 'true' | 'false' | 'nil' | IDENT | '(' expr ')'
+//!          | ('forall'|'exists') IDENT 'in' add ('..' add)? ':' expr
 //! ```
 //!
 //! `/` and `%` require a non-zero integer literal divisor and truncate toward
-//! zero. Comparisons do not chain.
+//! zero. Comparisons do not chain. `old`, parameters and results only exist in
+//! the expressions of an action (ADR 0014).
 
 use std::collections::BTreeMap;
 
-use potoca_ir::{Module, Type, Value};
+use potoca_ir::{Module, Param, Type, Value};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Expr {
@@ -39,6 +40,7 @@ pub struct Expr {
 pub enum ExprKind {
     Int(i128),
     Bool(bool),
+    Str(String),
     Nil,
     /// A state field.
     Field(String),
@@ -46,7 +48,21 @@ pub enum ExprKind {
     Constant(String, Value),
     /// A quantifier-bound variable.
     Var(String),
+    /// A parameter of the action.
+    Param(String),
+    /// A result of the action: its name in contracts, and its position.
+    Result(String, usize),
+    /// The value of a scalar expression when the call started.
+    Old(Box<Expr>),
     Index(Box<Expr>, Box<Expr>),
+    /// A field of a struct value.
+    Member(Box<Expr>, String),
+    /// Length of a slice, or number of entries of a map.
+    Len(Box<Expr>),
+    /// `key in map`.
+    In(Box<Expr>, Box<Expr>),
+    /// `x == nil` for a slice or map.
+    IsNil(Box<Expr>),
     Unary(UnaryOp, Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
     Quant {
@@ -54,6 +70,13 @@ pub enum ExprKind {
         var: String,
         lo: Box<Expr>,
         hi: Box<Expr>,
+        body: Box<Expr>,
+    },
+    /// Quantifier over the keys of a map.
+    QuantKeys {
+        forall: bool,
+        var: String,
+        map: Box<Expr>,
         body: Box<Expr>,
     },
 }
@@ -110,6 +133,13 @@ pub enum Ty {
     Bool,
     Error,
     Array(Box<Ty>, u32),
+    Str,
+    Struct(String, Vec<(String, Ty)>),
+    Slice(Box<Ty>),
+    /// Key, element, and what a missing key gives.
+    Map(Box<Ty>, Box<Ty>, Value),
+    /// Never the type of a state field.
+    Internal,
 }
 
 impl Ty {
@@ -119,6 +149,21 @@ impl Ty {
             Type::Bool => Ty::Bool,
             Type::Error => Ty::Error,
             Type::Array { len, elem } => Ty::Array(Box::new(Ty::from_ir(elem)), *len),
+            Type::String { .. } => Ty::Str,
+            Type::Slice { elem } => Ty::Slice(Box::new(Ty::from_ir(elem))),
+            Type::Map { key, elem } => Ty::Map(
+                Box::new(Ty::from_ir(key)),
+                Box::new(Ty::from_ir(elem)),
+                Value::zero(elem),
+            ),
+            Type::Keys { .. } => Ty::Internal,
+            Type::Struct { name, fields } => Ty::Struct(
+                name.clone(),
+                fields
+                    .iter()
+                    .map(|f| (f.name.clone(), Ty::from_ir(&f.ty)))
+                    .collect(),
+            ),
         }
     }
 
@@ -128,6 +173,12 @@ impl Ty {
             Ty::Bool => "bool".into(),
             Ty::Error => "error".into(),
             Ty::Array(e, n) => format!("[{n}]{}", e.name()),
+            Ty::Str => "string".into(),
+            Ty::Slice(e) => format!("[]{}", e.name()),
+            Ty::Map(k, e, _) => format!("map[{}]{}", k.name(), e.name()),
+            Ty::Internal => "internal".into(),
+            Ty::Struct(n, _) if n.is_empty() => "struct".into(),
+            Ty::Struct(n, _) => n.clone(),
         }
     }
 }
@@ -151,6 +202,7 @@ fn err<T>(message: impl Into<String>, span: (usize, usize)) -> Result<T, ExprErr
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
     Int(i128),
+    Str(String),
     Ident(String),
     Sym(&'static str),
     Eof,
@@ -158,7 +210,7 @@ enum Tok {
 
 const SYMBOLS: &[&str] = &[
     "=>", "==", "!=", "<=", ">=", "&&", "||", "..", "<", ">", "+", "-", "*", "/", "%", "!", "(",
-    ")", "[", "]", ":",
+    ")", "[", "]", ":", ".",
 ];
 
 fn lex(src: &str) -> Result<Vec<(Tok, (usize, usize))>, ExprError> {
@@ -192,6 +244,34 @@ fn lex(src: &str) -> Result<Vec<(Tok, (usize, usize))>, ExprError> {
             out.push((Tok::Ident(src[start..i].to_string()), (start, i)));
             continue;
         }
+        if c == b'"' {
+            let start = i;
+            i += 1;
+            let mut text = String::new();
+            loop {
+                let Some(ch) = src[i..].chars().next() else {
+                    return err("unterminated string", (start, i));
+                };
+                i += ch.len_utf8();
+                match ch {
+                    '"' => break,
+                    '\\' => {
+                        let esc = src[i..].chars().next();
+                        let Some(esc @ ('"' | '\\')) = esc else {
+                            return err(
+                                "only \\\" and \\\\ can be escaped in a string",
+                                (i - 1, i),
+                            );
+                        };
+                        i += 1;
+                        text.push(esc);
+                    }
+                    ch => text.push(ch),
+                }
+            }
+            out.push((Tok::Str(text), (start, i)));
+            continue;
+        }
         if let Some(sym) = SYMBOLS.iter().find(|s| src[i..].starts_with(**s)) {
             out.push((Tok::Sym(sym), (i, i + sym.len())));
             i += sym.len();
@@ -207,6 +287,15 @@ fn lex(src: &str) -> Result<Vec<(Tok, (usize, usize))>, ExprError> {
     Ok(out)
 }
 
+/// Whether two expressions differ at most in white space.
+pub fn same_text(a: &str, b: &str) -> bool {
+    let tokens = |s| lex(s).map(|t| t.into_iter().map(|(t, _)| t).collect::<Vec<_>>());
+    match (tokens(a), tokens(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
 // ---------------------------------------------------------------- parser
 
 /// Untyped syntax tree produced by the parser.
@@ -214,16 +303,22 @@ fn lex(src: &str) -> Result<Vec<(Tok, (usize, usize))>, ExprError> {
 enum Syn {
     Int(i128),
     Bool(bool),
+    Str(String),
     Nil,
     Ident(String),
     Index(Box<Node>, Box<Node>),
+    Member(Box<Node>, String),
+    Len(Box<Node>),
+    Old(Box<Node>),
+    In(Box<Node>, Box<Node>),
     Unary(UnaryOp, Box<Node>),
     Binary(BinaryOp, Box<Node>, Box<Node>),
     Quant {
         forall: bool,
         var: String,
         lo: Box<Node>,
-        hi: Box<Node>,
+        /// Absent when `lo` is a map to take the keys of.
+        hi: Option<Box<Node>>,
         body: Box<Node>,
     },
 }
@@ -351,6 +446,15 @@ impl Parser {
             Tok::Sym("<=") => BinaryOp::Le,
             Tok::Sym(">") => BinaryOp::Gt,
             Tok::Sym(">=") => BinaryOp::Ge,
+            Tok::Ident(k) if k == "in" => {
+                self.bump();
+                let r = self.add()?;
+                let span = Self::join(l.span, r.span);
+                return Ok(Node {
+                    syn: Syn::In(Box::new(l), Box::new(r)),
+                    span,
+                });
+            }
             _ => return Ok(l),
         };
         self.bump();
@@ -410,7 +514,22 @@ impl Parser {
 
     fn postfix(&mut self) -> Result<Node, ExprError> {
         let mut e = self.primary()?;
-        while self.eat("[") {
+        loop {
+            if self.eat(".") {
+                let (tok, end) = self.bump();
+                let Tok::Ident(name) = tok else {
+                    return err("expected a field name after `.`", end);
+                };
+                let span = Self::join(e.span, end);
+                e = Node {
+                    syn: Syn::Member(Box::new(e), name),
+                    span,
+                };
+                continue;
+            }
+            if !self.eat("[") {
+                return Ok(e);
+            }
             let idx = self.implies()?;
             let end = self.span();
             self.expect("]")?;
@@ -420,7 +539,6 @@ impl Parser {
                 span,
             };
         }
-        Ok(e)
     }
 
     fn primary(&mut self) -> Result<Node, ExprError> {
@@ -430,6 +548,23 @@ impl Parser {
                 syn: Syn::Int(v),
                 span,
             }),
+            Tok::Str(s) => Ok(Node {
+                syn: Syn::Str(s),
+                span,
+            }),
+            Tok::Ident(name) if (name == "len" || name == "old") && self.eat("(") => {
+                let e = Box::new(self.implies()?);
+                let end = self.span();
+                self.expect(")")?;
+                Ok(Node {
+                    syn: if name == "len" {
+                        Syn::Len(e)
+                    } else {
+                        Syn::Old(e)
+                    },
+                    span: Self::join(span, end),
+                })
+            }
             Tok::Ident(name) => match name.as_str() {
                 "true" => Ok(Node {
                     syn: Syn::Bool(true),
@@ -457,8 +592,11 @@ impl Parser {
                         (_, s) => return err("expected `in`", s),
                     }
                     let lo = self.add()?;
-                    self.expect("..")?;
-                    let hi = self.add()?;
+                    let hi = if self.eat("..") {
+                        Some(Box::new(self.add()?))
+                    } else {
+                        None
+                    };
                     self.expect(":")?;
                     self.enter()?;
                     let body = self.implies()?;
@@ -469,7 +607,7 @@ impl Parser {
                             forall,
                             var,
                             lo: Box::new(lo),
-                            hi: Box::new(hi),
+                            hi,
                             body: Box::new(body),
                         },
                         span: full,
@@ -519,12 +657,107 @@ fn parse(src: &str) -> Result<Node, ExprError> {
 
 /// Parse and type-check `src` against the fields and constants of `module`.
 pub fn compile(src: &str, module: &Module) -> Result<Expr, ExprError> {
-    let node = parse(src)?;
-    let mut scope = Vec::new();
-    check(&node, module, &mut scope)
+    compile_in(src, &Names::state(module))
 }
 
-fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprError> {
+/// Like [`compile`], for an expression about a call (ADR 0014).
+pub fn compile_in(src: &str, names: &Names) -> Result<Expr, ExprError> {
+    check(&parse(src)?, names, &mut Vec::new())
+}
+
+/// What the names in an expression can refer to.
+#[derive(Clone, Copy)]
+pub struct Names<'a> {
+    module: &'a Module,
+    /// Parameters of the action, in `requires` and `ensures`.
+    params: Option<&'a [Param]>,
+    /// Results of the action, in `ensures`.
+    results: Option<&'a [Type]>,
+}
+
+impl<'a> Names<'a> {
+    pub fn state(module: &'a Module) -> Self {
+        Names {
+            module,
+            params: None,
+            results: None,
+        }
+    }
+
+    pub fn requires(module: &'a Module, params: &'a [Param]) -> Self {
+        Names {
+            params: Some(params),
+            ..Names::state(module)
+        }
+    }
+
+    pub fn ensures(module: &'a Module, params: &'a [Param], results: &'a [Type]) -> Self {
+        Names {
+            results: Some(results),
+            ..Names::requires(module, params)
+        }
+    }
+
+    /// Names of the call: they hide fields, like in the source language.
+    fn of_call(&self, name: &str) -> Option<(ExprKind, Ty)> {
+        if let Some(p) = self
+            .params
+            .unwrap_or_default()
+            .iter()
+            .find(|p| p.name == name)
+        {
+            return Some((ExprKind::Param(name.into()), Ty::from_ir(&p.ty)));
+        }
+        self.result(name)
+    }
+
+    fn result(&self, name: &str) -> Option<(ExprKind, Ty)> {
+        let results = self.results.unwrap_or_default();
+        let i = match (name.strip_prefix("result")?, results.len()) {
+            ("", 1) => 0,
+            (n, len) if len > 1 => (0..len).find(|i| i.to_string() == n)?,
+            _ => return None,
+        };
+        Some((ExprKind::Result(name.into(), i), Ty::from_ir(&results[i])))
+    }
+
+    /// Why a name of the call could be read in two ways.
+    fn ambiguous(&self, name: &str) -> Option<String> {
+        let mut params = self.params.unwrap_or_default().iter();
+        let param = params.any(|p| p.name == name);
+        (param && self.result(name).is_some()).then(|| {
+            format!("`{name}` is both a parameter and what the call returns; rename the parameter")
+        })
+    }
+
+    fn known(&self) -> String {
+        let fields = self.state.fields.iter();
+        let fields: Vec<&str> = fields
+            .filter(|f| matches!(f.kind, potoca_ir::FieldKind::Data { .. }))
+            .map(|f| f.name.as_str())
+            .collect();
+        let mut out = format!("fields: {}", fields.join(", "));
+        if let Some(params) = self.params.filter(|p| !p.is_empty()) {
+            let params: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+            out.push_str(&format!("; parameters: {}", params.join(", ")));
+        }
+        match self.results.map(<[Type]>::len) {
+            None | Some(0) => {}
+            Some(1) => out.push_str("; result"),
+            Some(n) => out.push_str(&format!("; result0 to result{}", n - 1)),
+        }
+        out
+    }
+}
+
+impl std::ops::Deref for Names<'_> {
+    type Target = Module;
+    fn deref(&self) -> &Module {
+        self.module
+    }
+}
+
+fn check(n: &Node, m: &Names, scope: &mut Vec<(String, Ty)>) -> Result<Expr, ExprError> {
     let mk = |kind, ty| Expr {
         kind,
         ty,
@@ -533,10 +766,126 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprErro
     match &n.syn {
         Syn::Int(v) => Ok(mk(ExprKind::Int(*v), Ty::Int)),
         Syn::Bool(b) => Ok(mk(ExprKind::Bool(*b), Ty::Bool)),
+        Syn::Str(s) => Ok(mk(ExprKind::Str(s.clone()), Ty::Str)),
         Syn::Nil => Ok(mk(ExprKind::Nil, Ty::Error)),
+        Syn::Member(base, _)
+            if base.syn == Syn::Ident("self".into())
+                && m.of_call("self").is_some()
+                && !scope.iter().any(|(v, _)| v == "self") =>
+        {
+            err(
+                "`self` is both a parameter and the value the method is called on; rename the parameter",
+                n.span,
+            )
+        }
+        Syn::Member(base, name)
+            if m.params.is_some()
+                && base.syn == Syn::Ident("self".into())
+                && m.of_call("self").is_none()
+                && !scope.iter().any(|(v, _)| v == "self") =>
+        {
+            let field = Node {
+                syn: Syn::Ident(name.clone()),
+                span: n.span,
+            };
+            let e = check(&field, &Names::state(m.module), &mut Vec::new())?;
+            match e.kind {
+                ExprKind::Field(_) => Ok(e),
+                _ => err(
+                    format!("`{name}` is not a field of {}", m.state.name),
+                    n.span,
+                ),
+            }
+        }
+        Syn::Old(x) => {
+            let Some(params) = m.params.filter(|_| m.results.is_some()) else {
+                return err("`old` can only be used in `ensures`", n.span);
+            };
+            let before = Names::requires(m.module, params);
+            let e = check(x, &before, &mut Vec::new()).map_err(|mut e| {
+                if scope
+                    .iter()
+                    .any(|(v, _)| e.message.contains(&format!("`{v}`")))
+                {
+                    e.message =
+                        "variables of a quantifier outside `old` cannot be used in it".into();
+                }
+                e
+            })?;
+            if !matches!(e.ty, Ty::Int | Ty::Bool | Ty::Str | Ty::Error) {
+                return err(
+                    format!(
+                        "`old` needs an integer, boolean, string or error, found {}; take `old` of its parts",
+                        e.ty.name()
+                    ),
+                    x.span,
+                );
+            }
+            let mut used = Vec::new();
+            fields(&e, &mut used);
+            if used.is_empty() {
+                return err(
+                    "`old` needs a field: nothing else changes during a call",
+                    x.span,
+                );
+            }
+            let ty = e.ty.clone();
+            Ok(mk(ExprKind::Old(Box::new(e)), ty))
+        }
+        Syn::Member(base, name) => {
+            let b = check(base, m, scope)?;
+            let Ty::Struct(_, fields) = &b.ty else {
+                return err(
+                    format!("a value of type {} has no fields", b.ty.name()),
+                    base.span,
+                );
+            };
+            let Some((_, ty)) = fields.iter().find(|(n, _)| n == name) else {
+                let known: Vec<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
+                return err(
+                    format!(
+                        "{} has no modelled field `{name}` (fields: {})",
+                        b.ty.name(),
+                        known.join(", ")
+                    ),
+                    n.span,
+                );
+            };
+            let ty = ty.clone();
+            Ok(mk(ExprKind::Member(Box::new(b), name.clone()), ty))
+        }
+        Syn::Len(x) => {
+            let e = check(x, m, scope)?;
+            match e.ty {
+                Ty::Slice(_) | Ty::Map(..) => Ok(mk(ExprKind::Len(Box::new(e)), Ty::Int)),
+                Ty::Array(_, n) => Ok(mk(ExprKind::Int(i128::from(n)), Ty::Int)),
+                _ => err(
+                    format!("a value of type {} has no length", e.ty.name()),
+                    x.span,
+                ),
+            }
+        }
+        Syn::In(key, map) => {
+            let k = check(key, m, scope)?;
+            let map_expr = check(map, m, scope)?;
+            let Ty::Map(key_ty, ..) = &map_expr.ty else {
+                return err(
+                    format!("`in` needs a map, found {}", map_expr.ty.name()),
+                    map.span,
+                );
+            };
+            expect_ty(&k, key_ty)?;
+            Ok(mk(ExprKind::In(Box::new(k), Box::new(map_expr)), Ty::Bool))
+        }
         Syn::Ident(name) => {
-            if scope.iter().any(|v| v == name) {
-                return Ok(mk(ExprKind::Var(name.clone()), Ty::Int));
+            if let Some((_, ty)) = scope.iter().find(|(v, _)| v == name) {
+                return Ok(mk(ExprKind::Var(name.clone()), ty.clone()));
+            }
+            if let Some(why) = m.ambiguous(name) {
+                return err(why, n.span);
+            }
+            if let Some((kind, ty)) = m.of_call(name) {
+                return Ok(mk(kind, ty));
             }
             let field = m.field(name);
             let constant = m.constant(name);
@@ -547,11 +896,21 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprErro
                     ),
                     n.span,
                 ),
+                (Some(_), None) if m.errors.iter().any(|e| &e.id == name) => err(
+                    format!(
+                        "`{name}` is both a field and an error of the package; rename one of them"
+                    ),
+                    n.span,
+                ),
                 (Some(f), None) => match &f.kind {
                     potoca_ir::FieldKind::Data { ty } => {
                         Ok(mk(ExprKind::Field(name.clone()), Ty::from_ir(ty)))
                     }
-                    potoca_ir::FieldKind::Mutex => err(
+                    potoca_ir::FieldKind::WaitGroup => err(
+                        format!("`{name}` is a wait group; contracts cannot read its counter"),
+                        n.span,
+                    ),
+                    potoca_ir::FieldKind::Mutex | potoca_ir::FieldKind::RwMutex => err(
                         format!("`{name}` is a mutex; contracts cannot read locks"),
                         n.span,
                     ),
@@ -560,29 +919,28 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprErro
                     ExprKind::Constant(name.clone(), c.value.clone()),
                     Ty::from_ir(&c.ty),
                 )),
-                (None, None) => {
-                    let known: Vec<&str> = m
-                        .state
-                        .fields
-                        .iter()
-                        .filter(|f| matches!(f.kind, potoca_ir::FieldKind::Data { .. }))
-                        .map(|f| f.name.as_str())
-                        .collect();
-                    err(
-                        format!(
-                            "unknown name `{name}`: not a field of {} nor a constant of its package (fields: {})",
-                            m.state.name,
-                            known.join(", ")
-                        ),
-                        n.span,
-                    )
-                }
+                (None, None) if m.errors.iter().any(|e| &e.id == name) => Ok(mk(
+                    ExprKind::Constant(name.clone(), Value::Error(Some(name.clone()))),
+                    Ty::Error,
+                )),
+                (None, None) => err(
+                    format!(
+                        "unknown name `{name}`: not a field of {} nor a constant of its package ({})",
+                        m.state.name,
+                        m.known()
+                    ),
+                    n.span,
+                ),
             }
         }
         Syn::Index(base, idx) => {
             let b = check(base, m, scope)?;
             let i = check(idx, m, scope)?;
-            let Ty::Array(elem, _) = b.ty.clone() else {
+            if let Ty::Map(key, elem, _) = b.ty.clone() {
+                expect_ty(&i, &key)?;
+                return Ok(mk(ExprKind::Index(Box::new(b), Box::new(i)), *elem));
+            }
+            let (Ty::Array(elem, _) | Ty::Slice(elem)) = b.ty.clone() else {
                 return err(
                     format!("cannot index a value of type {}", b.ty.name()),
                     base.span,
@@ -625,13 +983,37 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprErro
                     Ty::Bool
                 }
                 Eq | Ne => {
+                    if matches!(a.ty, Ty::Slice(_) | Ty::Map(..)) {
+                        if !matches!(b.kind, ExprKind::Nil) {
+                            return err(
+                                "slices and maps can only be compared with nil; compare elements with forall",
+                                a.span,
+                            );
+                        }
+                        let is_nil = mk(ExprKind::IsNil(Box::new(a)), Ty::Bool);
+                        return Ok(if *op == Eq {
+                            is_nil
+                        } else {
+                            mk(ExprKind::Unary(UnaryOp::Not, Box::new(is_nil)), Ty::Bool)
+                        });
+                    }
                     if matches!(a.ty, Ty::Array(..)) {
                         return err(
                             "arrays cannot be compared; compare elements with forall",
                             a.span,
                         );
                     }
+                    if matches!(a.ty, Ty::Struct(..)) {
+                        return err("structs cannot be compared; compare their fields", a.span);
+                    }
                     expect_ty(&b, &a.ty)?;
+                    let known = |e: &Expr| matches!(e.kind, ExprKind::Nil | ExprKind::Constant(..));
+                    if a.ty == Ty::Error && !known(&a) && !known(&b) {
+                        return err(
+                            "an error can only be compared with nil or a package-level error: two errors made by the same statement are different in Go but equal in the model",
+                            n.span,
+                        );
+                    }
                     Ty::Bool
                 }
                 And | Or | Implies => {
@@ -649,17 +1031,46 @@ fn check(n: &Node, m: &Module, scope: &mut Vec<String>) -> Result<Expr, ExprErro
             hi,
             body,
         } => {
-            if m.field(var).is_some() || m.constant(var).is_some() || scope.contains(var) {
+            if m.field(var).is_some()
+                || m.of_call(var).is_some()
+                || m.constant(var).is_some()
+                || scope.iter().any(|(v, _)| v == var)
+            {
                 return err(
                     format!("quantifier variable `{var}` shadows an existing name"),
                     n.span,
                 );
             }
             let lo = check(lo, m, scope)?;
+            let Some(hi) = hi else {
+                let Ty::Map(key, ..) = &lo.ty else {
+                    return err(
+                        format!(
+                            "a quantifier ranges over `lo..hi` or the keys of a map, found {}",
+                            lo.ty.name()
+                        ),
+                        lo.span,
+                    );
+                };
+                scope.push((var.clone(), (**key).clone()));
+                let body = check(body, m, scope);
+                scope.pop();
+                let body = body?;
+                expect_ty(&body, &Ty::Bool)?;
+                return Ok(mk(
+                    ExprKind::QuantKeys {
+                        forall: *forall,
+                        var: var.clone(),
+                        map: Box::new(lo),
+                        body: Box::new(body),
+                    },
+                    Ty::Bool,
+                ));
+            };
             let hi = check(hi, m, scope)?;
             expect_ty(&lo, &Ty::Int)?;
             expect_ty(&hi, &Ty::Int)?;
-            scope.push(var.clone());
+            scope.push((var.clone(), Ty::Int));
             let body = check(body, m, scope);
             scope.pop();
             let body = body?;
@@ -698,6 +1109,10 @@ pub enum Val {
     Bool(bool),
     Error(Option<String>),
     Array(Vec<Val>),
+    Str(String),
+    Struct(BTreeMap<String, Val>),
+    List(Option<Vec<Val>>),
+    Map(Option<Vec<(Val, Val)>>),
 }
 
 impl Val {
@@ -707,6 +1122,24 @@ impl Val {
             Value::Bool(b) => Val::Bool(*b),
             Value::Error(e) => Val::Error(e.clone()),
             Value::Array(items) => Val::Array(items.iter().map(Val::from_ir).collect()),
+            Value::String(s) => Val::Str(s.clone()),
+            Value::List(items) => {
+                Val::List(items.as_ref().map(|v| v.iter().map(Val::from_ir).collect()))
+            }
+            Value::Dict(items) => Val::Map(items.as_ref().map(|v| {
+                v.iter()
+                    .map(|(k, v)| (Val::from_ir(k), Val::from_ir(v)))
+                    .collect()
+            })),
+            Value::Slice(_) | Value::Map(_) | Value::Keys(_) => {
+                unreachable!("contracts see the contents of slices and maps")
+            }
+            Value::Struct(fields) => Val::Struct(
+                fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Val::from_ir(v)))
+                    .collect(),
+            ),
         }
     }
 }
@@ -722,13 +1155,37 @@ impl std::fmt::Display for Val {
                 let parts: Vec<String> = items.iter().map(|v| v.to_string()).collect();
                 write!(f, "[{}]", parts.join(", "))
             }
+            Val::Str(s) => write!(f, "{}", potoca_ir::text::quote(s)),
+            Val::List(None) | Val::Map(None) => write!(f, "nil"),
+            Val::Map(Some(items)) => {
+                let parts: Vec<String> = items.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+                write!(f, "{{{}}}", parts.join(", "))
+            }
+            Val::List(Some(items)) => {
+                let parts: Vec<String> = items.iter().map(ToString::to_string).collect();
+                write!(f, "[{}]", parts.join(", "))
+            }
+            Val::Struct(fields) => {
+                let parts: Vec<String> = fields.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+                write!(f, "{{{}}}", parts.join(", "))
+            }
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
-#[error("{0}")]
-pub struct EvalError(pub String);
+pub enum EvalError {
+    /// The expression has no value in this state: an index is out of range.
+    #[error("{0}")]
+    NoValue(String),
+    /// It could not be evaluated, which says nothing about the state.
+    #[error("{0}")]
+    Limit(String),
+}
+
+fn overflow() -> EvalError {
+    EvalError::Limit("integer overflow in contract expression".into())
+}
 
 /// Upper bound on quantifier iterations, to keep evaluation total and cheap.
 const MAX_QUANT_RANGE: i128 = 100_000;
@@ -739,49 +1196,204 @@ pub fn eval(e: &Expr, state: &BTreeMap<String, Value>) -> Result<Val, EvalError>
     eval_in(e, state, &mut env)
 }
 
+/// Where [`eval`] finds the value of a name of the call. Field names are
+/// identifiers, so nothing collides.
+fn slot(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Param(p) => Some(format!("param {p}")),
+        ExprKind::Result(_, i) => Some(format!("result {i}")),
+        ExprKind::Old(_) => Some(format!("old {}", e.span.0)),
+        _ => None,
+    }
+}
+
+/// One finished call.
+pub struct CallFacts<'a> {
+    pub args: Vec<(String, Value)>,
+    pub before: &'a BTreeMap<String, Value>,
+    pub after: &'a BTreeMap<String, Value>,
+    pub results: Vec<Value>,
+}
+
+/// The state to evaluate a `requires` expression in.
+pub fn before_call(
+    state: &BTreeMap<String, Value>,
+    args: impl IntoIterator<Item = (String, Value)>,
+) -> BTreeMap<String, Value> {
+    let mut st = state.clone();
+    st.extend(args.into_iter().map(|(p, v)| (format!("param {p}"), v)));
+    st
+}
+
+/// The state to evaluate the `ensures` expression `e` in. An `old` that is
+/// undefined has no value there, which is an error only if it is used.
+pub fn after_call(e: &Expr, call: &CallFacts) -> BTreeMap<String, Value> {
+    let before = before_call(call.before, call.args.iter().cloned());
+    let mut st = before_call(call.after, call.args.iter().cloned());
+    for (i, v) in call.results.iter().enumerate() {
+        st.insert(format!("result {i}"), v.clone());
+    }
+    for o in olds(e) {
+        let ExprKind::Old(x) = &o.kind else { continue };
+        let v = match eval(x, &before) {
+            Ok(Val::Int(i)) => Value::Int(i),
+            Ok(Val::Bool(b)) => Value::Bool(b),
+            Ok(Val::Str(s)) => Value::String(s),
+            Ok(Val::Error(e)) => Value::Error(e),
+            _ => continue,
+        };
+        st.extend(slot(o).map(|k| (k, v)));
+    }
+    st
+}
+
+fn children(e: &Expr) -> Vec<&Expr> {
+    match &e.kind {
+        ExprKind::Index(a, b)
+        | ExprKind::Binary(_, a, b)
+        | ExprKind::In(a, b)
+        | ExprKind::QuantKeys {
+            map: a, body: b, ..
+        } => vec![a, b],
+        ExprKind::Unary(_, x)
+        | ExprKind::Member(x, _)
+        | ExprKind::Len(x)
+        | ExprKind::IsNil(x)
+        | ExprKind::Old(x) => vec![x],
+        ExprKind::Quant { lo, hi, body, .. } => vec![lo, hi, body],
+        ExprKind::Int(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Nil
+        | ExprKind::Field(_)
+        | ExprKind::Constant(..)
+        | ExprKind::Var(_)
+        | ExprKind::Param(_)
+        | ExprKind::Result(..) => vec![],
+    }
+}
+
+/// The `old` expressions in `e`, in source order. They do not nest.
+pub fn olds(e: &Expr) -> Vec<&Expr> {
+    if matches!(e.kind, ExprKind::Old(_)) {
+        return vec![e];
+    }
+    children(e).into_iter().flat_map(olds).collect()
+}
+
+/// The names `e` depends on, as [`eval`] looks them up, with their types.
+/// `old(..)` is one name.
+pub fn inputs(e: &Expr) -> Vec<(String, &Ty)> {
+    let mut out: Vec<(String, &Ty)> = match &e.kind {
+        ExprKind::Field(f) => vec![(f.clone(), &e.ty)],
+        _ => match slot(e) {
+            Some(k) => vec![(k, &e.ty)],
+            None => children(e).into_iter().flat_map(inputs).collect(),
+        },
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    out.retain(|(k, _)| seen.insert(k.clone()));
+    out
+}
+
 fn eval_in(
     e: &Expr,
     st: &BTreeMap<String, Value>,
-    env: &mut BTreeMap<String, i128>,
+    env: &mut BTreeMap<String, Val>,
 ) -> Result<Val, EvalError> {
     let int = |v: Val| match v {
         Val::Int(i) => Ok(i),
-        other => Err(EvalError(format!("expected int, got {other}"))),
+        other => Err(EvalError::Limit(format!("expected int, got {other}"))),
     };
     let boolean = |v: Val| match v {
         Val::Bool(b) => Ok(b),
-        other => Err(EvalError(format!("expected bool, got {other}"))),
+        other => Err(EvalError::Limit(format!("expected bool, got {other}"))),
     };
     match &e.kind {
+        ExprKind::Param(_) | ExprKind::Result(..) | ExprKind::Old(_) => {
+            let v = slot(e).and_then(|k| st.get(&k));
+            v.map(Val::from_ir)
+                .ok_or_else(|| EvalError::NoValue(format!("{} has no value", render(e))))
+        }
         ExprKind::Int(i) => Ok(Val::Int(*i)),
         ExprKind::Bool(b) => Ok(Val::Bool(*b)),
+        ExprKind::Str(s) => Ok(Val::Str(s.clone())),
         ExprKind::Nil => Ok(Val::Error(None)),
+        ExprKind::Len(x) => match eval_in(x, st, env)? {
+            Val::List(items) => Ok(Val::Int(items.map_or(0, |v| v.len() as i128))),
+            Val::Map(items) => Ok(Val::Int(items.map_or(0, |v| v.len() as i128))),
+            other => Err(EvalError::Limit(format!("{other} has no length"))),
+        },
+        ExprKind::IsNil(x) => match eval_in(x, st, env)? {
+            Val::List(items) => Ok(Val::Bool(items.is_none())),
+            Val::Map(items) => Ok(Val::Bool(items.is_none())),
+            other => Err(EvalError::Limit(format!("{other} is not a slice or map"))),
+        },
+        ExprKind::In(k, m) => {
+            let k = eval_in(k, st, env)?;
+            let keys = map_keys(eval_in(m, st, env)?)?;
+            Ok(Val::Bool(keys.contains(&k)))
+        }
+        ExprKind::QuantKeys {
+            forall,
+            var,
+            map,
+            body,
+        } => {
+            // Keys have no order, so the body needs a value for all of them.
+            let keys = map_keys(eval_in(map, st, env)?)?;
+            let mut result = *forall;
+            for k in keys {
+                env.insert(var.clone(), k);
+                let b = eval_in(body, st, env).and_then(boolean);
+                env.remove(var);
+                if b? != *forall {
+                    result = !*forall;
+                }
+            }
+            Ok(Val::Bool(result))
+        }
+        ExprKind::Member(b, name) => match eval_in(b, st, env)? {
+            Val::Struct(mut fields) => fields
+                .remove(name)
+                .ok_or_else(|| EvalError::Limit(format!("no field {name}"))),
+            other => Err(EvalError::Limit(format!("{other} has no fields"))),
+        },
         ExprKind::Field(f) => st
             .get(f)
             .map(Val::from_ir)
-            .ok_or_else(|| EvalError(format!("state has no field {f}"))),
+            .ok_or_else(|| EvalError::Limit(format!("state has no field {f}"))),
         ExprKind::Constant(_, v) => Ok(Val::from_ir(v)),
         ExprKind::Var(v) => env
             .get(v)
-            .map(|i| Val::Int(*i))
-            .ok_or_else(|| EvalError(format!("unbound variable {v}"))),
+            .cloned()
+            .ok_or_else(|| EvalError::Limit(format!("unbound variable {v}"))),
         ExprKind::Index(b, i) => {
             let base = eval_in(b, st, env)?;
+            if let (Val::Map(items), Ty::Map(_, _, zero)) = (&base, &b.ty) {
+                let k = eval_in(i, st, env)?;
+                let hit = items.iter().flatten().find(|(x, _)| *x == k);
+                return Ok(hit.map_or_else(|| Val::from_ir(zero), |(_, v)| v.clone()));
+            }
             let idx = int(eval_in(i, st, env)?)?;
             match base {
-                Val::Array(items) => usize::try_from(idx)
+                Val::Array(items) | Val::List(Some(items)) => usize::try_from(idx)
                     .ok()
                     .and_then(|k| items.get(k).cloned())
                     .ok_or_else(|| {
-                        EvalError(format!(
+                        EvalError::NoValue(format!(
                             "index {idx} is out of bounds (length {})",
                             items.len()
                         ))
                     }),
-                other => Err(EvalError(format!("cannot index {other}"))),
+                other => Err(EvalError::Limit(format!("cannot index {other}"))),
             }
         }
-        ExprKind::Unary(UnaryOp::Neg, x) => Ok(Val::Int(-int(eval_in(x, st, env)?)?)),
+        ExprKind::Unary(UnaryOp::Neg, x) => {
+            let v = int(eval_in(x, st, env)?)?;
+            let negated = v.checked_neg().ok_or_else(overflow)?;
+            Ok(Val::Int(negated))
+        }
         ExprKind::Unary(UnaryOp::Not, x) => Ok(Val::Bool(!boolean(eval_in(x, st, env)?)?)),
         ExprKind::Binary(op, l, r) => {
             use BinaryOp::*;
@@ -803,7 +1415,7 @@ fn eval_in(
                 _ => {
                     let a = int(eval_in(l, st, env)?)?;
                     let b = int(eval_in(r, st, env)?)?;
-                    let ovf = || EvalError("integer overflow in contract expression".into());
+                    let ovf = overflow;
                     Ok(match op {
                         Add => Val::Int(a.checked_add(b).ok_or_else(ovf)?),
                         Sub => Val::Int(a.checked_sub(b).ok_or_else(ovf)?),
@@ -828,15 +1440,15 @@ fn eval_in(
         } => {
             let lo = int(eval_in(lo, st, env)?)?;
             let hi = int(eval_in(hi, st, env)?)?;
-            if hi - lo > MAX_QUANT_RANGE {
-                return Err(EvalError(format!(
+            if hi.checked_sub(lo).is_none_or(|n| n > MAX_QUANT_RANGE) {
+                return Err(EvalError::Limit(format!(
                     "quantifier range {lo}..{hi} is too large"
                 )));
             }
-            let saved = env.get(var).copied();
+            let saved = env.get(var).cloned();
             let mut result = *forall;
             for i in lo..=hi {
-                env.insert(var.clone(), i);
+                env.insert(var.clone(), Val::Int(i));
                 let b = boolean(eval_in(body, st, env)?)?;
                 if *forall && !b {
                     result = false;
@@ -856,14 +1468,42 @@ fn eval_in(
     }
 }
 
+fn map_keys(v: Val) -> Result<Vec<Val>, EvalError> {
+    match v {
+        Val::Map(items) => Ok(items.into_iter().flatten().map(|(k, _)| k).collect()),
+        other => Err(EvalError::Limit(format!("{other} is not a map"))),
+    }
+}
+
 /// Render a typed expression back to contract syntax (fully parenthesised
 /// where precedence could be ambiguous).
 pub fn render(e: &Expr) -> String {
     match &e.kind {
         ExprKind::Int(i) => i.to_string(),
         ExprKind::Bool(b) => b.to_string(),
+        ExprKind::Str(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
         ExprKind::Nil => "nil".into(),
-        ExprKind::Field(f) | ExprKind::Constant(f, _) | ExprKind::Var(f) => f.clone(),
+        ExprKind::Member(b, name) => format!("{}.{name}", render(b)),
+        ExprKind::Len(x) => format!("len({})", render(x)),
+        ExprKind::IsNil(x) => format!("({} == nil)", render(x)),
+        ExprKind::In(k, m) => format!("({} in {})", render(k), render(m)),
+        ExprKind::QuantKeys {
+            forall,
+            var,
+            map,
+            body,
+        } => format!(
+            "({} {var} in {}: {})",
+            if *forall { "forall" } else { "exists" },
+            render(map),
+            render(body)
+        ),
+        ExprKind::Field(f)
+        | ExprKind::Constant(f, _)
+        | ExprKind::Var(f)
+        | ExprKind::Param(f)
+        | ExprKind::Result(f, _) => f.clone(),
+        ExprKind::Old(x) => format!("old({})", pretty(x)),
         ExprKind::Index(b, i) => format!("{}[{}]", render(b), render(i)),
         ExprKind::Unary(UnaryOp::Neg, x) => format!("-{}", render(x)),
         ExprKind::Unary(UnaryOp::Not, x) => format!("!{}", render(x)),
@@ -906,6 +1546,7 @@ pub fn pretty(e: &Expr) -> String {
                 // Left-associative except `=>`; comparisons do not chain.
                 let (lp, rp) = match op {
                     BinaryOp::Implies => (p + 1, p),
+                    _ if p == 4 => (p + 1, p + 1),
                     _ => (p, p + 1),
                 };
                 let s = format!("{} {} {}", go(l, lp, false), op.symbol(), go(r, rp, true));
@@ -914,11 +1555,23 @@ pub fn pretty(e: &Expr) -> String {
                 if needs { format!("({s})") } else { s }
             }
             ExprKind::Unary(UnaryOp::Neg, x) => format!("-{}", go(x, 7, false)),
+            ExprKind::Unary(UnaryOp::Not, x) if matches!(x.kind, ExprKind::IsNil(_)) => {
+                let s = go(x, 0, false).replace(" == nil", " != nil");
+                if parent > 4 { format!("({s})") } else { s }
+            }
             ExprKind::Unary(UnaryOp::Not, x) => format!("!{}", go(x, 7, false)),
             ExprKind::Index(b, i) => format!("{}[{}]", go(b, 8, false), go(i, 0, false)),
-            ExprKind::Quant { .. } => {
-                format!("({})", render(e).trim_matches(|c| c == '(' || c == ')'))
+            ExprKind::Member(b, name) => format!("{}.{name}", go(b, 8, false)),
+            ExprKind::Len(x) => format!("len({})", go(x, 0, false)),
+            ExprKind::IsNil(x) => {
+                let s = format!("{} == nil", go(x, 4, false));
+                if parent > 4 { format!("({s})") } else { s }
             }
+            ExprKind::In(k, m) => {
+                let s = format!("{} in {}", go(k, 5, false), go(m, 5, false));
+                if parent > 4 { format!("({s})") } else { s }
+            }
+            ExprKind::Quant { .. } | ExprKind::QuantKeys { .. } => render(e),
             _ => render(e),
         }
     }
@@ -929,8 +1582,14 @@ pub fn pretty(e: &Expr) -> String {
 /// indexed elements and arithmetic terms.
 pub fn interesting_terms(e: &Expr, out: &mut Vec<Expr>) {
     match &e.kind {
-        ExprKind::Field(_) | ExprKind::Index(..) => {
-            if !out.iter().any(|x| render(x) == render(e)) {
+        ExprKind::Field(_)
+        | ExprKind::Index(..)
+        | ExprKind::Member(..)
+        | ExprKind::Len(_)
+        | ExprKind::Param(_)
+        | ExprKind::Result(..)
+        | ExprKind::Old(_) => {
+            if !out.iter().any(|x| same(x, e)) {
                 out.push(e.clone());
             }
         }
@@ -940,7 +1599,7 @@ pub fn interesting_terms(e: &Expr, out: &mut Vec<Expr>) {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem
             ) {
                 // Show the whole arithmetic term once, then its atoms.
-                if !out.iter().any(|x| render(x) == render(e)) {
+                if !out.iter().any(|x| same(x, e)) {
                     out.push(e.clone());
                 }
                 atoms(e, out);
@@ -949,15 +1608,31 @@ pub fn interesting_terms(e: &Expr, out: &mut Vec<Expr>) {
             interesting_terms(l, out);
             interesting_terms(r, out);
         }
-        ExprKind::Unary(_, x) => interesting_terms(x, out),
+        ExprKind::Unary(_, x) | ExprKind::IsNil(x) => interesting_terms(x, out),
+        ExprKind::In(k, m) => {
+            interesting_terms(k, out);
+            interesting_terms(m, out);
+        }
+        ExprKind::QuantKeys { map, .. } => interesting_terms(map, out),
         _ => {}
     }
 }
 
+/// Written the same and, since a parameter can hide a field, the same thing.
+fn same(a: &Expr, b: &Expr) -> bool {
+    std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind) && render(a) == render(b)
+}
+
 fn atoms(e: &Expr, out: &mut Vec<Expr>) {
     match &e.kind {
-        ExprKind::Field(_) | ExprKind::Index(..) => {
-            if !out.iter().any(|x| render(x) == render(e)) {
+        ExprKind::Field(_)
+        | ExprKind::Index(..)
+        | ExprKind::Member(..)
+        | ExprKind::Len(_)
+        | ExprKind::Param(_)
+        | ExprKind::Result(..)
+        | ExprKind::Old(_) => {
+            if !out.iter().any(|x| same(x, e)) {
                 out.push(e.clone());
             }
         }
@@ -975,32 +1650,26 @@ fn atoms(e: &Expr, out: &mut Vec<Expr>) {
 pub fn has_free_vars(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Var(_) => true,
-        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => has_free_vars(a) || has_free_vars(b),
-        ExprKind::Unary(_, x) => has_free_vars(x),
-        ExprKind::Quant { .. } => false,
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) | ExprKind::In(a, b) => {
+            has_free_vars(a) || has_free_vars(b)
+        }
+        ExprKind::Unary(_, x) | ExprKind::Member(x, _) | ExprKind::Len(x) | ExprKind::IsNil(x) => {
+            has_free_vars(x)
+        }
+        ExprKind::Quant { .. } | ExprKind::QuantKeys { .. } => false,
         _ => false,
     }
 }
 
 /// Fields referenced by the expression.
 pub fn fields(e: &Expr, out: &mut Vec<String>) {
-    match &e.kind {
-        ExprKind::Field(f) => {
-            if !out.contains(f) {
-                out.push(f.clone());
-            }
-        }
-        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
-            fields(a, out);
-            fields(b, out);
-        }
-        ExprKind::Unary(_, x) => fields(x, out),
-        ExprKind::Quant { lo, hi, body, .. } => {
-            fields(lo, out);
-            fields(hi, out);
-            fields(body, out);
-        }
-        _ => {}
+    if let ExprKind::Field(f) = &e.kind
+        && !out.contains(f)
+    {
+        out.push(f.clone());
+    }
+    for x in children(e) {
+        fields(x, out);
     }
 }
 
@@ -1021,6 +1690,7 @@ mod tests {
         let f = |name: &str, ty: Type| Field {
             name: name.into(),
             kind: FieldKind::Data { ty },
+            atomic: false,
             span: Span::default(),
         };
         Module {
@@ -1046,6 +1716,7 @@ mod tests {
                     Field {
                         name: "mu".into(),
                         kind: FieldKind::Mutex,
+                        atomic: false,
                         span: Span::default(),
                     },
                 ],
@@ -1077,6 +1748,227 @@ mod tests {
 
     fn ev(src: &str) -> Val {
         eval(&compile(src, &module()).unwrap(), &state()).unwrap()
+    }
+
+    #[test]
+    fn slices_have_a_length_and_can_be_nil() {
+        let mut m = module();
+        m.state.fields.push(Field {
+            name: "Jobs".into(),
+            kind: FieldKind::Data {
+                ty: Type::Slice {
+                    elem: Box::new(int()),
+                },
+            },
+            atomic: false,
+            span: Span::default(),
+        });
+        let with = |v: Option<Vec<i128>>| {
+            let mut st = state();
+            let items = v.map(|v| v.into_iter().map(Value::Int).collect());
+            st.insert("Jobs".into(), Value::List(items));
+            st
+        };
+        let ev = |src: &str, st: &BTreeMap<String, Value>| eval(&compile(src, &m).unwrap(), st);
+        let (nil, some) = (with(None), with(Some(vec![4, 5])));
+        assert_eq!(ev("Jobs == nil", &nil), Ok(Val::Bool(true)));
+        assert_eq!(ev("len(Jobs)", &nil), Ok(Val::Int(0)));
+        assert_eq!(ev("Jobs == nil", &with(Some(vec![]))), Ok(Val::Bool(false)));
+        assert_eq!(
+            ev("forall i in 0..len(Jobs) - 1: Jobs[i] > 3", &some),
+            Ok(Val::Bool(true))
+        );
+        assert!(ev("Jobs[2] == 0", &some).is_err());
+        assert_eq!(ev("len(Seats)", &some), Ok(Val::Int(3)));
+        for src in [
+            "Jobs != nil",
+            "Open && Jobs == nil",
+            "!(Jobs != nil)",
+            "len(Jobs) + 1",
+        ] {
+            let e = compile(src, &m).unwrap();
+            assert_eq!(pretty(&compile(&pretty(&e), &m).unwrap()), pretty(&e));
+            assert_eq!(
+                ev(&pretty(&e), &some),
+                ev(src, &some),
+                "{src} printed as {}",
+                pretty(&e)
+            );
+        }
+        for bad in ["Jobs == Jobs", "len(Sold)", "Jobs", "len Jobs"] {
+            let r = compile(bad, &m);
+            assert!(r.is_err() || r.unwrap().ty != Ty::Bool, "{bad}");
+        }
+    }
+
+    #[test]
+    fn maps_have_keys() {
+        let mut m = module();
+        let text = || Box::new(Type::String { name: None });
+        for (name, elem) in [("Stock", int()), ("Limits", int())] {
+            m.state.fields.push(Field {
+                name: name.into(),
+                kind: FieldKind::Data {
+                    ty: Type::Map {
+                        key: text(),
+                        elem: Box::new(elem),
+                    },
+                },
+                atomic: false,
+                span: Span::default(),
+            });
+        }
+        let entry = |k: &str, v| (Value::String(k.into()), Value::Int(v));
+        let mut st = state();
+        st.insert(
+            "Stock".into(),
+            Value::dict(vec![entry("a", 3), entry("b", 4)]),
+        );
+        st.insert("Limits".into(), Value::Dict(None));
+        let ev = |src: &str| eval(&compile(src, &m).unwrap(), &st);
+        assert_eq!(ev("len(Stock)"), Ok(Val::Int(2)));
+        for holds in [
+            "\"a\" in Stock && !(\"c\" in Stock)",
+            "Stock[\"c\"] == 0",
+            "Limits == nil && Stock != nil && len(Limits) == 0",
+            "forall k in Stock: Stock[k] > 2",
+            "exists k in Stock: k == \"b\" && Stock[k] == 4",
+            "forall k in Limits: false",
+            "forall k in Stock: exists j in Stock: j != k",
+            "(\"a\" in Stock) == true",
+        ] {
+            let e = compile(holds, &m).unwrap();
+            assert_eq!(eval(&e, &st), Ok(Val::Bool(true)), "{holds}");
+            let again = compile(&pretty(&e), &m).unwrap();
+            assert_eq!(eval(&again, &st), Ok(Val::Bool(true)), "{}", pretty(&e));
+        }
+        for bad in [
+            "1 in Stock",
+            "\"a\" in Seats",
+            "Stock[1] == 0",
+            "Stock == Limits",
+            "forall k in Seats: true",
+            "forall k in Stock: k > 0",
+            "\"a\" in Stock in Stock",
+        ] {
+            assert!(compile(bad, &m).is_err(), "{bad}");
+        }
+        let mut used = Vec::new();
+        let e = compile("(\"a\" in Stock) => forall k in Limits: true", &m).unwrap();
+        fields(&e, &mut used);
+        assert_eq!(used, ["Stock", "Limits"]);
+    }
+
+    fn call(src: &str, results: &[Type]) -> Result<Expr, ExprError> {
+        let m = module();
+        let params = [("Sold", int()), ("on", Type::Bool)].map(|(name, ty)| Param {
+            name: name.into(),
+            ty,
+        });
+        compile_in(src, &Names::ensures(&m, &params, results))
+    }
+
+    #[test]
+    fn postconditions_see_the_call() {
+        let before = state();
+        let mut after = before.clone();
+        after.insert("Sold".into(), Value::Int(9));
+        let holds = |src: &str| {
+            let e = call(src, &[int(), Type::Error]).unwrap_or_else(|e| panic!("{src}: {e}"));
+            let facts = CallFacts {
+                args: vec![
+                    ("Sold".into(), Value::Int(-4)),
+                    ("on".into(), Value::Bool(true)),
+                ],
+                before: &before,
+                after: &after,
+                results: vec![Value::Int(7), Value::Error(None)],
+            };
+            eval(&e, &after_call(&e, &facts))
+        };
+        let Value::Int(sold) = before["Sold"] else {
+            unreachable!()
+        };
+        for src in [
+            "Sold == -4 && on".to_string(),
+            "self.Sold == 9".into(),
+            format!(
+                "old(self.Sold) == {sold} && old(self.Sold + Sold) == {}",
+                sold - 4
+            ),
+            "result0 == 7 && result1 == nil".into(),
+            "on || old(Seats[99]) == 0".into(),
+        ] {
+            assert_eq!(holds(&src), Ok(Val::Bool(true)), "{src}");
+        }
+        // No value is not a pass.
+        assert!(holds("old(Seats[99]) == 0 || on").is_err());
+    }
+
+    #[test]
+    fn postconditions_reject_what_they_cannot_mean() {
+        for (src, why) in [
+            ("result == 1", "unknown name"),
+            ("result2 == 1", "unknown name"),
+            ("old(Sold) == 1", "needs a field"),
+            ("old(result0) == 1", "unknown name"),
+            ("old(Seats) == 1", "take `old` of its parts"),
+            ("old(old(self.Sold)) == 1", "only be used in `ensures`"),
+            ("forall i in 0..1: old(Seats[i]) == 0", "quantifier"),
+            ("forall on in 0..1: on == 0", "shadows"),
+            ("result1 == result1", "only be compared with nil"),
+            ("self.Nope == 1", "Nope"),
+        ] {
+            let e = call(src, &[int(), Type::Error]).unwrap_err();
+            assert!(e.message.contains(why), "{src}: {e}");
+        }
+        assert!(call("result == 1", &[int()]).is_ok());
+        let m = module();
+        assert!(compile("old(Sold) == 1", &m).is_err());
+        assert!(compile_in("old(self.Sold) == 1", &Names::requires(&m, &[])).is_err());
+    }
+
+    #[test]
+    fn strings_and_struct_fields() {
+        let string = Type::String { name: None };
+        let mut m = module();
+        m.state.fields.push(Field {
+            name: "Quota".into(),
+            kind: FieldKind::Data {
+                ty: Type::Struct {
+                    name: "Quota".into(),
+                    fields: vec![potoca_ir::StructField {
+                        name: "Tier".into(),
+                        ty: string,
+                    }],
+                },
+            },
+            atomic: false,
+            span: Span::default(),
+        });
+        let mut st = state();
+        st.insert(
+            "Quota".into(),
+            Value::Struct(BTreeMap::from([(
+                "Tier".to_string(),
+                Value::String("a\"é".into()),
+            )])),
+        );
+        let src = r#"Quota.Tier == "a\"é""#;
+        let e = compile(src, &m).unwrap();
+        assert_eq!(eval(&e, &st).unwrap(), Val::Bool(true));
+        assert_eq!(pretty(&e), src);
+        for bad in [
+            "Quota.Nope == \"a\"",
+            "Quota == Quota",
+            "Quota.Tier < \"a\"",
+            "Quota.Tier == 1",
+            "Quota.Tier == nil",
+            "Sold.Tier == \"a\"",
+            "Quota.Tier == \"a",
+        ] {
+            assert!(compile(bad, &m).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -1280,6 +2172,61 @@ mod tests {
                 prop_assert_eq!(q, Val::Int(a / d));
                 prop_assert_eq!(r, Val::Int(a % d));
             }
+        }
+    }
+
+    #[test]
+    fn names_with_two_meanings_are_errors() {
+        let mut m = module();
+        let param = |name: &str, ty| Param {
+            name: name.into(),
+            ty,
+        };
+        let params = [param("result", int()), param("result1", int())];
+        let with = |results: &[Type], src: &str| {
+            compile_in(src, &Names::ensures(&m, &params, results)).map(|_| ())
+        };
+        for (results, src) in [
+            (&[int()][..], "result == 1"),
+            (&[int(), int()], "result1 == 1"),
+        ] {
+            let e = with(results, src).unwrap_err();
+            assert!(e.message.contains("both a parameter"), "{e:?}");
+        }
+        assert!(with(&[], "result == Sold").is_ok());
+        assert!(with(&[int()], "result1 == Sold").is_ok());
+
+        let params = [param("self", int())];
+        let e = compile_in("self.Sold == 1", &Names::ensures(&m, &params, &[])).unwrap_err();
+        assert!(e.message.contains("both a parameter"), "{e:?}");
+
+        m.errors.push(potoca_ir::ErrorDecl {
+            id: "Sold".into(),
+            message: None,
+            span: Span::default(),
+        });
+        assert!(compile("Sold == 1", &m).is_err());
+    }
+
+    #[test]
+    fn evaluation_is_total() {
+        let m = module();
+        let mut st = BTreeMap::new();
+        let seats = [4, 5, 6].map(Value::Int).to_vec();
+        st.insert("Seats".to_string(), Value::Array(seats));
+        let run = |src: &str| eval(&compile(src, &m).unwrap(), &st);
+        // What comes after the value that decides is not needed.
+        assert_eq!(run("exists i in 0..9: Seats[i] == 6"), Ok(Val::Bool(true)));
+        assert_eq!(run("forall i in 0..9: Seats[i] == 4"), Ok(Val::Bool(false)));
+        let undefined = |r| matches!(r, Err(EvalError::NoValue(_)));
+        assert!(undefined(run("exists i in 0..9: Seats[i] == 7")));
+        assert!(undefined(run("exists i in -1..2: Seats[i] == 4")));
+        let max = i128::MAX;
+        for src in [
+            format!("forall i in -{max}..{max}: Seats[0] == i"),
+            format!("Seats[0] == -(-{max} - 1)"),
+        ] {
+            assert!(matches!(run(&src), Err(EvalError::Limit(_))), "{src}");
         }
     }
 }

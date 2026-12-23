@@ -1,0 +1,2424 @@
+{
+  "protocol_version": 2,
+  "language": "go",
+  "package": "github.com/lucaswilliameufrasio/potoca/examples/subset/values/buggy",
+  "package_name": "buggy",
+  "package_dir": "values/buggy",
+  "source_hash": "sha256:c83f605ef10c78dae800d445231be238b7ba25467c0e60e95a883e6d03a5ab30",
+  "state": {
+    "name": "Desk",
+    "fields": [
+      {
+        "name": "mu",
+        "field_kind": "mutex",
+        "span": {
+          "file": "values/buggy/desk.go",
+          "line": 31,
+          "column": 2
+        }
+      },
+      {
+        "name": "Status",
+        "field_kind": "data",
+        "ty": {
+          "kind": "string"
+        },
+        "span": {
+          "file": "values/buggy/desk.go",
+          "line": 32,
+          "column": 2
+        }
+      },
+      {
+        "name": "Quota",
+        "field_kind": "data",
+        "ty": {
+          "fields": [
+            {
+              "name": "Tier",
+              "ty": {
+                "kind": "string"
+              }
+            },
+            {
+              "name": "Max",
+              "ty": {
+                "bits": 64,
+                "kind": "int",
+                "signed": true
+              }
+            },
+            {
+              "name": "Used",
+              "ty": {
+                "bits": 64,
+                "kind": "int",
+                "signed": true
+              }
+            }
+          ],
+          "kind": "struct",
+          "name": "Quota"
+        },
+        "span": {
+          "file": "values/buggy/desk.go",
+          "line": 33,
+          "column": 2
+        }
+      },
+      {
+        "name": "Rejected",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "values/buggy/desk.go",
+          "line": 34,
+          "column": 2
+        }
+      },
+      {
+        "name": "Sold",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "values/buggy/desk.go",
+          "line": 36,
+          "column": 2
+        }
+      }
+    ],
+    "span": {
+      "file": "values/buggy/desk.go",
+      "line": 30,
+      "column": 6
+    }
+  },
+  "procedures": [
+    {
+      "name": "Place",
+      "params": [
+        {
+          "name": "n",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "results": [
+        {
+          "kind": "error"
+        }
+      ],
+      "locals": [
+        {
+          "id": "l0",
+          "name": "",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "l1",
+          "name": "q",
+          "ty": {
+            "fields": [
+              {
+                "name": "Tier",
+                "ty": {
+                  "kind": "string"
+                }
+              },
+              {
+                "name": "Max",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              },
+              {
+                "name": "Used",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Quota"
+          }
+        }
+      ],
+      "registers": [
+        {
+          "id": "t4",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t5",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t6",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t14",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t15",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t9",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t10",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t12",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t7",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "c1_t1",
+          "ty": {
+            "kind": "string"
+          }
+        },
+        {
+          "id": "c1_t2",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "c1_t3",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "c1_t10",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "c1_t12",
+          "ty": {
+            "fields": [
+              {
+                "name": "Tier",
+                "ty": {
+                  "kind": "string"
+                }
+              },
+              {
+                "name": "Max",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              },
+              {
+                "name": "Used",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Quota"
+          }
+        },
+        {
+          "id": "c1_t13",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c1_t14",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "c1_t17",
+          "ty": {
+            "kind": "string"
+          }
+        },
+        {
+          "id": "c1_t18",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "c1_t27",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "c1_t30",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c1_t31",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c1_t34",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c1_t35",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c1_t12_0",
+          "ty": {
+            "kind": "string"
+          }
+        },
+        {
+          "id": "c1_t12_1",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c1_t12_2",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c2_t2",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c2_t4",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c2_t5",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 40,
+                "column": 29
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": null
+                }
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 41,
+                "column": 11
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "defer_unlock",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 42,
+                "column": 2
+              }
+            },
+            {
+              "dst": "c1_t1",
+              "op": "load",
+              "place": {
+                "field": "Status",
+                "place": "field"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 51,
+                "column": 7,
+                "call": 1
+              }
+            },
+            {
+              "dst": "c1_t2",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 51,
+                "column": 14,
+                "call": 1
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "c1_t1"
+                },
+                "op": "ne",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "kind": "string"
+                  },
+                  "value": {
+                    "kind": "string",
+                    "value": "open"
+                  }
+                },
+                "ty": {
+                  "kind": "string"
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "c1_t2"
+            },
+            "else_target": {
+              "block": 6,
+              "moves": []
+            },
+            "span": {
+              "file": "values/buggy/desk.go",
+              "line": 51,
+              "column": 14,
+              "call": 1
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 5,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [
+            {
+              "dst": "t7",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 44,
+                "column": 14
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "values/buggy/desk.go",
+              "line": 44,
+              "column": 14
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t7"
+              }
+            ]
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "dst": "t9",
+              "op": "load",
+              "place": {
+                "field": "Rejected",
+                "place": "field"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 45,
+                "column": 5
+              }
+            },
+            {
+              "dst": "t10",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 45,
+                "column": 3
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t9"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Rejected",
+                "place": "field"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 45,
+                "column": 5
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t10"
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "values/buggy/desk.go",
+              "line": 45,
+              "column": 5
+            },
+            "target": {
+              "block": 3,
+              "moves": []
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 3,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 47,
+                "column": 2
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t4"
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 47,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t12",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 47,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "values/buggy/desk.go",
+              "line": 47,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t12"
+              }
+            ]
+          }
+        },
+        {
+          "id": 4,
+          "instrs": [
+            {
+              "dst": "t14",
+              "op": "load",
+              "place": {
+                "field": "Rejected",
+                "place": "field"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 44,
+                "column": 35
+              }
+            },
+            {
+              "dst": "t15",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 44,
+                "column": 44
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t14"
+                },
+                "op": "lt",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "2"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t15"
+            },
+            "else_target": {
+              "block": 3,
+              "moves": []
+            },
+            "span": {
+              "file": "values/buggy/desk.go",
+              "line": 44,
+              "column": 44
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 2,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 5,
+          "instrs": [
+            {
+              "dst": "c1_t3",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 52,
+                "column": 40,
+                "call": 1
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": "ErrClosed"
+                }
+              }
+            },
+            {
+              "dst": "c1_t10",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 52,
+                "column": 20,
+                "call": 1
+              },
+              "value": {
+                "expr": "error_wrap",
+                "id": "fmt.Errorf@values/buggy/desk.go:52:20",
+                "inner": {
+                  "expr": "reg",
+                  "id": "c1_t3"
+                }
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "values/buggy/desk.go",
+              "line": 52,
+              "column": 3,
+              "call": 1
+            },
+            "target": {
+              "block": 9,
+              "moves": [
+                {
+                  "dst": "t4",
+                  "value": {
+                    "expr": "reg",
+                    "id": "c1_t10"
+                  }
+                }
+              ]
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 6,
+          "instrs": [
+            {
+              "dst": "c1_t12_0",
+              "op": "load",
+              "place": {
+                "field": "Quota",
+                "path": [
+                  {
+                    "name": "Tier",
+                    "step": "field"
+                  }
+                ],
+                "place": "path"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 54,
+                "column": 7,
+                "call": 1
+              }
+            },
+            {
+              "dst": "c1_t12_1",
+              "op": "load",
+              "place": {
+                "field": "Quota",
+                "path": [
+                  {
+                    "name": "Max",
+                    "step": "field"
+                  }
+                ],
+                "place": "path"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 54,
+                "column": 7,
+                "call": 1
+              }
+            },
+            {
+              "dst": "c1_t12_2",
+              "op": "load",
+              "place": {
+                "field": "Quota",
+                "path": [
+                  {
+                    "name": "Used",
+                    "step": "field"
+                  }
+                ],
+                "place": "path"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 54,
+                "column": 7,
+                "call": 1
+              }
+            },
+            {
+              "dst": "c1_t12",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 54,
+                "column": 7,
+                "call": 1
+              },
+              "value": {
+                "expr": "struct_lit",
+                "fields": [
+                  {
+                    "expr": "reg",
+                    "id": "c1_t12_0"
+                  },
+                  {
+                    "expr": "reg",
+                    "id": "c1_t12_1"
+                  },
+                  {
+                    "expr": "reg",
+                    "id": "c1_t12_2"
+                  }
+                ],
+                "ty": {
+                  "fields": [
+                    {
+                      "name": "Tier",
+                      "ty": {
+                        "kind": "string"
+                      }
+                    },
+                    {
+                      "name": "Max",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    },
+                    {
+                      "name": "Used",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    }
+                  ],
+                  "kind": "struct",
+                  "name": "Quota"
+                }
+              }
+            },
+            {
+              "local": "l1",
+              "op": "store_local",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 28,
+                "column": 7,
+                "call": 2
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "fields": [
+                    {
+                      "name": "Tier",
+                      "ty": {
+                        "kind": "string"
+                      }
+                    },
+                    {
+                      "name": "Max",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    },
+                    {
+                      "name": "Used",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    }
+                  ],
+                  "kind": "struct",
+                  "name": "Quota"
+                },
+                "value": {
+                  "kind": "struct",
+                  "value": {
+                    "Max": {
+                      "kind": "int",
+                      "value": "0"
+                    },
+                    "Tier": {
+                      "kind": "string",
+                      "value": ""
+                    },
+                    "Used": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "local": "l1",
+              "op": "store_local",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 28,
+                "column": 7,
+                "call": 2
+              },
+              "value": {
+                "expr": "reg",
+                "id": "c1_t12"
+              }
+            },
+            {
+              "dst": "c2_t2",
+              "local": "l1",
+              "op": "load_local",
+              "path": [
+                {
+                  "name": "Max",
+                  "step": "field"
+                }
+              ],
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 28,
+                "column": 38,
+                "call": 2
+              }
+            },
+            {
+              "dst": "c2_t4",
+              "local": "l1",
+              "op": "load_local",
+              "path": [
+                {
+                  "name": "Used",
+                  "step": "field"
+                }
+              ],
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 28,
+                "column": 46,
+                "call": 2
+              }
+            },
+            {
+              "dst": "c2_t5",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 28,
+                "column": 42,
+                "call": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "c2_t2"
+                },
+                "op": "sub",
+                "rhs": {
+                  "expr": "reg",
+                  "id": "c2_t4"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "dst": "c1_t13",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 28,
+                "column": 29,
+                "call": 2
+              },
+              "value": {
+                "expr": "reg",
+                "id": "c2_t5"
+              }
+            },
+            {
+              "dst": "c1_t14",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 54,
+                "column": 20,
+                "call": 1
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "c1_t13"
+                },
+                "op": "lt",
+                "rhs": {
+                  "expr": "param",
+                  "name": "n"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "c1_t14"
+            },
+            "else_target": {
+              "block": 8,
+              "moves": []
+            },
+            "span": {
+              "file": "values/buggy/desk.go",
+              "line": 54,
+              "column": 20,
+              "call": 1
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 7,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 7,
+          "instrs": [
+            {
+              "dst": "c1_t17",
+              "op": "load",
+              "place": {
+                "field": "Quota",
+                "path": [
+                  {
+                    "name": "Tier",
+                    "step": "field"
+                  }
+                ],
+                "place": "path"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 55,
+                "column": 55,
+                "call": 1
+              }
+            },
+            {
+              "dst": "c1_t18",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 55,
+                "column": 61,
+                "call": 1
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": "ErrLimit"
+                }
+              }
+            },
+            {
+              "dst": "c1_t27",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 55,
+                "column": 20,
+                "call": 1
+              },
+              "value": {
+                "expr": "error_wrap",
+                "id": "fmt.Errorf@values/buggy/desk.go:55:20",
+                "inner": {
+                  "expr": "reg",
+                  "id": "c1_t18"
+                }
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "values/buggy/desk.go",
+              "line": 55,
+              "column": 3,
+              "call": 1
+            },
+            "target": {
+              "block": 9,
+              "moves": [
+                {
+                  "dst": "t4",
+                  "value": {
+                    "expr": "reg",
+                    "id": "c1_t27"
+                  }
+                }
+              ]
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 8,
+          "instrs": [
+            {
+              "dst": "c1_t30",
+              "op": "load",
+              "place": {
+                "field": "Quota",
+                "path": [
+                  {
+                    "name": "Used",
+                    "step": "field"
+                  }
+                ],
+                "place": "path"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 57,
+                "column": 10,
+                "call": 1
+              }
+            },
+            {
+              "dst": "c1_t31",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 57,
+                "column": 2,
+                "call": 1
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "c1_t30"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "param",
+                  "name": "n"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Quota",
+                "path": [
+                  {
+                    "name": "Used",
+                    "step": "field"
+                  }
+                ],
+                "place": "path"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 57,
+                "column": 10,
+                "call": 1
+              },
+              "value": {
+                "expr": "reg",
+                "id": "c1_t31"
+              }
+            },
+            {
+              "dst": "c1_t34",
+              "op": "load",
+              "place": {
+                "field": "Sold",
+                "place": "field"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 58,
+                "column": 4,
+                "call": 1
+              }
+            },
+            {
+              "dst": "c1_t35",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 58,
+                "column": 2,
+                "call": 1
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "c1_t34"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "param",
+                  "name": "n"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Sold",
+                "place": "field"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 58,
+                "column": 4,
+                "call": 1
+              },
+              "value": {
+                "expr": "reg",
+                "id": "c1_t35"
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "values/buggy/desk.go",
+              "line": 59,
+              "column": 2,
+              "call": 1
+            },
+            "target": {
+              "block": 9,
+              "moves": [
+                {
+                  "dst": "t4",
+                  "value": {
+                    "expr": "const",
+                    "ty": {
+                      "kind": "error"
+                    },
+                    "value": {
+                      "kind": "error",
+                      "value": null
+                    }
+                  }
+                }
+              ]
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 9,
+          "instrs": [
+            {
+              "dst": "t5",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 44,
+                "column": 20
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": "ErrLimit"
+                }
+              }
+            },
+            {
+              "dst": "t6",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 44,
+                "column": 14
+              },
+              "value": {
+                "expr": "error_is",
+                "operand": {
+                  "expr": "reg",
+                  "id": "t4"
+                },
+                "target": "ErrLimit"
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t6"
+            },
+            "else_target": {
+              "block": 3,
+              "moves": []
+            },
+            "span": {
+              "file": "values/buggy/desk.go",
+              "line": 44,
+              "column": 14
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 4,
+              "moves": []
+            }
+          }
+        }
+      ],
+      "span": {
+        "file": "values/buggy/desk.go",
+        "line": 40,
+        "column": 16
+      },
+      "supported": true,
+      "calls": [
+        {
+          "id": 1,
+          "function": "(*Desk).take",
+          "site": {
+            "file": "values/buggy/desk.go",
+            "line": 43,
+            "column": 15
+          }
+        },
+        {
+          "id": 2,
+          "function": "(Quota).left",
+          "site": {
+            "file": "values/buggy/desk.go",
+            "line": 54,
+            "column": 17,
+            "call": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "SetQuota",
+      "params": [
+        {
+          "name": "tier",
+          "ty": {
+            "kind": "string"
+          }
+        },
+        {
+          "name": "max",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "results": [],
+      "locals": [
+        {
+          "id": "l0",
+          "name": "q",
+          "ty": {
+            "fields": [
+              {
+                "name": "Tier",
+                "ty": {
+                  "kind": "string"
+                }
+              },
+              {
+                "name": "Max",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              },
+              {
+                "name": "Used",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Quota"
+          }
+        },
+        {
+          "id": "l1",
+          "name": "complit",
+          "ty": {
+            "fields": [
+              {
+                "name": "Tier",
+                "ty": {
+                  "kind": "string"
+                }
+              },
+              {
+                "name": "Max",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              },
+              {
+                "name": "Used",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Quota"
+          }
+        }
+      ],
+      "registers": [
+        {
+          "id": "t7",
+          "ty": {
+            "fields": [
+              {
+                "name": "Tier",
+                "ty": {
+                  "kind": "string"
+                }
+              },
+              {
+                "name": "Max",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              },
+              {
+                "name": "Used",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Quota"
+          }
+        },
+        {
+          "id": "t9",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t12",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t13",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t16",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t18",
+          "ty": {
+            "fields": [
+              {
+                "name": "Tier",
+                "ty": {
+                  "kind": "string"
+                }
+              },
+              {
+                "name": "Max",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              },
+              {
+                "name": "Used",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Quota"
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 64,
+                "column": 11
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "defer_unlock",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 65,
+                "column": 2
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 66,
+                "column": 2
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "fields": [
+                    {
+                      "name": "Tier",
+                      "ty": {
+                        "kind": "string"
+                      }
+                    },
+                    {
+                      "name": "Max",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    },
+                    {
+                      "name": "Used",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    }
+                  ],
+                  "kind": "struct",
+                  "name": "Quota"
+                },
+                "value": {
+                  "kind": "struct",
+                  "value": {
+                    "Max": {
+                      "kind": "int",
+                      "value": "0"
+                    },
+                    "Tier": {
+                      "kind": "string",
+                      "value": ""
+                    },
+                    "Used": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "local": "l1",
+              "op": "store_local",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 66,
+                "column": 12
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "fields": [
+                    {
+                      "name": "Tier",
+                      "ty": {
+                        "kind": "string"
+                      }
+                    },
+                    {
+                      "name": "Max",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    },
+                    {
+                      "name": "Used",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    }
+                  ],
+                  "kind": "struct",
+                  "name": "Quota"
+                },
+                "value": {
+                  "kind": "struct",
+                  "value": {
+                    "Max": {
+                      "kind": "int",
+                      "value": "0"
+                    },
+                    "Tier": {
+                      "kind": "string",
+                      "value": ""
+                    },
+                    "Used": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "local": "l1",
+              "op": "store_local",
+              "path": [
+                {
+                  "name": "Tier",
+                  "step": "field"
+                }
+              ],
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 66,
+                "column": 17
+              },
+              "value": {
+                "expr": "param",
+                "name": "tier"
+              }
+            },
+            {
+              "local": "l1",
+              "op": "store_local",
+              "path": [
+                {
+                  "name": "Max",
+                  "step": "field"
+                }
+              ],
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 66,
+                "column": 28
+              },
+              "value": {
+                "expr": "param",
+                "name": "max"
+              }
+            },
+            {
+              "dst": "t7",
+              "local": "l1",
+              "op": "load_local",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 66,
+                "column": 12
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 66,
+                "column": 2
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t7"
+              }
+            },
+            {
+              "dst": "t9",
+              "local": "l0",
+              "op": "load_local",
+              "path": [
+                {
+                  "name": "Max",
+                  "step": "field"
+                }
+              ],
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 67,
+                "column": 7
+              }
+            },
+            {
+              "dst": "t12",
+              "op": "load",
+              "place": {
+                "field": "Quota",
+                "path": [
+                  {
+                    "name": "Used",
+                    "step": "field"
+                  }
+                ],
+                "place": "path"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 67,
+                "column": 21
+              }
+            },
+            {
+              "dst": "t13",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 67,
+                "column": 11
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t9"
+                },
+                "op": "lt",
+                "rhs": {
+                  "expr": "reg",
+                  "id": "t12"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t13"
+            },
+            "else_target": {
+              "block": 3,
+              "moves": []
+            },
+            "span": {
+              "file": "values/buggy/desk.go",
+              "line": 67,
+              "column": 11
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 2,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "values/buggy/desk.go",
+              "line": 67,
+              "column": 11
+            },
+            "term": "return",
+            "values": []
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "dst": "t16",
+              "op": "load",
+              "place": {
+                "field": "Quota",
+                "path": [
+                  {
+                    "name": "Used",
+                    "step": "field"
+                  }
+                ],
+                "place": "path"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 68,
+                "column": 19
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "path": [
+                {
+                  "name": "Max",
+                  "step": "field"
+                }
+              ],
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 68,
+                "column": 5
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t16"
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "values/buggy/desk.go",
+              "line": 68,
+              "column": 5
+            },
+            "target": {
+              "block": 3,
+              "moves": []
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 3,
+          "instrs": [
+            {
+              "dst": "t18",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 71,
+                "column": 12
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Quota",
+                "path": [
+                  {
+                    "name": "Tier",
+                    "step": "field"
+                  }
+                ],
+                "place": "path"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 71,
+                "column": 4
+              },
+              "value": {
+                "expr": "project",
+                "operand": {
+                  "expr": "reg",
+                  "id": "t18"
+                },
+                "path": [
+                  {
+                    "name": "Tier",
+                    "step": "field"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Quota",
+                "path": [
+                  {
+                    "name": "Max",
+                    "step": "field"
+                  }
+                ],
+                "place": "path"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 71,
+                "column": 4
+              },
+              "value": {
+                "expr": "project",
+                "operand": {
+                  "expr": "reg",
+                  "id": "t18"
+                },
+                "path": [
+                  {
+                    "name": "Max",
+                    "step": "field"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Quota",
+                "path": [
+                  {
+                    "name": "Used",
+                    "step": "field"
+                  }
+                ],
+                "place": "path"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 71,
+                "column": 4
+              },
+              "value": {
+                "expr": "project",
+                "operand": {
+                  "expr": "reg",
+                  "id": "t18"
+                },
+                "path": [
+                  {
+                    "name": "Used",
+                    "step": "field"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 71,
+                "column": 4
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "values/buggy/desk.go",
+              "line": 71,
+              "column": 4
+            },
+            "term": "return",
+            "values": []
+          }
+        }
+      ],
+      "span": {
+        "file": "values/buggy/desk.go",
+        "line": 63,
+        "column": 16
+      },
+      "supported": true
+    },
+    {
+      "name": "Snapshot",
+      "params": [],
+      "results": [
+        {
+          "fields": [
+            {
+              "name": "Tier",
+              "ty": {
+                "kind": "string"
+              }
+            },
+            {
+              "name": "Max",
+              "ty": {
+                "bits": 64,
+                "kind": "int",
+                "signed": true
+              }
+            },
+            {
+              "name": "Used",
+              "ty": {
+                "bits": 64,
+                "kind": "int",
+                "signed": true
+              }
+            }
+          ],
+          "kind": "struct",
+          "name": "Quota"
+        }
+      ],
+      "locals": [],
+      "registers": [
+        {
+          "id": "t1",
+          "ty": {
+            "fields": [
+              {
+                "name": "Tier",
+                "ty": {
+                  "kind": "string"
+                }
+              },
+              {
+                "name": "Max",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              },
+              {
+                "name": "Used",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Quota"
+          }
+        },
+        {
+          "id": "t1_0",
+          "ty": {
+            "kind": "string"
+          }
+        },
+        {
+          "id": "t1_1",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t1_2",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "dst": "t1_0",
+              "op": "load",
+              "place": {
+                "field": "Quota",
+                "path": [
+                  {
+                    "name": "Tier",
+                    "step": "field"
+                  }
+                ],
+                "place": "path"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 85,
+                "column": 11
+              }
+            },
+            {
+              "dst": "t1_1",
+              "op": "load",
+              "place": {
+                "field": "Quota",
+                "path": [
+                  {
+                    "name": "Max",
+                    "step": "field"
+                  }
+                ],
+                "place": "path"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 85,
+                "column": 11
+              }
+            },
+            {
+              "dst": "t1_2",
+              "op": "load",
+              "place": {
+                "field": "Quota",
+                "path": [
+                  {
+                    "name": "Used",
+                    "step": "field"
+                  }
+                ],
+                "place": "path"
+              },
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 85,
+                "column": 11
+              }
+            },
+            {
+              "dst": "t1",
+              "op": "let",
+              "span": {
+                "file": "values/buggy/desk.go",
+                "line": 85,
+                "column": 11
+              },
+              "value": {
+                "expr": "struct_lit",
+                "fields": [
+                  {
+                    "expr": "reg",
+                    "id": "t1_0"
+                  },
+                  {
+                    "expr": "reg",
+                    "id": "t1_1"
+                  },
+                  {
+                    "expr": "reg",
+                    "id": "t1_2"
+                  }
+                ],
+                "ty": {
+                  "fields": [
+                    {
+                      "name": "Tier",
+                      "ty": {
+                        "kind": "string"
+                      }
+                    },
+                    {
+                      "name": "Max",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    },
+                    {
+                      "name": "Used",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    }
+                  ],
+                  "kind": "struct",
+                  "name": "Quota"
+                }
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "values/buggy/desk.go",
+              "line": 85,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t1"
+              }
+            ]
+          }
+        }
+      ],
+      "span": {
+        "file": "values/buggy/desk.go",
+        "line": 84,
+        "column": 16
+      },
+      "supported": true
+    }
+  ],
+  "constants": [
+    {
+      "name": "Closed",
+      "ty": {
+        "kind": "string"
+      },
+      "value": {
+        "kind": "string",
+        "value": "closed"
+      },
+      "span": {
+        "file": "values/buggy/desk.go",
+        "line": 13,
+        "column": 2
+      }
+    },
+    {
+      "name": "Open",
+      "ty": {
+        "kind": "string"
+      },
+      "value": {
+        "kind": "string",
+        "value": "open"
+      },
+      "span": {
+        "file": "values/buggy/desk.go",
+        "line": 12,
+        "column": 2
+      }
+    }
+  ],
+  "errors": [
+    {
+      "id": "ErrClosed",
+      "message": "desk is closed",
+      "span": {
+        "file": "values/buggy/desk.go",
+        "line": 17,
+        "column": 2
+      }
+    },
+    {
+      "id": "ErrLimit",
+      "message": "limit reached",
+      "span": {
+        "file": "values/buggy/desk.go",
+        "line": 18,
+        "column": 2
+      }
+    },
+    {
+      "id": "fmt.Errorf@values/buggy/desk.go:52:20",
+      "message": null,
+      "span": {
+        "file": "values/buggy/desk.go",
+        "line": 52,
+        "column": 20
+      }
+    },
+    {
+      "id": "fmt.Errorf@values/buggy/desk.go:55:20",
+      "message": null,
+      "span": {
+        "file": "values/buggy/desk.go",
+        "line": 55,
+        "column": 20
+      }
+    }
+  ],
+  "diagnostics": [
+    {
+      "code": "go.assumption.sentinel",
+      "severity": "note",
+      "message": "assumes exported error variable ErrClosed is never reassigned by other packages",
+      "span": {
+        "file": "values/buggy/desk.go",
+        "line": 17,
+        "column": 2
+      }
+    },
+    {
+      "code": "go.assumption.sentinel",
+      "severity": "note",
+      "message": "assumes exported error variable ErrLimit is never reassigned by other packages",
+      "span": {
+        "file": "values/buggy/desk.go",
+        "line": 18,
+        "column": 2
+      }
+    }
+  ]
+}

@@ -16,12 +16,20 @@
 //! * Integer types carry their width and signedness; arithmetic follows the
 //!   source language's rules for that type (Go: two's-complement wrapping).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 pub mod interp;
+pub mod text;
 
-/// Version of the JSON protocol between frontends and the core.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Version of the JSON protocol between frontends and the core. The history
+/// is in `docs/ir.md`.
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// Oldest version the core still accepts. Version 2 only added optional
+/// fields, so a version 1 module means the same thing.
+pub const MIN_PROTOCOL_VERSION: u32 = 1;
 
 /// A position in an original source file. Lines and columns are 1-based.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -29,6 +37,14 @@ pub struct Span {
     pub file: String,
     pub line: u32,
     pub column: u32,
+    /// The inlined call this location belongs to: an id in
+    /// [`Procedure::calls`]. 0 is the procedure itself.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub call: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl std::fmt::Display for Span {
@@ -52,11 +68,60 @@ pub enum Type {
     Bool,
     /// An opaque error value: `nil` or a named error.
     Error,
-    /// Fixed-length array of scalar elements.
+    /// Fixed-length array.
     Array {
         len: u32,
         elem: Box<Type>,
     },
+    /// An opaque string: only equality is defined on it.
+    String {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// A record. `name` is empty for anonymous structs and `pkg.T` for types
+    /// declared outside the target package.
+    Struct {
+        name: String,
+        fields: Vec<StructField>,
+    },
+    /// A reference to a run of elements of an array in the heap (ADR 0012).
+    Slice {
+        elem: Box<Type>,
+    },
+    /// A reference to a map in the heap. Keys are scalars.
+    Map {
+        key: Box<Type>,
+        elem: Box<Type>,
+    },
+    /// A thread-local set of map keys, used by `map_range` and `map_next`.
+    Keys {
+        key: Box<Type>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StructField {
+    pub name: String,
+    pub ty: Type,
+}
+
+/// Separates the errors of a wrapping chain inside an error value, outermost
+/// first: `fmt.Errorf@a.go:3:9 <- ErrFull`.
+pub const ERROR_CHAIN: &str = " <- ";
+
+/// Whether `target` is in the chain of the error value `e` (Go `errors.Is`
+/// with a sentinel or `nil` as target). Only the last error of a chain can
+/// be a sentinel, because every wrapper is identified by its own location.
+pub fn error_is(e: Option<&str>, target: Option<&str>) -> bool {
+    match (e, target) {
+        (None, None) => true,
+        (Some(e), Some(t)) => {
+            e == t
+                || e.strip_suffix(t)
+                    .is_some_and(|rest| rest.ends_with(ERROR_CHAIN))
+        }
+        _ => false,
+    }
 }
 
 impl Type {
@@ -87,6 +152,13 @@ impl Type {
             Type::Bool => "bool".into(),
             Type::Error => "error".into(),
             Type::Array { len, elem } => format!("[{len}]{}", elem.describe()),
+            Type::String { name: Some(n) } => format!("{n} (string)"),
+            Type::String { name: None } => "string".into(),
+            Type::Struct { name, .. } if name.is_empty() => "struct".into(),
+            Type::Struct { name, .. } => name.clone(),
+            Type::Slice { elem } => format!("[]{}", elem.describe()),
+            Type::Map { key, elem } => format!("map[{}]{}", key.describe(), elem.describe()),
+            Type::Keys { key } => format!("set of {}", key.describe()),
         }
     }
 }
@@ -101,15 +173,68 @@ pub enum Value {
     /// `None` is `nil`; `Some(id)` names an error (see [`ErrorDecl`]).
     Error(Option<String>),
     Array(Vec<Value>),
+    String(String),
+    Struct(BTreeMap<String, Value>),
+    /// The contents of a slice; `None` is a nil slice.
+    List(Option<Vec<Value>>),
+    /// A slice inside a running program: a view of a heap array.
+    Slice(SliceRef),
+    /// The entries of a map, in the order of [`Value::dict`]; `None` is nil.
+    Dict(Option<Vec<(Value, Value)>>),
+    /// A map inside a running program, by number. 0 is nil.
+    Map(u32),
+    /// A set of map keys.
+    Keys(Vec<Value>),
+}
+
+/// What a slice holds at run time. Array 0 is the nil slice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SliceRef {
+    pub array: u32,
+    pub offset: u32,
+    pub len: u32,
+    pub cap: u32,
+}
+
+impl SliceRef {
+    pub const NIL: SliceRef = SliceRef {
+        array: 0,
+        offset: 0,
+        len: 0,
+        cap: 0,
+    };
+    /// Not nil, but without room for any element, so its array is irrelevant.
+    pub const EMPTY: SliceRef = SliceRef {
+        array: u32::MAX,
+        offset: 0,
+        len: 0,
+        cap: 0,
+    };
 }
 
 impl Value {
+    /// The contents of a map, in an order that depends on the keys only.
+    pub fn dict(mut entries: Vec<(Value, Value)>) -> Value {
+        entries.sort_by_key(|(k, _)| format!("{k}: "));
+        Value::Dict(Some(entries))
+    }
+
     pub fn zero(ty: &Type) -> Value {
         match ty {
             Type::Int { .. } => Value::Int(0),
             Type::Bool => Value::Bool(false),
             Type::Error => Value::Error(None),
             Type::Array { len, elem } => Value::Array(vec![Value::zero(elem); *len as usize]),
+            Type::String { .. } => Value::String(String::new()),
+            Type::Struct { fields, .. } => Value::Struct(
+                fields
+                    .iter()
+                    .map(|f| (f.name.clone(), Value::zero(&f.ty)))
+                    .collect(),
+            ),
+            Type::Slice { .. } => Value::List(None),
+            Type::Map { .. } => Value::Dict(None),
+            Type::Keys { .. } => Value::Keys(Vec::new()),
         }
     }
 }
@@ -130,6 +255,51 @@ impl std::fmt::Display for Value {
                     write!(f, "{v}")?;
                 }
                 write!(f, "]")
+            }
+            Value::String(s) => write!(f, "{}", text::quote(s)),
+            Value::List(None) | Value::Dict(None) => write!(f, "nil"),
+            Value::Dict(Some(items)) => {
+                write!(f, "{{")?;
+                for (i, (k, v)) in items.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{k}: {v}")?;
+                }
+                write!(f, "}}")
+            }
+            Value::Map(id) => write!(f, "map({id})"),
+            Value::Keys(keys) => {
+                let parts: Vec<String> = keys.iter().map(ToString::to_string).collect();
+                write!(f, "keys({})", parts.join(", "))
+            }
+            Value::List(Some(items)) => {
+                write!(f, "[")?;
+                for (i, v) in items.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{v}")?;
+                }
+                write!(f, "]")
+            }
+            Value::Slice(s) => write!(
+                f,
+                "slice(array {}, {}..{}, cap {})",
+                s.array,
+                s.offset,
+                s.offset + s.len,
+                s.cap
+            ),
+            Value::Struct(fields) => {
+                write!(f, "{{")?;
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{k}: {v}")?;
+                }
+                write!(f, "}}")
             }
         }
     }
@@ -206,6 +376,10 @@ pub struct Field {
     pub name: String,
     #[serde(flatten)]
     pub kind: FieldKind,
+    /// The source declares the field with an atomic wrapper type (Go
+    /// `atomic.Int64`); `kind` is the type of the value inside.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub atomic: bool,
     pub span: Span,
 }
 
@@ -216,6 +390,11 @@ pub enum FieldKind {
     Data { ty: Type },
     /// A mutual-exclusion lock (Go `sync.Mutex`).
     Mutex,
+    /// A reader/writer lock with writer preference (Go `sync.RWMutex`).
+    RwMutex,
+    /// A counter that calls can wait on until it is zero (Go
+    /// `sync.WaitGroup`). It starts at zero.
+    WaitGroup,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -230,7 +409,8 @@ pub struct Constant {
 pub struct ErrorDecl {
     /// Stable identifier used in [`Value::Error`].
     pub id: String,
-    /// Human-readable message, when known statically.
+    /// Human-readable message, when known statically. For an error that
+    /// wraps another one, `%w` stands for the wrapped error's message.
     pub message: Option<String>,
     pub span: Span,
 }
@@ -251,6 +431,72 @@ pub struct Procedure {
     pub span: Span,
     /// True when the procedure was translated completely.
     pub supported: bool,
+    /// Calls the frontend inlined; `calls[i].id == i + 1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<CallSite>,
+    /// Deferred calls do more than unlock a mutex. The source language runs
+    /// them during a panic but the IR stops at the panic, so the state a
+    /// panic leaves behind is not modelled for this procedure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub defers_effects: bool,
+    /// Reads the source language does not order relative to a call in the same
+    /// statement. The IR has one order; the difference is observable only when
+    /// calls of several clients overlap, so such a model must be refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unordered_reads: Vec<UnorderedRead>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnorderedRead {
+    pub message: String,
+    pub span: Span,
+}
+
+impl Procedure {
+    pub fn instrs(&self) -> impl Iterator<Item = &InstrKind> {
+        self.blocks.iter().flat_map(|b| &b.instrs).map(|i| &i.kind)
+    }
+
+    /// The iterations over maps in this procedure.
+    pub fn map_iterations(&self) -> Vec<MapIter<'_>> {
+        self.instrs()
+            .filter_map(|i| match i {
+                InstrKind::MapNext {
+                    map, todo, seen, ..
+                } => Some(MapIter { map, todo, seen }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The stack of inlined calls a location is in, innermost first.
+    pub fn call_stack(&self, span: &Span) -> Vec<&CallSite> {
+        let mut out = Vec::new();
+        let mut id = span.call;
+        // `validate` guarantees ids decrease towards the root.
+        while id != 0 {
+            let Some(c) = self.calls.get(id as usize - 1) else {
+                break;
+            };
+            out.push(c);
+            id = c.site.call;
+        }
+        out
+    }
+}
+
+/// One call whose body the frontend copied into the procedure.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CallSite {
+    pub id: u32,
+    /// Source-level name of the callee, for example `(*Inventory).take`.
+    pub function: String,
+    /// Where the call (or `defer` statement) is. `site.call` is the inlined
+    /// call that contains it.
+    pub site: Span,
+    /// The call was deferred: it runs when the function containing it returns.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deferred: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -299,12 +545,59 @@ pub enum Place {
         field: String,
         index: Expr,
     },
+    /// `field.a[i].b`: a scalar inside nested structs and arrays.
+    Path {
+        field: String,
+        path: Vec<Step>,
+    },
+    /// `slice[index].path`: part of an element of a heap array.
+    Elem {
+        slice: Expr,
+        index: Expr,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        path: Vec<Step>,
+    },
+}
+
+pub fn step_indexes(path: &[Step]) -> Vec<&Expr> {
+    path.iter()
+        .filter_map(|s| match s {
+            Step::Index { index } => Some(index),
+            Step::Field { .. } => None,
+        })
+        .collect()
+}
+
+/// One step into a struct or array.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum Step {
+    Field { name: String },
+    Index { index: Expr },
 }
 
 impl Place {
-    pub fn field(&self) -> &str {
+    /// The state field accessed; `None` for heap elements.
+    pub fn field(&self) -> Option<&str> {
         match self {
-            Place::Field { field } | Place::Index { field, .. } => field,
+            Place::Field { field } | Place::Index { field, .. } | Place::Path { field, .. } => {
+                Some(field)
+            }
+            Place::Elem { .. } => None,
+        }
+    }
+
+    /// Expressions evaluated to reach the place.
+    pub fn indexes(&self) -> Vec<&Expr> {
+        match self {
+            Place::Field { .. } => vec![],
+            Place::Index { index, .. } => vec![index],
+            Place::Path { path, .. } => step_indexes(path),
+            Place::Elem { slice, index, path } => {
+                let mut v = vec![slice, index];
+                v.extend(step_indexes(path));
+                v
+            }
         }
     }
 }
@@ -319,11 +612,50 @@ pub enum InstrKind {
     /// Write shared state (a visible effect).
     Store { place: Place, value: Expr },
     /// Read a thread-local variable.
-    LoadLocal { dst: String, local: String },
+    LoadLocal {
+        dst: String,
+        local: String,
+        /// Part of the variable to read; empty reads all of it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        path: Vec<Step>,
+    },
     /// Write a thread-local variable.
-    StoreLocal { local: String, value: Expr },
-    /// Acquire a mutex field; blocks while it is held (a visible effect).
+    StoreLocal {
+        local: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        path: Vec<Step>,
+        value: Expr,
+    },
+    /// Acquire a mutex field; blocks while it is held (a visible effect). For
+    /// a reader/writer lock, `announce_lock` comes first and this waits for
+    /// the readers to leave.
     Lock { mutex: String },
+    /// Reserve a reader/writer lock for writing. Blocks while another writer
+    /// has it; from here on, new readers block.
+    AnnounceLock { mutex: String },
+    /// Acquire a reader/writer lock for reading. Blocks while a writer holds
+    /// it or waits for it.
+    LockShared { mutex: String },
+    /// Release a read lock; without readers it is a fatal error.
+    UnlockShared { mutex: String },
+    /// Add to a wait group. A negative counter is a panic.
+    GroupAdd { group: String, delta: Expr },
+    /// Blocks until the counter of a wait group is zero.
+    GroupWait { group: String },
+    /// One indivisible read, and maybe write, of a scalar in shared state.
+    /// `old` receives what was there. Then `value`, which may use `old`, is
+    /// written, if there is no `expect` or it equals `old`; `swapped` receives
+    /// whether that was so.
+    Atomic {
+        place: Place,
+        old: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        swapped: Option<String>,
+    },
     /// Release a mutex field; releasing an unlocked mutex is a fatal error.
     Unlock { mutex: String },
     /// Register a deferred unlock (Go `defer mu.Unlock()`).
@@ -332,6 +664,63 @@ pub enum InstrKind {
     RunDefers,
     /// Panic when `cond` holds (division by zero, index out of range, ...).
     PanicIf { cond: Expr, message: String },
+    /// Allocate a zeroed array of `cap` elements and point `dst` at its first
+    /// `len` (`0 <= len <= cap` is guaranteed by the frontend).
+    MakeSlice {
+        dst: String,
+        elem: Type,
+        len: Expr,
+        cap: Expr,
+    },
+    /// A collection is about to hold `len` elements. Bounded backends stop
+    /// exploring here when that exceeds their bound, and must say so.
+    Bound { len: Expr },
+    /// Allocate an empty map (a visible effect, like every `map_*` below).
+    MakeMap { dst: String },
+    /// Read one entry. A missing key, or a nil map, gives the zero value of
+    /// `elem`; `ok` receives whether the key was there.
+    MapGet {
+        dst: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ok: Option<String>,
+        map: Expr,
+        key: Expr,
+        elem: Type,
+    },
+    /// Write one entry. The frontend checks for a nil map first. A bounded
+    /// backend stops exploring when the map outgrows its bound.
+    MapSet { map: Expr, key: Expr, value: Expr },
+    /// Remove an entry, if it is there. If the same procedure is iterating
+    /// over the map, the key counts as never visited.
+    MapDelete { map: Expr, key: Expr },
+    /// Number of entries.
+    MapLen { dst: String, map: Expr },
+    /// Start an iteration: `todo` becomes the present keys, `seen` empty.
+    MapRange {
+        map: Expr,
+        todo: String,
+        seen: String,
+    },
+    /// Continue an iteration. Any present key outside `seen` may come next
+    /// (`ok` is true, and the key joins `seen`). Once every key of `todo` that
+    /// is still present was seen, the iteration may also end (`ok` is false,
+    /// and the other registers go back to their zero values).
+    MapNext {
+        map: Expr,
+        todo: String,
+        seen: String,
+        ok: String,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+    },
+}
+
+/// The registers of an iteration over a map.
+pub struct MapIter<'a> {
+    pub map: &'a Expr,
+    pub todo: &'a str,
+    pub seen: &'a str,
 }
 
 impl InstrKind {
@@ -343,8 +732,53 @@ impl InstrKind {
                 | InstrKind::Store { .. }
                 | InstrKind::Lock { .. }
                 | InstrKind::Unlock { .. }
+                | InstrKind::AnnounceLock { .. }
+                | InstrKind::LockShared { .. }
+                | InstrKind::UnlockShared { .. }
+                | InstrKind::Atomic { .. }
+                | InstrKind::GroupAdd { .. }
+                | InstrKind::GroupWait { .. }
                 | InstrKind::RunDefers
-        )
+                | InstrKind::MakeSlice { .. }
+        ) || self.map_operands().is_some()
+    }
+
+    /// For the `map_*` instructions, the expressions they evaluate.
+    pub fn map_operands(&self) -> Option<Vec<&Expr>> {
+        Some(match self {
+            InstrKind::MakeMap { .. } => vec![],
+            InstrKind::MapGet { map, key, .. } | InstrKind::MapDelete { map, key } => {
+                vec![map, key]
+            }
+            InstrKind::MapSet { map, key, value } => vec![map, key, value],
+            InstrKind::MapLen { map, .. }
+            | InstrKind::MapRange { map, .. }
+            | InstrKind::MapNext { map, .. } => vec![map],
+            _ => return None,
+        })
+    }
+
+    /// For the `map_*` instructions, the registers they write.
+    fn map_registers(&self) -> Vec<&String> {
+        match self {
+            InstrKind::MakeMap { dst } | InstrKind::MapLen { dst, .. } => vec![dst],
+            InstrKind::MapGet { dst, ok, .. } => std::iter::once(dst).chain(ok).collect(),
+            InstrKind::MapRange { todo, seen, .. } => vec![todo, seen],
+            InstrKind::MapNext {
+                todo,
+                seen,
+                ok,
+                key,
+                value,
+                ..
+            } => [todo, seen, ok, key].into_iter().chain(value).collect(),
+            _ => vec![],
+        }
+    }
+
+    /// Whether executing this can make a collection longer than a bound.
+    pub fn grows(&self) -> bool {
+        matches!(self, InstrKind::Bound { .. } | InstrKind::MapSet { .. })
     }
 }
 
@@ -422,6 +856,13 @@ pub enum BinOp {
 pub enum UnOp {
     Neg,
     Not,
+    /// Of a slice.
+    Len,
+    Cap,
+    IsNil,
+    /// Identity of the backing array; only comparisons are meaningful.
+    ArrayId,
+    Offset,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -454,6 +895,46 @@ pub enum Expr {
     Convert {
         to: Type,
         operand: Box<Expr>,
+    },
+    /// Part of a struct or array value. Indexes must be guarded by a
+    /// preceding `panic_if`.
+    Project {
+        operand: Box<Expr>,
+        path: Vec<Step>,
+    },
+    /// Build a struct: one expression per field, in the type's order.
+    StructLit {
+        ty: Type,
+        fields: Vec<Expr>,
+    },
+    /// Build an array from its elements.
+    ArrayLit {
+        elems: Vec<Expr>,
+    },
+    /// `operand[low:high:max]`; the frontend checks the bounds first.
+    Reslice {
+        operand: Box<Expr>,
+        low: Box<Expr>,
+        high: Box<Expr>,
+        max: Box<Expr>,
+    },
+    /// Capacity Go's `append` picks when `need` elements do not fit in `cap`.
+    /// `sizes[n]` is the capacity the allocator really gives for `n`.
+    GrowCap {
+        cap: Box<Expr>,
+        need: Box<Expr>,
+        sizes: Vec<u32>,
+    },
+    /// A new error made at `id` that wraps `inner` (Go `%w`). Wrapping `nil`
+    /// wraps nothing.
+    ErrorWrap {
+        id: String,
+        inner: Box<Expr>,
+    },
+    /// Whether the chain of `operand` contains `target` (see [`error_is`]).
+    ErrorIs {
+        operand: Box<Expr>,
+        target: Option<String>,
     },
 }
 
@@ -497,8 +978,12 @@ pub enum ValidationError {
     UnknownParam { proc: String, name: String },
     #[error("procedure {proc}: unknown field {field}")]
     UnknownField { proc: String, field: String },
-    #[error("procedure {proc}: {field} is not a mutex")]
+    #[error("procedure {proc}: atomic operations need a state field")]
+    AtomicPlace { proc: String },
+    #[error("procedure {proc}: {field} is not a mutex or wait group of the right kind")]
     NotAMutex { proc: String, field: String },
+    #[error("procedure {proc}: the call table is inconsistent at call {id}")]
+    CallTable { proc: String, id: u32 },
     #[error("procedure {proc}: block ids must be 0..n in order")]
     BlockOrder { proc: String },
 }
@@ -507,7 +992,7 @@ impl Module {
     /// Check internal references. Frontends are separate processes, so the core
     /// never trusts their output blindly.
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.protocol_version != PROTOCOL_VERSION {
+        if !(MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(&self.protocol_version) {
             return Err(ValidationError::Protocol {
                 found: self.protocol_version,
                 expected: PROTOCOL_VERSION,
@@ -522,6 +1007,24 @@ impl Module {
 
 fn validate_procedure(m: &Module, p: &Procedure) -> Result<(), ValidationError> {
     let n = p.blocks.len() as u32;
+    for (i, c) in p.calls.iter().enumerate() {
+        // A call's parent must come before it, so stacks are finite.
+        if c.id != i as u32 + 1 || c.site.call >= c.id {
+            return Err(ValidationError::CallTable {
+                proc: p.name.clone(),
+                id: c.id,
+            });
+        }
+    }
+    let check_span = |s: &Span| -> Result<(), ValidationError> {
+        if s.call as usize > p.calls.len() {
+            return Err(ValidationError::CallTable {
+                proc: p.name.clone(),
+                id: s.call,
+            });
+        }
+        Ok(())
+    };
     for (i, b) in p.blocks.iter().enumerate() {
         if b.id != i as u32 {
             return Err(ValidationError::BlockOrder {
@@ -544,7 +1047,9 @@ fn validate_procedure(m: &Module, p: &Procedure) -> Result<(), ValidationError> 
         Ok(())
     };
     for b in &p.blocks {
+        check_span(b.term.span())?;
         for ins in &b.instrs {
+            check_span(&ins.span)?;
             match &ins.kind {
                 InstrKind::Let { dst, value } => {
                     check_reg(p, dst)?;
@@ -558,19 +1063,74 @@ fn validate_procedure(m: &Module, p: &Procedure) -> Result<(), ValidationError> 
                     check_place(m, p, place)?;
                     check_expr(m, p, value)?;
                 }
-                InstrKind::LoadLocal { dst, local } => {
+                InstrKind::LoadLocal { dst, local, path } => {
                     check_reg(p, dst)?;
                     check_local(p, local)?;
+                    for i in step_indexes(path) {
+                        check_expr(m, p, i)?;
+                    }
                 }
-                InstrKind::StoreLocal { local, value } => {
+                InstrKind::StoreLocal { local, path, value } => {
                     check_local(p, local)?;
+                    for i in step_indexes(path) {
+                        check_expr(m, p, i)?;
+                    }
                     check_expr(m, p, value)?;
                 }
-                InstrKind::Lock { mutex }
-                | InstrKind::Unlock { mutex }
-                | InstrKind::DeferUnlock { mutex } => check_mutex(m, p, mutex)?,
+                InstrKind::Lock { mutex } | InstrKind::Unlock { mutex } => {
+                    check_mutex(m, p, mutex, &[FieldKind::Mutex, FieldKind::RwMutex])?;
+                }
+                InstrKind::GroupAdd { group, delta } => {
+                    check_mutex(m, p, group, &[FieldKind::WaitGroup])?;
+                    check_expr(m, p, delta)?;
+                }
+                InstrKind::GroupWait { group } => {
+                    check_mutex(m, p, group, &[FieldKind::WaitGroup])?;
+                }
+                InstrKind::DeferUnlock { mutex } => {
+                    check_mutex(m, p, mutex, &[FieldKind::Mutex])?;
+                }
+                InstrKind::AnnounceLock { mutex }
+                | InstrKind::LockShared { mutex }
+                | InstrKind::UnlockShared { mutex } => {
+                    check_mutex(m, p, mutex, &[FieldKind::RwMutex])?;
+                }
+                InstrKind::Atomic {
+                    place,
+                    old,
+                    value,
+                    expect,
+                    swapped,
+                } => {
+                    check_place(m, p, place)?;
+                    if place.field().is_none() {
+                        return Err(ValidationError::AtomicPlace {
+                            proc: p.name.clone(),
+                        });
+                    }
+                    for r in std::iter::once(old).chain(swapped) {
+                        check_reg(p, r)?;
+                    }
+                    for e in value.iter().chain(expect) {
+                        check_expr(m, p, e)?;
+                    }
+                }
                 InstrKind::RunDefers => {}
                 InstrKind::PanicIf { cond, .. } => check_expr(m, p, cond)?,
+                InstrKind::MakeSlice { dst, len, cap, .. } => {
+                    check_reg(p, dst)?;
+                    check_expr(m, p, len)?;
+                    check_expr(m, p, cap)?;
+                }
+                InstrKind::Bound { len } => check_expr(m, p, len)?,
+                map => {
+                    for r in map.map_registers() {
+                        check_reg(p, r)?;
+                    }
+                    for e in map.map_operands().unwrap_or_default() {
+                        check_expr(m, p, e)?;
+                    }
+                }
             }
         }
         match &b.term {
@@ -619,30 +1179,30 @@ fn check_local(p: &Procedure, id: &str) -> Result<(), ValidationError> {
 }
 
 fn check_place(m: &Module, p: &Procedure, place: &Place) -> Result<(), ValidationError> {
-    let field = m
-        .field(place.field())
-        .ok_or_else(|| ValidationError::UnknownField {
-            proc: p.name.clone(),
-            field: place.field().into(),
-        })?;
-    if matches!(field.kind, FieldKind::Mutex) {
+    if let Some(name) = place.field()
+        && !m
+            .field(name)
+            .is_some_and(|f| matches!(f.kind, FieldKind::Data { .. }))
+    {
         return Err(ValidationError::UnknownField {
             proc: p.name.clone(),
-            field: place.field().into(),
+            field: name.into(),
         });
     }
-    if let Place::Index { index, .. } = place {
-        check_expr(m, p, index)?;
+    for i in place.indexes() {
+        check_expr(m, p, i)?;
     }
     Ok(())
 }
 
-fn check_mutex(m: &Module, p: &Procedure, name: &str) -> Result<(), ValidationError> {
+fn check_mutex(
+    m: &Module,
+    p: &Procedure,
+    name: &str,
+    kinds: &[FieldKind],
+) -> Result<(), ValidationError> {
     match m.field(name) {
-        Some(Field {
-            kind: FieldKind::Mutex,
-            ..
-        }) => Ok(()),
+        Some(f) if kinds.contains(&f.kind) => Ok(()),
         Some(_) => Err(ValidationError::NotAMutex {
             proc: p.name.clone(),
             field: name.into(),
@@ -673,6 +1233,30 @@ fn check_expr(m: &Module, p: &Procedure, e: &Expr) -> Result<(), ValidationError
             check_expr(m, p, lhs)?;
             check_expr(m, p, rhs)
         }
-        Expr::Unary { operand, .. } | Expr::Convert { operand, .. } => check_expr(m, p, operand),
+        Expr::Unary { operand, .. }
+        | Expr::Convert { operand, .. }
+        | Expr::ErrorWrap { inner: operand, .. }
+        | Expr::ErrorIs { operand, .. } => check_expr(m, p, operand),
+        Expr::Reslice {
+            operand,
+            low,
+            high,
+            max,
+        } => [operand, low, high, max]
+            .into_iter()
+            .try_for_each(|e| check_expr(m, p, e)),
+        Expr::GrowCap { cap, need, .. } => {
+            check_expr(m, p, cap)?;
+            check_expr(m, p, need)
+        }
+        Expr::Project { operand, path } => {
+            check_expr(m, p, operand)?;
+            step_indexes(path)
+                .into_iter()
+                .try_for_each(|i| check_expr(m, p, i))
+        }
+        Expr::StructLit { fields: es, .. } | Expr::ArrayLit { elems: es } => {
+            es.iter().try_for_each(|e| check_expr(m, p, e))
+        }
     }
 }

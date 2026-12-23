@@ -1,0 +1,15 @@
+version: 1
+description: "A cached value behind a reader/writer lock, and a lock-free limiter."
+target: { language: go, package: ./sync/correct, type: Cache }
+actions:
+  - name: Set
+    params: { v: { values: [0, 1] } }
+  - Get
+  - Enter
+model: { callers: 3 }
+invariants:
+  - name: ReadsAreConsistent
+    assert: "!Torn"
+  - name: AtMostLimit
+    assert: "Active <= Limit"
+checks: { vacuity: false }

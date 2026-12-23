@@ -41,7 +41,7 @@ or with `./...`, every contract runs.
 | Option | Effect |
 |---|---|
 | `--format human\|json\|sarif` | Output format (default human). JSON is an array of results; SARIF is 2.1.0 with code flows. |
-| `--changed` | Reuse stored results whose inputs did not change (contract text, source hash, TLC version and settings, Potoca version). |
+| `--changed` | Reuse stored results whose inputs did not change (contract text, source hash, `go.mod`, the Go toolchain and frontend, TLC version and settings, Potoca version). It trusts what is in `paths.output`: do not use it with results that come from a repository you do not trust. |
 | `--exec` / `--no-exec` | Allow or forbid running project code for this run, overriding `execution.allow`. |
 | `--conformance` | Differential test: model versus compiled code on random call sequences. Requires execution. |
 | `--no-vacuity` | Skip vacuity checks. |
@@ -77,15 +77,18 @@ scanning after a human-readable run.
 
 Compares contracts with a git revision (default `HEAD`) and lists
 weakening changes. Exit 5 if any contract was weakened, or with `--strict`
-if any change could not be classified.
+if any change could not be classified. An unknown revision, or git failing,
+is an error (exit 3 or 4), never "no changes".
 
 ### `potoca mutate <contract> [--max N] [--min-score P]`
 
 Mutation testing for the verification itself. Potoca generates mutants of
 the target methods (swapped operators, deleted field writes, `++`/`--` swaps,
 disabled branches), applies each through a Go overlay, and model checks the
-contract against it. A mutant is *killed* when some property fails. Exits 1
-if the score is below `--min-score`.
+contract against it. A mutant is *killed* when some property fails; reaching
+`model.max_len` or the range of TLC's integers does not count. Exits 1 if the
+score is below `--min-score`, 2 if no mutant could be judged (there is no
+score then), and 4 if the unmodified code already breaks the contract.
 
 ## Exit codes
 
@@ -138,17 +141,24 @@ timeout_seconds = 300
 workers = 1
 heap_mb = 1024
 sandbox = "auto"           # auto | off | required (Linux: unshare -rn)
-# jar = "/path/to/tla2tools.jar"
-# java = "/path/to/java"
 
 [go]
 timeout_seconds = 180
-# frontend = "/path/to/potoca-go-frontend"
 ```
 
+`paths.output` must be a directory inside the project. Potoca writes and
+deletes only there, does not follow symbolic links on the way, and replaces
+only models it generated itself.
+
 Schema: [`schemas/potoca.schema.json`](../schemas/potoca.schema.json).
-Environment overrides: `POTOCA_HOME`, `POTOCA_TLC_JAR`, `POTOCA_GO_FRONTEND`,
-`NO_COLOR`.
+Environment: `POTOCA_HOME`, `POTOCA_TLC_JAR`, `POTOCA_GO_FRONTEND`,
+`JAVA_HOME`, `NO_COLOR`.
+
+The keys `go.frontend`, `backends.tlc.java` and `backends.tlc.jar` name
+programs to run (relative to the project). `potoca.toml` belongs to the
+repository under analysis, so Potoca refuses to run while one of them is set.
+Set the environment variable instead, or pass `--trust-project-tools` for a
+repository you trust.
 
 ## CI usage
 

@@ -31,11 +31,11 @@ Para desinstalar, basta apagar esses dois.
 
 ## 3. Escolher o que verificar
 
-O Potoca verifica **um tipo struct e seus métodos com receptor ponteiro**.
+O Potoca verifica **um tipo struct e seus métodos**.
 Bons candidatos são tipos com estado e regras: estoque, carrinho, máquina de
 estados de pagamento, mapa de assentos, contadores com limite. O tipo precisa
-usar o [subconjunto suportado](../go-subset.md) (inteiros, bool, error,
-arrays, `sync.Mutex`). Se usar algo fora dele, `potoca check` avisa onde.
+usar o [subconjunto suportado](../go-subset.md) (inteiros, bool, string,
+error, structs, arrays, `sync.Mutex`). Se usar algo fora dele, `potoca check` avisa onde.
 
 ## 4. Escrever o contrato
 

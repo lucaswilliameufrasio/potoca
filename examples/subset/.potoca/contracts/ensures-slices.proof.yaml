@@ -1,0 +1,17 @@
+version: 1
+description: "Postconditions about slices, before and after a call."
+target: { language: go, package: ./ensures/correct, type: Queue }
+actions:
+  - name: Push
+    params: { v: { values: [1, 2] } }
+    requires: "len(Items) < 3"
+    ensures:
+      - name: PushAppends
+        assert: "result == old(len(Items)) + 1 && len(Items) == result && Items[result - 1] == v"
+      - name: PushKeepsTheHead
+        assert: "old(len(Items) > 0) => Items[0] == old(Items[0])"
+  - name: Snapshot
+    ensures:
+      - name: SnapshotIsEqual
+        assert: "len(result) == len(Items) && (forall i in 0..len(Items) - 1: result[i] == Items[i])"
+model: { max_len: 3 }

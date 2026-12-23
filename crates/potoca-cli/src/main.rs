@@ -8,6 +8,7 @@
 mod config;
 mod conformance;
 mod mutate;
+mod output;
 mod pipeline;
 mod render;
 mod replay;
@@ -33,6 +34,10 @@ struct Cli {
     /// Run as if started in this directory.
     #[arg(short = 'C', long, global = true, value_name = "DIR")]
     directory: Option<PathBuf>,
+    /// Run the programs named in potoca.toml (go.frontend, backends.tlc.java,
+    /// backends.tlc.jar). Only for repositories you trust.
+    #[arg(long, global = true)]
+    trust_project_tools: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -166,7 +171,7 @@ fn main() -> ExitCode {
         Some(d) => d.clone(),
         None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
     };
-    match run(cli.command, &cwd) {
+    match run(cli.command, &cwd, cli.trust_project_tools) {
         Ok(code) => ExitCode::from(code),
         Err(Failure(code, msg)) => {
             eprintln!("error: {msg}");
@@ -192,10 +197,10 @@ fn project(cwd: &Path) -> Result<Project, Failure> {
     config::load(&root).map_err(usage)
 }
 
-fn run(cmd: Command, cwd: &Path) -> Result<u8, Failure> {
+fn run(cmd: Command, cwd: &Path, trust: bool) -> Result<u8, Failure> {
     match cmd {
         Command::Init => init(cwd),
-        Command::Doctor => doctor(cwd),
+        Command::Doctor => doctor(cwd, trust),
         Command::Tools {
             cmd: ToolsCmd::Install { tool: t },
         } => {
@@ -211,11 +216,11 @@ fn run(cmd: Command, cwd: &Path) -> Result<u8, Failure> {
             );
             Ok(0)
         }
-        Command::Check { contracts, format } => check(cwd, &contracts, format),
-        Command::Verify(args) => verify(cwd, args, false),
-        Command::ModelCheck(args) => verify(cwd, args, true),
+        Command::Check { contracts, format } => check(cwd, trust, &contracts, format),
+        Command::Verify(args) => verify(cwd, trust, args, false),
+        Command::ModelCheck(args) => verify(cwd, trust, args, true),
         Command::Explain { result, property } => explain(cwd, &result, property.as_deref()),
-        Command::Reproduce { result } => reproduce(cwd, &result),
+        Command::Reproduce { result } => reproduce(cwd, trust, &result),
         Command::Report { format, result } => report(cwd, &result, format),
         Command::Contracts {
             cmd:
@@ -231,7 +236,7 @@ fn run(cmd: Command, cwd: &Path) -> Result<u8, Failure> {
             min_score,
         } => {
             let p = project(cwd)?;
-            let env = make_env(&p, false, false, false, None);
+            let env = make_env(&p, trust, false, false, false, None)?;
             let file = select(&p, &[contract])?
                 .into_iter()
                 .next()
@@ -246,21 +251,22 @@ fn init(cwd: &Path) -> Result<u8, Failure> {
     if cfg.exists() {
         return Err(usage(format!("{} already exists", cfg.display())));
     }
-    std::fs::write(&cfg, config::TEMPLATE).map_err(|e| tool(e.to_string()))?;
-    let dot = cwd.join(".potoca");
-    std::fs::create_dir_all(dot.join("contracts")).map_err(|e| tool(e.to_string()))?;
-    std::fs::write(dot.join(".gitignore"), "out/\n").map_err(|e| tool(e.to_string()))?;
-    std::fs::write(
-        dot.join("contracts/README.md"),
+    let contracts = output::ensure_dir(cwd, Path::new(".potoca/contracts")).map_err(tool)?;
+    if !output::write_new(&cfg, config::TEMPLATE).map_err(tool)? {
+        return Err(usage(format!("{} already exists", cfg.display())));
+    }
+    output::write_new(&cwd.join(".potoca/.gitignore"), "out/\n").map_err(tool)?;
+    output::write_new(
+        &contracts.join("README.md"),
         "Potoca contracts (`*.proof.yaml`). See https://github.com/lucaswilliameufrasio/potoca/blob/main/docs/contracts.md\n\nTo remove Potoca from this project, delete potoca.toml and .potoca/.\n",
     )
-    .map_err(|e| tool(e.to_string()))?;
+    .map_err(tool)?;
     println!("created potoca.toml and .potoca/ (contracts in .potoca/contracts/)");
     println!("next: write a contract, then run `potoca doctor` and `potoca verify`");
     Ok(0)
 }
 
-fn doctor(cwd: &Path) -> Result<u8, Failure> {
+fn doctor(cwd: &Path, trust: bool) -> Result<u8, Failure> {
     let mut ok = true;
     let mut line = |good: bool, what: &str, detail: String| {
         if !good {
@@ -286,6 +292,10 @@ fn doctor(cwd: &Path) -> Result<u8, Failure> {
             config: config::Config::default(),
         },
     };
+    let programs = p.programs(trust).unwrap_or_else(|e| {
+        line(false, "project tools", e);
+        Default::default()
+    });
     match potoca_core::process::which("go") {
         Some(go) => {
             let mut cmd = potoca_core::process::command(&go);
@@ -301,7 +311,7 @@ fn doctor(cwd: &Path) -> Result<u8, Failure> {
             "not found on PATH (needed to analyse Go code)".into(),
         ),
     }
-    match potoca_go::locate_frontend(p.config.go.frontend.as_deref().map(Path::new)) {
+    match potoca_go::locate_frontend(programs.frontend.as_deref()) {
         Ok(f) => {
             let fe = potoca_go::Frontend::new(f.clone(), Duration::from_secs(10));
             match fe.version() {
@@ -320,7 +330,7 @@ fn doctor(cwd: &Path) -> Result<u8, Failure> {
         }
         Err(e) => line(false, "go frontend", e.to_string()),
     }
-    match tools::locate_java(p.config.backends.tlc.java.as_deref()) {
+    match tools::locate_java(programs.java.as_deref()) {
         Some(j) => match tools::java_major(&j) {
             Some(v) if v >= 11 => line(true, "java", format!("{} (major {v})", j.display())),
             Some(v) => line(
@@ -337,10 +347,10 @@ fn doctor(cwd: &Path) -> Result<u8, Failure> {
         None => line(
             false,
             "java",
-            "not found (TLC needs Java 11+; set JAVA_HOME or backends.tlc.java)".into(),
+            "not found (TLC needs Java 11+; set JAVA_HOME)".into(),
         ),
     }
-    match tools::locate_jar(p.config.backends.tlc.jar.as_deref(), &p.root) {
+    match tools::locate_jar(programs.jar.as_deref()) {
         Some(j) => {
             let digest = tools::sha256_file(&j).unwrap_or_default();
             if digest == potoca_tlaplus::tlc::TLC_SHA256 {
@@ -385,48 +395,68 @@ fn doctor(cwd: &Path) -> Result<u8, Failure> {
     Ok(if ok { 0 } else { EXIT_TOOL })
 }
 
-fn tlc_fingerprint(jar: &Option<PathBuf>) -> String {
-    jar.as_ref()
-        .and_then(|j| tools::sha256_file(j).ok())
+/// What the toolchain contributes to a model: its version, the platform and
+/// the settings that select files.
+fn go_fingerprint(root: &Path) -> String {
+    let Some(go) = potoca_core::process::which("go") else {
+        return "none".into();
+    };
+    let mut cmd = potoca_go::go_command(go);
+    cmd.args(["env", "GOVERSION", "GOOS", "GOARCH", "GOFLAGS", "GOWORK"]);
+    cmd.args(["GOEXPERIMENT", "GODEBUG"]);
+    match potoca_core::process::run(cmd, Duration::from_secs(20), Some(root)) {
+        Ok(o) if o.success() => tools::sha256(o.stdout.as_bytes()),
+        _ => "none".into(),
+    }
+}
+
+fn fingerprint(file: Option<&Path>) -> String {
+    file.and_then(|j| tools::sha256_file(j).ok())
         .map(|h| format!("sha256:{h}"))
         .unwrap_or_else(|| "none".into())
 }
 
 fn make_env(
     p: &Project,
+    trust: bool,
     allow_exec: bool,
     conformance: bool,
     vacuity: bool,
     timeout: Option<u64>,
-) -> Env {
+) -> Result<Env, Failure> {
+    let programs = p.programs(trust).map_err(usage)?;
     let mut project = p.clone();
     if let Some(t) = timeout {
         project.config.backends.tlc.timeout_seconds = t;
     }
-    let frontend = potoca_go::locate_frontend(project.config.go.frontend.as_deref().map(Path::new))
+    let frontend = potoca_go::locate_frontend(programs.frontend.as_deref())
         .map(|b| {
             potoca_go::Frontend::new(b, Duration::from_secs(project.config.go.timeout_seconds))
         })
         .map_err(|e| e.to_string());
-    let jar = tools::locate_jar(project.config.backends.tlc.jar.as_deref(), &project.root);
-    let java = tools::locate_java(project.config.backends.tlc.java.as_deref());
+    let jar = tools::locate_jar(programs.jar.as_deref());
+    let java = tools::locate_java(programs.java.as_deref());
     // Everything that can change a verdict or what a result contains is part
     // of the cache key used by `--changed`.
     let t = &project.config.backends.tlc;
     let fp = format!(
-        "{}|workers={}|heap={}|timeout={}|exec={allow_exec}|conformance={conformance}|samples={}|vacuity={vacuity}",
-        tlc_fingerprint(&jar),
+        "{}|workers={}|heap={}|timeout={}|sandbox={:?}|exec={allow_exec}|exec-timeout={}|conformance={conformance}|samples={}|vacuity={vacuity}|frontend={}|go={}",
+        fingerprint(jar.as_deref()),
         t.workers,
         t.heap_mb,
         t.timeout_seconds,
+        t.sandbox,
+        project.config.execution.timeout_seconds,
         project.config.execution.conformance_samples,
+        fingerprint(frontend.as_ref().ok().map(|f| f.binary.as_path())),
+        go_fingerprint(&project.root),
     );
     let tlc = match (jar, java) {
         (Some(j), Some(java)) => Ok(pipeline::tlc_config(&project, j, java)),
         (None, _) => Err("TLC is not installed: run `potoca tools install tlc`".to_string()),
         (_, None) => Err("Java was not found: TLC needs Java 11+ (set JAVA_HOME)".to_string()),
     };
-    Env {
+    Ok(Env {
         project,
         frontend,
         tlc,
@@ -434,7 +464,7 @@ fn make_env(
         allow_exec,
         conformance,
         vacuity,
-    }
+    })
 }
 
 /// Resolve contract arguments: files, names, or `./...` for all.
@@ -478,29 +508,19 @@ fn results_dir(p: &Project) -> PathBuf {
 }
 
 fn store(p: &Project, results: &[ContractResult]) -> Result<(), Failure> {
-    let dir = results_dir(p);
-    std::fs::create_dir_all(&dir).map_err(|e| tool(e.to_string()))?;
+    let dir = output::dir(p, "results").map_err(tool)?;
     for r in results {
         let text = serde_json::to_string_pretty(r).map_err(|e| tool(e.to_string()))?;
-        atomic_write(&dir.join(format!("{}.json", r.id)), &text)?;
+        output::write(&dir.join(format!("{}.json", r.id)), &text).map_err(tool)?;
     }
     let text = serde_json::to_string_pretty(results).map_err(|e| tool(e.to_string()))?;
-    atomic_write(&p.output_dir().join("last.json"), &text)?;
-    Ok(())
-}
-
-/// Write via a temporary file and rename, so readers and concurrent runs
-/// never see a partial file.
-fn atomic_write(path: &Path, text: &str) -> Result<(), Failure> {
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&tmp, text).map_err(|e| tool(e.to_string()))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        tool(e.to_string())
-    })
+    output::write(&p.output_dir().join("last.json"), &text).map_err(tool)
 }
 
 fn load_results(p: &Project, which: &str) -> Result<Vec<ContractResult>, Failure> {
+    if !which.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(usage(format!("{which:?} is not a result id")));
+    }
     let path = if which == "last" {
         p.output_dir().join("last.json")
     } else {
@@ -551,7 +571,7 @@ fn emit(results: &[ContractResult], format: Format, verbose: bool) -> Result<(),
     Ok(())
 }
 
-fn verify(cwd: &Path, args: RunArgs, model_only: bool) -> Result<u8, Failure> {
+fn verify(cwd: &Path, trust: bool, args: RunArgs, model_only: bool) -> Result<u8, Failure> {
     if args.backend != "tlc" {
         return Err(usage(format!(
             "backend `{}` is not available in this version (available: tlc); see docs/compatibility.md",
@@ -565,7 +585,14 @@ fn verify(cwd: &Path, args: RunArgs, model_only: bool) -> Result<u8, Failure> {
             "--conformance executes project code: pass --exec or set execution.allow = true",
         ));
     }
-    let env = make_env(&p, allow, args.conformance, !args.no_vacuity, args.timeout);
+    let env = make_env(
+        &p,
+        trust,
+        allow,
+        args.conformance,
+        !args.no_vacuity,
+        args.timeout,
+    )?;
     let files = select(&p, &args.contracts)?;
     let mut results = Vec::new();
     for f in &files {
@@ -575,8 +602,12 @@ fn verify(cwd: &Path, args: RunArgs, model_only: bool) -> Result<u8, Failure> {
         let res = match pipeline::prepare(&env, f) {
             Err(PrepareError::Result(r)) => *r,
             Ok(prep) => {
-                let id =
-                    pipeline::result_id(&prep.text, &prep.module.source_hash, &env.tlc_fingerprint);
+                let id = pipeline::result_id(
+                    &prep.rel,
+                    &prep.text,
+                    &prep.module.source_hash,
+                    &env.tlc_fingerprint,
+                );
                 let cached = results_dir(&p).join(format!("{id}.json"));
                 let reuse = if args.changed {
                     std::fs::read_to_string(&cached)
@@ -603,9 +634,9 @@ fn verify(cwd: &Path, args: RunArgs, model_only: bool) -> Result<u8, Failure> {
     Ok(exit_for(&results))
 }
 
-fn check(cwd: &Path, contracts: &[String], format: Format) -> Result<u8, Failure> {
+fn check(cwd: &Path, trust: bool, contracts: &[String], format: Format) -> Result<u8, Failure> {
     let p = project(cwd)?;
-    let env = make_env(&p, false, false, false, None);
+    let env = make_env(&p, trust, false, false, false, None)?;
     let files = select(&p, contracts)?;
     let mut worst = 0u8;
     let mut report = Vec::new();
@@ -697,10 +728,10 @@ fn explain(cwd: &Path, which: &str, property: Option<&str>) -> Result<u8, Failur
     Ok(0)
 }
 
-fn reproduce(cwd: &Path, which: &str) -> Result<u8, Failure> {
+fn reproduce(cwd: &Path, trust: bool, which: &str) -> Result<u8, Failure> {
     let p = project(cwd)?;
     let results = load_results(&p, which)?;
-    let env = make_env(&p, true, false, false, None);
+    let env = make_env(&p, trust, true, false, false, None)?;
     let st = render::Style::detect();
     let mut code = 0u8;
     let mut any = false;
@@ -768,11 +799,34 @@ fn report(cwd: &Path, which: &str, format: Format) -> Result<u8, Failure> {
     Ok(exit_for(&results))
 }
 
-fn git_show(root: &Path, rev: &str, rel: &str) -> Option<String> {
-    let mut cmd = potoca_core::process::command("git");
-    cmd.arg("show").arg(format!("{rev}:./{rel}"));
-    let out = potoca_core::process::run(cmd, Duration::from_secs(30), Some(root)).ok()?;
-    out.success().then_some(out.stdout)
+/// Run git in the project. A failure is an error, never an empty answer.
+fn git(root: &Path, args: &[&str]) -> Result<String, Failure> {
+    let git =
+        potoca_core::process::which("git").ok_or_else(|| tool("`git` was not found on PATH"))?;
+    let mut cmd = potoca_core::process::command(git);
+    cmd.args(args);
+    let out = potoca_core::process::run(cmd, Duration::from_secs(30), Some(root))
+        .map_err(|e| tool(e.to_string()))?;
+    if !out.success() {
+        return Err(tool(format!(
+            "`git {}` failed: {}",
+            args.join(" "),
+            out.stderr.trim()
+        )));
+    }
+    Ok(out.stdout)
+}
+
+/// Files at `path` in a revision, relative to the project.
+fn git_files(root: &Path, commit: &str, path: &str) -> Result<Vec<String>, Failure> {
+    let out = git(root, &["ls-tree", "-z", "--name-only", commit, "--", path])?;
+    let names = out.split('\0').filter(|n| !n.is_empty());
+    Ok(names.map(str::to_string).collect())
+}
+
+fn git_show(root: &Path, commit: &str, rel: &str) -> Result<String, Failure> {
+    let object = format!("{commit}:./{rel}");
+    git(root, &["show", "--no-textconv", "--no-ext-diff", &object])
 }
 
 fn contracts_diff(
@@ -783,21 +837,43 @@ fn contracts_diff(
 ) -> Result<u8, Failure> {
     use potoca_contracts::weaken::{Impact, diff};
     let p = project(cwd)?;
-    let files = select(&p, contracts)?;
+    let commit = format!("{base}^{{commit}}");
+    let args = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &commit,
+    ];
+    let commit = git(&p.root, &args).map_err(|_| {
+        usage(format!(
+            "{base:?} is not a revision of a git repository here"
+        ))
+    })?;
+    let commit = commit.trim();
+    let removed = contracts_removed(&p, commit)?;
+    // Every contract may have been deleted: that is not a usage error.
+    let none = contracts.is_empty() && !removed.is_empty();
+    let files = match select(&p, contracts) {
+        Err(_) if none && p.contract_files().is_ok_and(|f| f.is_empty()) => Vec::new(),
+        other => other?,
+    };
     let mut weakened = false;
     let mut modified = false;
     for f in &files {
         let rel = p.relative(f);
         let new_text = std::fs::read_to_string(f).map_err(|e| tool(e.to_string()))?;
         let new = potoca_contracts::parse(&rel, &new_text).map_err(|e| usage(e.to_string()))?;
-        let Some(old_text) = git_show(&p.root, base, &rel) else {
+        if git_files(&p.root, commit, &rel)?.is_empty() {
             println!("new  {rel} (not in {base})");
             continue;
-        };
+        }
+        let old_text = git_show(&p.root, commit, &rel)?;
         let old = match potoca_contracts::parse(&rel, &old_text) {
             Ok(o) => o,
             Err(e) => {
                 println!("?    {rel}: the {base} version does not parse ({e})");
+                modified = true;
                 continue;
             }
         };
@@ -821,9 +897,9 @@ fn contracts_diff(
             println!("  {tag} {}", c.what);
         }
     }
-    for f in contracts_removed(&p, base, &files) {
+    for f in removed {
         weakened = true;
-        println!("WEAKENS contract {f} was deleted");
+        println!("WEAKENS contract {f} was deleted or moved out of paths.contracts");
     }
     if weakened || (strict && modified) {
         println!(
@@ -834,23 +910,28 @@ fn contracts_diff(
     Ok(0)
 }
 
-/// Contract files present at `base` but missing now.
-fn contracts_removed(p: &Project, base: &str, current: &[PathBuf]) -> Vec<String> {
-    let mut out = Vec::new();
-    for dir in &p.config.paths.contracts {
-        let mut cmd = potoca_core::process::command("git");
-        cmd.args(["ls-tree", "--name-only", base])
-            .arg(format!("{dir}/"));
-        let Ok(o) = potoca_core::process::run(cmd, Duration::from_secs(30), Some(&p.root)) else {
-            continue;
-        };
-        for line in o.stdout.lines() {
-            if (line.ends_with(".proof.yaml") || line.ends_with(".proof.yml"))
-                && !current.iter().any(|c| p.relative(c) == line)
+/// Contract files present at `commit` that Potoca no longer finds.
+fn contracts_removed(p: &Project, commit: &str) -> Result<Vec<String>, Failure> {
+    // The directories may have changed too.
+    let mut dirs = p.config.paths.contracts.clone();
+    if !git_files(&p.root, commit, config::CONFIG_FILE)?.is_empty() {
+        let text = git_show(&p.root, commit, config::CONFIG_FILE)?;
+        if let Ok(old) = toml::from_str::<config::Config>(&text) {
+            dirs.extend(old.paths.contracts);
+        }
+    }
+    let current = p.contract_files().map_err(|e| tool(e.to_string()))?;
+    let mut out = std::collections::BTreeSet::new();
+    for dir in &dirs {
+        for file in git_files(&p.root, commit, &format!("{}/", dir.trim_end_matches('/')))? {
+            if (file.ends_with(".proof.yaml") || file.ends_with(".proof.yml"))
+                && !current
+                    .iter()
+                    .any(|c| Path::new(&p.relative(c)) == Path::new(&file))
             {
-                out.push(line.to_string());
+                out.insert(file);
             }
         }
     }
-    out
+    Ok(out.into_iter().collect())
 }

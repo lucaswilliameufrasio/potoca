@@ -1,0 +1,14 @@
+version: 1
+description: "Check and take in separate critical sections, and deferred calls in the wrong order."
+target: { language: go, package: ./calls/buggy, type: Stock }
+initial: { Available: 2 }
+actions:
+  - name: Reserve
+    params: { qty: { range: [1, 2] } }
+  - Release
+model: { callers: 2 }
+invariants:
+  - name: NeverOversold
+    assert: Available >= 0
+  - name: StockConsistency
+    assert: Available + Held == 2

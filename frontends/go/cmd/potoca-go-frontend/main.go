@@ -58,7 +58,7 @@ func parse(name string) extract.Options {
 	dir := fs.String("dir", ".", "module directory")
 	pkg := fs.String("package", "", "package pattern (exactly one package)")
 	typ := fs.String("type", "", "struct type name")
-	methods := fs.String("methods", "", "comma-separated methods (default: all pointer methods)")
+	methods := fs.String("methods", "", "comma-separated methods (default: all methods)")
 	overlay := fs.String("overlay", "", "JSON file mapping absolute paths to replacement file paths")
 	_ = fs.Parse(os.Args[2:])
 	if *pkg == "" || *typ == "" {

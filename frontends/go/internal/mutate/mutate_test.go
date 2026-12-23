@@ -40,3 +40,18 @@ func TestMutantsApplyToTheirSource(t *testing.T) {
 		}
 	}
 }
+
+func TestInlinedFunctionsAreMutated(t *testing.T) {
+	ms, err := List(extract.Options{Dir: ".", Pattern: "../extract/testdata/calls", TypeName: "S", Methods: []string{"Nested"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, m := range ms {
+		seen[m.Method] = true
+	}
+	// Check and Max live in another package; get is not reachable from Nested.
+	if !seen["Check"] || !seen["Max"] || seen["get"] {
+		t.Errorf("mutated functions: %v", seen)
+	}
+}

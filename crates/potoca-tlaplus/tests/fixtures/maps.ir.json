@@ -1,0 +1,2321 @@
+{
+  "protocol_version": 2,
+  "language": "go",
+  "package": "github.com/lucaswilliameufrasio/potoca/examples/subset/maps/buggy",
+  "package_name": "buggy",
+  "package_dir": "maps/buggy",
+  "source_hash": "sha256:e8ca897d894e8599ccbee001968f35e31741c83f00026d0ada8259f82b0f289d",
+  "state": {
+    "name": "Registry",
+    "fields": [
+      {
+        "name": "mu",
+        "field_kind": "mutex",
+        "span": {
+          "file": "maps/buggy/registry.go",
+          "line": 13,
+          "column": 2
+        }
+      },
+      {
+        "name": "Leases",
+        "field_kind": "data",
+        "ty": {
+          "elem": {
+            "fields": [
+              {
+                "name": "Owner",
+                "ty": {
+                  "kind": "string"
+                }
+              },
+              {
+                "name": "Until",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Lease"
+          },
+          "key": {
+            "kind": "string"
+          },
+          "kind": "map"
+        },
+        "span": {
+          "file": "maps/buggy/registry.go",
+          "line": 14,
+          "column": 2
+        }
+      },
+      {
+        "name": "Active",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "maps/buggy/registry.go",
+          "line": 16,
+          "column": 2
+        }
+      },
+      {
+        "name": "Swept",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "maps/buggy/registry.go",
+          "line": 19,
+          "column": 2
+        }
+      }
+    ],
+    "span": {
+      "file": "maps/buggy/registry.go",
+      "line": 12,
+      "column": 6
+    }
+  },
+  "procedures": [
+    {
+      "name": "Acquire",
+      "params": [
+        {
+          "name": "name",
+          "ty": {
+            "kind": "string"
+          }
+        },
+        {
+          "name": "owner",
+          "ty": {
+            "kind": "string"
+          }
+        },
+        {
+          "name": "now",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "results": [
+        {
+          "kind": "bool"
+        }
+      ],
+      "locals": [
+        {
+          "id": "l0",
+          "name": "",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "l1",
+          "name": "old",
+          "ty": {
+            "fields": [
+              {
+                "name": "Owner",
+                "ty": {
+                  "kind": "string"
+                }
+              },
+              {
+                "name": "Until",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Lease"
+          }
+        },
+        {
+          "id": "l2",
+          "name": "complit",
+          "ty": {
+            "fields": [
+              {
+                "name": "Owner",
+                "ty": {
+                  "kind": "string"
+                }
+              },
+              {
+                "name": "Until",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Lease"
+          }
+        }
+      ],
+      "registers": [
+        {
+          "id": "t4",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t7",
+          "ty": {
+            "elem": {
+              "fields": [
+                {
+                  "name": "Owner",
+                  "ty": {
+                    "kind": "string"
+                  }
+                },
+                {
+                  "name": "Until",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                }
+              ],
+              "kind": "struct",
+              "name": "Lease"
+            },
+            "key": {
+              "kind": "string"
+            },
+            "kind": "map"
+          }
+        },
+        {
+          "id": "t9",
+          "ty": {
+            "fields": [
+              {
+                "name": "Owner",
+                "ty": {
+                  "kind": "string"
+                }
+              },
+              {
+                "name": "Until",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Lease"
+          }
+        },
+        {
+          "id": "t10",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t21",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t22",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t12",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t14",
+          "ty": {
+            "elem": {
+              "fields": [
+                {
+                  "name": "Owner",
+                  "ty": {
+                    "kind": "string"
+                  }
+                },
+                {
+                  "name": "Until",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                }
+              ],
+              "kind": "struct",
+              "name": "Lease"
+            },
+            "key": {
+              "kind": "string"
+            },
+            "kind": "map"
+          }
+        },
+        {
+          "id": "t18",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t19",
+          "ty": {
+            "fields": [
+              {
+                "name": "Owner",
+                "ty": {
+                  "kind": "string"
+                }
+              },
+              {
+                "name": "Until",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Lease"
+          }
+        },
+        {
+          "id": "t27",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t24",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t25",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t11",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "c1_t1",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c1_t2",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "c1_t4",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 22,
+                "column": 57
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": false
+                }
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 23,
+                "column": 11
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "defer_unlock",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 24,
+                "column": 2
+              }
+            },
+            {
+              "dst": "c1_t1",
+              "op": "load",
+              "place": {
+                "field": "Swept",
+                "place": "field"
+              },
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 71,
+                "column": 13,
+                "call": 1
+              }
+            },
+            {
+              "dst": "c1_t2",
+              "op": "let",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 71,
+                "column": 9,
+                "call": 1
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "param",
+                  "name": "now"
+                },
+                "op": "lt",
+                "rhs": {
+                  "expr": "reg",
+                  "id": "c1_t1"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "c1_t2"
+            },
+            "else_target": {
+              "block": 8,
+              "moves": []
+            },
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 71,
+              "column": 9,
+              "call": 1
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 7,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [
+            {
+              "dst": "t11",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 27,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 27,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t11"
+              }
+            ]
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 29,
+                "column": 3
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": false
+                }
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 29,
+                "column": 3
+              }
+            },
+            {
+              "dst": "t12",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 29,
+                "column": 3
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 29,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t12"
+              }
+            ]
+          }
+        },
+        {
+          "id": 3,
+          "instrs": [
+            {
+              "dst": "t14",
+              "op": "load",
+              "place": {
+                "field": "Leases",
+                "place": "field"
+              },
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 31,
+                "column": 4
+              }
+            },
+            {
+              "local": "l2",
+              "op": "store_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 31,
+                "column": 24
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "fields": [
+                    {
+                      "name": "Owner",
+                      "ty": {
+                        "kind": "string"
+                      }
+                    },
+                    {
+                      "name": "Until",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    }
+                  ],
+                  "kind": "struct",
+                  "name": "Lease"
+                },
+                "value": {
+                  "kind": "struct",
+                  "value": {
+                    "Owner": {
+                      "kind": "string",
+                      "value": ""
+                    },
+                    "Until": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "local": "l2",
+              "op": "store_local",
+              "path": [
+                {
+                  "name": "Owner",
+                  "step": "field"
+                }
+              ],
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 31,
+                "column": 30
+              },
+              "value": {
+                "expr": "param",
+                "name": "owner"
+              }
+            },
+            {
+              "dst": "t18",
+              "op": "let",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 31,
+                "column": 50
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t4"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "local": "l2",
+              "op": "store_local",
+              "path": [
+                {
+                  "name": "Until",
+                  "step": "field"
+                }
+              ],
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 31,
+                "column": 44
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t18"
+              }
+            },
+            {
+              "dst": "t19",
+              "local": "l2",
+              "op": "load_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 31,
+                "column": 24
+              }
+            },
+            {
+              "cond": {
+                "expr": "unary",
+                "op": "is_nil",
+                "operand": {
+                  "expr": "reg",
+                  "id": "t14"
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              "message": "assignment to entry in nil map",
+              "op": "panic_if",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 31,
+                "column": 10
+              }
+            },
+            {
+              "key": {
+                "expr": "param",
+                "name": "name"
+              },
+              "map": {
+                "expr": "reg",
+                "id": "t14"
+              },
+              "op": "map_set",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 31,
+                "column": 10
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t19"
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t10"
+            },
+            "else_target": {
+              "block": 5,
+              "moves": []
+            },
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 31,
+              "column": 10
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 6,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 4,
+          "instrs": [
+            {
+              "dst": "t21",
+              "local": "l1",
+              "op": "load_local",
+              "path": [
+                {
+                  "name": "Until",
+                  "step": "field"
+                }
+              ],
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 28,
+                "column": 18
+              }
+            },
+            {
+              "dst": "t22",
+              "op": "let",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 28,
+                "column": 24
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t21"
+                },
+                "op": "gt",
+                "rhs": {
+                  "expr": "reg",
+                  "id": "t4"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t22"
+            },
+            "else_target": {
+              "block": 3,
+              "moves": []
+            },
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 28,
+              "column": 24
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 2,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 5,
+          "instrs": [
+            {
+              "dst": "t24",
+              "op": "load",
+              "place": {
+                "field": "Active",
+                "place": "field"
+              },
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 33,
+                "column": 5
+              }
+            },
+            {
+              "dst": "t25",
+              "op": "let",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 33,
+                "column": 3
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t24"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Active",
+                "place": "field"
+              },
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 33,
+                "column": 5
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t25"
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 33,
+              "column": 5
+            },
+            "target": {
+              "block": 6,
+              "moves": []
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 6,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 35,
+                "column": 2
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": true
+                }
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 35,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t27",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 35,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 35,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t27"
+              }
+            ]
+          }
+        },
+        {
+          "id": 7,
+          "instrs": [
+            {
+              "dst": "c1_t4",
+              "op": "load",
+              "place": {
+                "field": "Swept",
+                "place": "field"
+              },
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 72,
+                "column": 12,
+                "call": 1
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 72,
+              "column": 3,
+              "call": 1
+            },
+            "target": {
+              "block": 9,
+              "moves": [
+                {
+                  "dst": "t4",
+                  "value": {
+                    "expr": "reg",
+                    "id": "c1_t4"
+                  }
+                }
+              ]
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 8,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 74,
+              "column": 2,
+              "call": 1
+            },
+            "target": {
+              "block": 9,
+              "moves": [
+                {
+                  "dst": "t4",
+                  "value": {
+                    "expr": "param",
+                    "name": "now"
+                  }
+                }
+              ]
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 9,
+          "instrs": [
+            {
+              "local": "l1",
+              "op": "store_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 27,
+                "column": 2
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "fields": [
+                    {
+                      "name": "Owner",
+                      "ty": {
+                        "kind": "string"
+                      }
+                    },
+                    {
+                      "name": "Until",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    }
+                  ],
+                  "kind": "struct",
+                  "name": "Lease"
+                },
+                "value": {
+                  "kind": "struct",
+                  "value": {
+                    "Owner": {
+                      "kind": "string",
+                      "value": ""
+                    },
+                    "Until": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "dst": "t7",
+              "op": "load",
+              "place": {
+                "field": "Leases",
+                "place": "field"
+              },
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 27,
+                "column": 18
+              }
+            },
+            {
+              "dst": "t9",
+              "elem": {
+                "fields": [
+                  {
+                    "name": "Owner",
+                    "ty": {
+                      "kind": "string"
+                    }
+                  },
+                  {
+                    "name": "Until",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    }
+                  }
+                ],
+                "kind": "struct",
+                "name": "Lease"
+              },
+              "key": {
+                "expr": "param",
+                "name": "name"
+              },
+              "map": {
+                "expr": "reg",
+                "id": "t7"
+              },
+              "ok": "t10",
+              "op": "map_get",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 27,
+                "column": 24
+              }
+            },
+            {
+              "local": "l1",
+              "op": "store_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 27,
+                "column": 2
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t9"
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t10"
+            },
+            "else_target": {
+              "block": 3,
+              "moves": []
+            },
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 27,
+              "column": 2
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 4,
+              "moves": []
+            }
+          }
+        }
+      ],
+      "span": {
+        "file": "maps/buggy/registry.go",
+        "line": 22,
+        "column": 20
+      },
+      "supported": true,
+      "calls": [
+        {
+          "id": 1,
+          "function": "(*Registry).latest",
+          "site": {
+            "file": "maps/buggy/registry.go",
+            "line": 25,
+            "column": 16
+          }
+        }
+      ]
+    },
+    {
+      "name": "Expire",
+      "params": [
+        {
+          "name": "now",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "results": [
+        {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        }
+      ],
+      "locals": [
+        {
+          "id": "l0",
+          "name": "removed",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "l1",
+          "name": "l",
+          "ty": {
+            "fields": [
+              {
+                "name": "Owner",
+                "ty": {
+                  "kind": "string"
+                }
+              },
+              {
+                "name": "Until",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Lease"
+          }
+        }
+      ],
+      "registers": [
+        {
+          "id": "t4",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t6",
+          "ty": {
+            "elem": {
+              "fields": [
+                {
+                  "name": "Owner",
+                  "ty": {
+                    "kind": "string"
+                  }
+                },
+                {
+                  "name": "Until",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                }
+              ],
+              "kind": "struct",
+              "name": "Lease"
+            },
+            "key": {
+              "kind": "string"
+            },
+            "kind": "map"
+          }
+        },
+        {
+          "id": "t10",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t11",
+          "ty": {
+            "kind": "string"
+          }
+        },
+        {
+          "id": "t12",
+          "ty": {
+            "fields": [
+              {
+                "name": "Owner",
+                "ty": {
+                  "kind": "string"
+                }
+              },
+              {
+                "name": "Until",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Lease"
+          }
+        },
+        {
+          "id": "t15",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t16",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t26",
+          "ty": {
+            "elem": {
+              "fields": [
+                {
+                  "name": "Owner",
+                  "ty": {
+                    "kind": "string"
+                  }
+                },
+                {
+                  "name": "Until",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                }
+              ],
+              "kind": "struct",
+              "name": "Lease"
+            },
+            "key": {
+              "kind": "string"
+            },
+            "kind": "map"
+          }
+        },
+        {
+          "id": "t28",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t29",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t17",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t19",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t20",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t23",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t24",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t8",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c1_t1",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "c1_t2",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "c1_t4",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "x1",
+          "ty": {
+            "key": {
+              "kind": "string"
+            },
+            "kind": "keys"
+          }
+        },
+        {
+          "id": "x2",
+          "ty": {
+            "key": {
+              "kind": "string"
+            },
+            "kind": "keys"
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 49,
+                "column": 37
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "0"
+                }
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 50,
+                "column": 11
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "defer_unlock",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 51,
+                "column": 2
+              }
+            },
+            {
+              "dst": "c1_t1",
+              "op": "load",
+              "place": {
+                "field": "Swept",
+                "place": "field"
+              },
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 71,
+                "column": 13,
+                "call": 1
+              }
+            },
+            {
+              "dst": "c1_t2",
+              "op": "let",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 71,
+                "column": 9,
+                "call": 1
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "param",
+                  "name": "now"
+                },
+                "op": "lt",
+                "rhs": {
+                  "expr": "reg",
+                  "id": "c1_t1"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "c1_t2"
+            },
+            "else_target": {
+              "block": 7,
+              "moves": []
+            },
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 71,
+              "column": 9,
+              "call": 1
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 6,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [
+            {
+              "dst": "t8",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 53,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 53,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t8"
+              }
+            ]
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "key": "t11",
+              "map": {
+                "expr": "reg",
+                "id": "t6"
+              },
+              "ok": "t10",
+              "op": "map_next",
+              "seen": "x2",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 53,
+                "column": 2
+              },
+              "todo": "x1",
+              "value": "t12"
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t10"
+            },
+            "else_target": {
+              "block": 4,
+              "moves": []
+            },
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 53,
+              "column": 2
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 3,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 3,
+          "instrs": [
+            {
+              "local": "l1",
+              "op": "store_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 53,
+                "column": 12
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "fields": [
+                    {
+                      "name": "Owner",
+                      "ty": {
+                        "kind": "string"
+                      }
+                    },
+                    {
+                      "name": "Until",
+                      "ty": {
+                        "bits": 64,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    }
+                  ],
+                  "kind": "struct",
+                  "name": "Lease"
+                },
+                "value": {
+                  "kind": "struct",
+                  "value": {
+                    "Owner": {
+                      "kind": "string",
+                      "value": ""
+                    },
+                    "Until": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "local": "l1",
+              "op": "store_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 53,
+                "column": 12
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t12"
+              }
+            },
+            {
+              "dst": "t15",
+              "local": "l1",
+              "op": "load_local",
+              "path": [
+                {
+                  "name": "Until",
+                  "step": "field"
+                }
+              ],
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 54,
+                "column": 8
+              }
+            },
+            {
+              "dst": "t16",
+              "op": "let",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 54,
+                "column": 14
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t15"
+                },
+                "op": "le",
+                "rhs": {
+                  "expr": "reg",
+                  "id": "t4"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t16"
+            },
+            "else_target": {
+              "block": 2,
+              "moves": []
+            },
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 54,
+              "column": 14
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 5,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 4,
+          "instrs": [
+            {
+              "dst": "t17",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 60,
+                "column": 14
+              }
+            },
+            {
+              "dst": "t19",
+              "op": "load",
+              "place": {
+                "field": "Active",
+                "place": "field"
+              },
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 60,
+                "column": 4
+              }
+            },
+            {
+              "dst": "t20",
+              "op": "let",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 60,
+                "column": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t19"
+                },
+                "op": "sub",
+                "rhs": {
+                  "expr": "reg",
+                  "id": "t17"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Active",
+                "place": "field"
+              },
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 60,
+                "column": 4
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t20"
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Swept",
+                "place": "field"
+              },
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 61,
+                "column": 4
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t4"
+              }
+            },
+            {
+              "dst": "t23",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 62,
+                "column": 9
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 62,
+                "column": 2
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t23"
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 62,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t24",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 62,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 62,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t24"
+              }
+            ]
+          }
+        },
+        {
+          "id": 5,
+          "instrs": [
+            {
+              "dst": "t26",
+              "op": "load",
+              "place": {
+                "field": "Leases",
+                "place": "field"
+              },
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 55,
+                "column": 13
+              }
+            },
+            {
+              "key": {
+                "expr": "reg",
+                "id": "t11"
+              },
+              "map": {
+                "expr": "reg",
+                "id": "t26"
+              },
+              "op": "map_delete",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 55,
+                "column": 10
+              }
+            },
+            {
+              "dst": "t28",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 56,
+                "column": 4
+              }
+            },
+            {
+              "dst": "t29",
+              "op": "let",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 56,
+                "column": 4
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t28"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 56,
+                "column": 4
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t29"
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 56,
+              "column": 4
+            },
+            "target": {
+              "block": 4,
+              "moves": []
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 6,
+          "instrs": [
+            {
+              "dst": "c1_t4",
+              "op": "load",
+              "place": {
+                "field": "Swept",
+                "place": "field"
+              },
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 72,
+                "column": 12,
+                "call": 1
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 72,
+              "column": 3,
+              "call": 1
+            },
+            "target": {
+              "block": 8,
+              "moves": [
+                {
+                  "dst": "t4",
+                  "value": {
+                    "expr": "reg",
+                    "id": "c1_t4"
+                  }
+                }
+              ]
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 7,
+          "instrs": [],
+          "term": {
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 74,
+              "column": 2,
+              "call": 1
+            },
+            "target": {
+              "block": 8,
+              "moves": [
+                {
+                  "dst": "t4",
+                  "value": {
+                    "expr": "param",
+                    "name": "now"
+                  }
+                }
+              ]
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 8,
+          "instrs": [
+            {
+              "dst": "t6",
+              "op": "load",
+              "place": {
+                "field": "Leases",
+                "place": "field"
+              },
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 53,
+                "column": 25
+              }
+            },
+            {
+              "map": {
+                "expr": "reg",
+                "id": "t6"
+              },
+              "op": "map_range",
+              "seen": "x2",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 53,
+                "column": 2
+              },
+              "todo": "x1"
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 53,
+              "column": 2
+            },
+            "target": {
+              "block": 2,
+              "moves": []
+            },
+            "term": "jump"
+          }
+        }
+      ],
+      "span": {
+        "file": "maps/buggy/registry.go",
+        "line": 49,
+        "column": 20
+      },
+      "supported": true,
+      "calls": [
+        {
+          "id": 1,
+          "function": "(*Registry).latest",
+          "site": {
+            "file": "maps/buggy/registry.go",
+            "line": 52,
+            "column": 16
+          }
+        }
+      ]
+    },
+    {
+      "name": "Owner",
+      "params": [
+        {
+          "name": "name",
+          "ty": {
+            "kind": "string"
+          }
+        }
+      ],
+      "results": [
+        {
+          "kind": "string"
+        }
+      ],
+      "locals": [],
+      "registers": [
+        {
+          "id": "t1",
+          "ty": {
+            "elem": {
+              "fields": [
+                {
+                  "name": "Owner",
+                  "ty": {
+                    "kind": "string"
+                  }
+                },
+                {
+                  "name": "Until",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                }
+              ],
+              "kind": "struct",
+              "name": "Lease"
+            },
+            "key": {
+              "kind": "string"
+            },
+            "kind": "map"
+          }
+        },
+        {
+          "id": "t2",
+          "ty": {
+            "fields": [
+              {
+                "name": "Owner",
+                "ty": {
+                  "kind": "string"
+                }
+              },
+              {
+                "name": "Until",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            ],
+            "kind": "struct",
+            "name": "Lease"
+          }
+        },
+        {
+          "id": "t3",
+          "ty": {
+            "kind": "string"
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "dst": "t1",
+              "op": "load",
+              "place": {
+                "field": "Leases",
+                "place": "field"
+              },
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 67,
+                "column": 11
+              }
+            },
+            {
+              "dst": "t2",
+              "elem": {
+                "fields": [
+                  {
+                    "name": "Owner",
+                    "ty": {
+                      "kind": "string"
+                    }
+                  },
+                  {
+                    "name": "Until",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    }
+                  }
+                ],
+                "kind": "struct",
+                "name": "Lease"
+              },
+              "key": {
+                "expr": "param",
+                "name": "name"
+              },
+              "map": {
+                "expr": "reg",
+                "id": "t1"
+              },
+              "op": "map_get",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 67,
+                "column": 17
+              }
+            },
+            {
+              "dst": "t3",
+              "op": "let",
+              "span": {
+                "file": "maps/buggy/registry.go",
+                "line": 67,
+                "column": 24
+              },
+              "value": {
+                "expr": "project",
+                "operand": {
+                  "expr": "reg",
+                  "id": "t2"
+                },
+                "path": [
+                  {
+                    "name": "Owner",
+                    "step": "field"
+                  }
+                ]
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "maps/buggy/registry.go",
+              "line": 67,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t3"
+              }
+            ]
+          }
+        }
+      ],
+      "span": {
+        "file": "maps/buggy/registry.go",
+        "line": 66,
+        "column": 20
+      },
+      "supported": true
+    }
+  ],
+  "constants": [],
+  "errors": [],
+  "diagnostics": []
+}

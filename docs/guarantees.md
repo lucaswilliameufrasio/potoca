@@ -27,7 +27,7 @@ declared, or about code that is not in the model.
 |---|---|---|
 | `PROVEN` | Holds for all inputs, no bound. *Not produced by V0.1* (needs a deductive backend). | 0 |
 | `MODEL_CHECKED` | Exhaustive over the finite model the contract defines. | 0 |
-| `BOUNDED_VERIFIED` | Exhaustive up to a bound on the number of calls (`model.max_calls`, or a bound Potoca added after a violation, which the message states). | 0 |
+| `BOUNDED_VERIFIED` | Exhaustive up to a bound on the number of calls (`model.max_calls`, or a bound Potoca added after a violation, which the message states) or on the length of slices and maps (`model.max_len`, when some behaviour needed a longer one). | 0 |
 | `PROPERTY_TESTED` | Held on sampled executions (for example the `Conformance` differential test). Evidence, not proof. | 0 |
 | `VIOLATED` | A counterexample exists. Potoca says whether it is on the model only or **confirmed on the implementation** by replay. | 1 |
 | `INCONCLUSIVE` | No verdict: the model hit something it cannot represent faithfully (a TLC integer overflow, a value outside the type), or a check was vacuous. | 2 |
@@ -68,10 +68,14 @@ property's message:
   adjacent step. This is sound because local operations commute with other
   goroutines' steps (Lipton's reduction). Potoca never merges two shared
   accesses into one step.
-- `defer`red unlocks run, in reverse order, when the function returns or
-  panics.
+- A **call** to another function is not a step: the callee's reads, writes and
+  lock operations are steps of the caller, so other goroutines can run
+  between them. Counterexamples show the call stack of every step.
+- `defer`red calls run, in reverse order, when the function that registered
+  them returns.
 - A **panic** stops the program, as an unrecovered panic does: no caller takes
-  another step. `NoPanic` reports it. `recover` is not supported.
+  another step, and calls that were deferred do not run in the model.
+  `NoPanic` reports it. `recover` is not supported.
 - Integer arithmetic follows Go: types of 16 bits or fewer wrap exactly.
   32- and 64-bit values are represented exactly as long as they fit TLC's
   32-bit integers. If a computation leaves that range, TLC stops with an
@@ -108,6 +112,11 @@ evaluates the violated property on the real state:
   calls, or concerns something a test cannot observe (overflow, which Go
   wraps silently; mutex state).
 
+Postconditions (`ensures`) are checked in the step that returns, whatever
+other calls are doing, and also after an integer overflow. Preconditions
+(`requires`) are assumptions: calls that break them are not explored
+([ADR 0014](adr/0014-action-contracts.md)).
+
 ## Vacuity
 
 A verification that checks nothing looks the same as one that passes. Potoca
@@ -117,6 +126,10 @@ looks for:
   `ActionEffective(<action>)` is `INCONCLUSIVE`. Usually the domain is wrong
   (for example `Expire` can only be called with quantities no reservation
   ever has).
+- **Unused conditions:** an action whose `requires` no call satisfies, a
+  postcondition of an action that never returns, or a postcondition `A => B`
+  whose `A` is never true, makes the contract `INCONCLUSIVE`. An action with
+  postconditions does not have to change state.
 - **Trivial invariants** that are true for every value of their fields,
   reported as a warning.
 - **Unreachable code** inside actions shows up in the mutation score:

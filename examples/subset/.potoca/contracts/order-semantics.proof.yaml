@@ -1,0 +1,22 @@
+version: 1
+description: "Evaluation order where Go specifies it, for the differential test."
+target: { language: go, package: ./order/semantics, type: Meter }
+initial: { K: 1 }
+actions:
+  - name: Operand
+    ensures: [{ name: ReadFirst, assert: "result == (old(N) * 10 + 2) * 100 + old(N) + 1" }]
+  - name: Calls
+    ensures: [{ name: LeftToRight, assert: "result == ((old(N) + 1) * 10 + 5) * 10 + 1" }]
+  - ShortCircuit
+  - Logical
+  - Unrelated
+  - Separate
+  - name: Cases
+    ensures: [{ name: SecondCase, assert: "result == 2" }]
+  - name: Store
+    params: { i: { range: [0, 2] } }
+model: { max_calls: 3 }
+invariants:
+  - name: Counts
+    assert: "N >= 0"
+checks: { vacuity: false }

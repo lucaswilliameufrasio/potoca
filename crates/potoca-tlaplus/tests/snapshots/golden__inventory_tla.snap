@@ -22,7 +22,7 @@ Wrap(x, lo, m) == lo + ((x - lo) % m)
 Unrepresentable(x) == IF x < 0 THEN Assert(FALSE, "potoca:unrepresentable") ELSE x
 ClampNonNeg(x) == IF x < 0 THEN 0 ELSE x
 NoFault == [c |-> 0, msg |-> "", file |-> "", line |-> 0]
-Idle == [proc |-> "idle", pc |-> "", r |-> [z_ |-> 0]]
+Idle == [proc |-> "<idle>", pc |-> "", r |-> [z_ |-> 0]]
 
 Init ==
     /\ st = [Available |-> 2, Capacity |-> 2, Refunded |-> 0, Reserved |-> 0, Sold |-> 0]
@@ -35,7 +35,7 @@ Init ==
     /\ last = [c |-> 0, ev |-> "init", act |-> "", args |-> <<>>, ret |-> <<>>, file |-> "", line |-> 0, chg |-> FALSE]
 
 Call_Reserve(c, a_qty) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Reserve", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, p_qty |-> a_qty, l0 |-> "nil", t4 |-> FALSE, t6 |-> "nil", t7 |-> "nil", t9 |-> 0, t10 |-> FALSE, t11 |-> "nil", t12 |-> "nil", t14 |-> 0, t15 |-> 0, t18 |-> 0, t19 |-> 0, t21 |-> "nil", t5 |-> "nil"]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -93,7 +93,7 @@ S_Reserve_b2s1(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b2s2"] /\ locks' = locks /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 33, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "correct/inventory/inventory.go", line |-> 33] /\ last' = [c |-> c, ev |-> "panic", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 33, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "correct/inventory/inventory.go", line |-> 33] /\ last' = [c |-> c, ev |-> "panic", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 33, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 33, chg |-> FALSE]
 
 S_Reserve_b2s2(c) ==
@@ -145,7 +145,7 @@ S_Reserve_b4s1(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b4s2"] /\ locks' = locks /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 36, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "correct/inventory/inventory.go", line |-> 36] /\ last' = [c |-> c, ev |-> "panic", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 36, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "correct/inventory/inventory.go", line |-> 36] /\ last' = [c |-> c, ev |-> "panic", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 36, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 36, chg |-> FALSE]
 
 S_Reserve_b4s2(c) ==
@@ -224,7 +224,7 @@ S_Reserve_b5s4(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b5s5"] /\ locks' = locks /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 40, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "correct/inventory/inventory.go", line |-> 40] /\ last' = [c |-> c, ev |-> "panic", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 40, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "correct/inventory/inventory.go", line |-> 40] /\ last' = [c |-> c, ev |-> "panic", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 40, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Reserve", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 40, chg |-> FALSE]
 
 S_Reserve_b5s5(c) ==
@@ -241,7 +241,7 @@ S_Reserve_b5s5(c) ==
        /\ ((fr' = [fr EXCEPT ![c] = Idle] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "return", act |-> "Reserve", args |-> <<>>, ret |-> <<r1.t21>>, file |-> "correct/inventory/inventory.go", line |-> 40, chg |-> FALSE]))
 
 Call_Expire(c, a_qty) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Expire", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, p_qty |-> a_qty, l0 |-> "nil", t4 |-> FALSE, t6 |-> "nil", t7 |-> "nil", t9 |-> 0, t10 |-> FALSE, t11 |-> "nil", t12 |-> "nil", t14 |-> 0, t15 |-> 0, t18 |-> 0, t19 |-> 0, t21 |-> "nil", t5 |-> "nil"]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -299,7 +299,7 @@ S_Expire_b2s1(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b2s2"] /\ locks' = locks /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 63, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "correct/inventory/inventory.go", line |-> 63] /\ last' = [c |-> c, ev |-> "panic", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 63, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "correct/inventory/inventory.go", line |-> 63] /\ last' = [c |-> c, ev |-> "panic", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 63, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 63, chg |-> FALSE]
 
 S_Expire_b2s2(c) ==
@@ -351,7 +351,7 @@ S_Expire_b4s1(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b4s2"] /\ locks' = locks /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 66, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "correct/inventory/inventory.go", line |-> 66] /\ last' = [c |-> c, ev |-> "panic", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 66, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "correct/inventory/inventory.go", line |-> 66] /\ last' = [c |-> c, ev |-> "panic", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 66, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 66, chg |-> FALSE]
 
 S_Expire_b4s2(c) ==
@@ -430,7 +430,7 @@ S_Expire_b5s4(c) ==
        IF d = <<>>
        THEN fr' = [fr EXCEPT ![c].pc = "b5s5"] /\ locks' = locks /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 70, chg |-> FALSE]
        ELSE LET m == d[Len(d)] IN
-            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "panicked", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "correct/inventory/inventory.go", line |-> 70] /\ last' = [c |-> c, ev |-> "panic", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 70, chg |-> FALSE])
+            IF locks[m] = 0 THEN locks' = locks /\ (fr' = [fr EXCEPT ![c].proc = "<panicked>", ![c].pc = ""] /\ pnc' = [c |-> c, msg |-> "sync: unlock of unlocked mutex", file |-> "correct/inventory/inventory.go", line |-> 70] /\ last' = [c |-> c, ev |-> "panic", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 70, chg |-> FALSE])
             ELSE locks' = [locks EXCEPT ![m] = 0] /\ fr' = [fr EXCEPT ![c].r.zd = SubSeq(d, 1, Len(d) - 1)] /\ pnc' = pnc /\ last' = [c |-> c, ev |-> "step", act |-> "Expire", args |-> <<>>, ret |-> <<>>, file |-> "correct/inventory/inventory.go", line |-> 70, chg |-> FALSE]
 
 S_Expire_b5s5(c) ==
@@ -482,9 +482,9 @@ Next ==
         \/ S_Expire_b5s4(c)
         \/ S_Expire_b5s5(c)
 
-Quiescent == \A c \in Callers : fr[c].proc = "idle"
+Quiescent == \A c \in Callers : fr[c].proc = "<idle>"
 Healthy == pnc.c = 0 /\ ovf.c = 0
-Busy(c) == fr[c].proc \notin {"idle", "panicked"}
+Busy(c) == fr[c].proc \notin {"<idle>", "<panicked>"}
 Blocked(c) ==
     \/ (fr[c].proc = "Reserve" /\ fr[c].pc = "b0s0" /\ locks.mu # 0)
     \/ (fr[c].proc = "Expire" /\ fr[c].pc = "b0s0" /\ locks.mu # 0)
@@ -492,7 +492,7 @@ Blocked(c) ==
 \* Built-in properties.
 NoPanic == pnc.c = 0
 NoOverflow == ovf.c = 0
-NoDeadlock == (\E c \in Callers : Busy(c)) => (\E c \in Callers : Busy(c) /\ ~Blocked(c))
+NoDeadlock == (pnc.c = 0 /\ \E c \in Callers : Busy(c)) => (\E c \in Callers : Busy(c) /\ ~Blocked(c))
 NoLockLeak == (Quiescent /\ Healthy) => (\A m \in DOMAIN locks : locks[m] = 0)
 Race ==
     \* Available

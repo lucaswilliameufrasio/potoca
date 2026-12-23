@@ -24,10 +24,13 @@ honest documentation of its limits.
 
 ## V0.2: wider Go, discovery, Rust frontend
 
-- Calls to other methods and functions (inlining with call stacks)
-- Slices and maps with bounded models; strings as opaque values
-- `sync.RWMutex`, `sync/atomic`, `sync.WaitGroup`
-- Postconditions on return values (`ensures`) and per-action preconditions
+- [x] Calls to other methods and functions (inlining with call stacks)
+- [x] Strings as opaque values, nested structs, value receivers, `fmt.Errorf`
+      and `errors.Is`
+- [x] Slices, with aliasing and a declared length bound
+- [x] Maps, with every iteration order and the same bound
+- [x] `sync.RWMutex`, `sync/atomic` and `sync.WaitGroup`
+- [x] Postconditions on return values (`ensures`) and per-action preconditions
 - `potoca discover`: heuristics that find state types, mutexes, status
   enums and counters
 - `potoca suggest`: candidate invariants from the code, checked for

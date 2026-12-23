@@ -64,6 +64,22 @@ fn call_text(s: &TraceStep) -> String {
     format!("{}({})", s.action, args.join(", "))
 }
 
+/// How the step's function was reached: ` in f ← file:line`.
+fn stack_text(s: &TraceStep) -> String {
+    s.call_stack
+        .iter()
+        .map(|f| {
+            format!(
+                " in {} ← {}{}:{}",
+                f.function,
+                if f.deferred { "deferred at " } else { "" },
+                f.called_at.file,
+                f.called_at.line
+            )
+        })
+        .collect()
+}
+
 /// Render a counterexample. Sequential traces are folded per call unless
 /// `detailed`; concurrent traces always show every atomic step.
 pub fn counterexample(
@@ -94,7 +110,7 @@ pub fn counterexample(
             let loc = s
                 .location
                 .as_ref()
-                .map(|l| format!("{}:{}", l.file, l.line))
+                .map(|l| format!("{}:{}{}", l.file, l.line, stack_text(s)))
                 .unwrap_or_default();
             let ch = changes(s);
             let _ = writeln!(
@@ -131,16 +147,7 @@ pub fn counterexample(
                     .iter()
                     .map(|(k, (a, b))| format!("{k} {a}→{b}"))
                     .collect();
-                let file = call
-                    .location
-                    .as_ref()
-                    .map(|l| l.file.clone())
-                    .unwrap_or_default();
-                let loc = if lines.is_empty() {
-                    String::new()
-                } else {
-                    format!("{file}:{}", lines.join(","))
-                };
+                let loc = lines.join(" ");
                 let _ = writeln!(
                     out,
                     "{indent}{:>3}. {:<26} → {:<28} {}  {}",
@@ -160,9 +167,27 @@ pub fn counterexample(
                         if !s.changes.is_empty()
                             && let Some(l) = &s.location
                         {
+                            // `a.go:10,12`: lines of the same file and call
+                            // stack share one entry.
                             let line = l.line.to_string();
-                            if !lines.contains(&line) {
-                                lines.push(line);
+                            let (file, stack) = (format!("{}:", l.file), stack_text(s));
+                            match lines.last_mut() {
+                                Some(e)
+                                    if e.starts_with(&file)
+                                        && stack.is_empty()
+                                        && !e.contains(" in ") =>
+                                {
+                                    if !e[file.len()..].split(',').any(|x| x == line) {
+                                        e.push(',');
+                                        e.push_str(&line);
+                                    }
+                                }
+                                _ => {
+                                    let e = format!("{file}{line}{stack}");
+                                    if !lines.contains(&e) {
+                                        lines.push(e);
+                                    }
+                                }
                             }
                         }
                         for (k, (a, b)) in &s.changes {
@@ -296,9 +321,13 @@ pub fn contract(r: &ContractResult, st: &Style, verbose: bool, detailed: bool) -
                 .map(|v| v.to_string())
                 .unwrap_or("?".into()),
             e.depth.map(|v| v.to_string()).unwrap_or("?".into()),
-            match e.max_calls {
-                Some(n) => format!("bounded to {n} calls"),
-                None => "exhaustive".into(),
+            match (e.max_calls, e.max_len) {
+                (Some(n), None) => format!("bounded to {n} calls"),
+                (None, Some(m)) => format!("bounded to slices and maps of {m} elements"),
+                (Some(n), Some(m)) => {
+                    format!("bounded to {n} calls and to slices and maps of {m} elements")
+                }
+                (None, None) => "exhaustive".into(),
             },
             e.callers,
             e.duration_ms as f64 / 1000.0

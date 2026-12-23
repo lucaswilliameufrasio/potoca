@@ -13,6 +13,11 @@ fn examples() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/tickets")
 }
 
+/// Examples of the constructs in docs/go-subset.md.
+fn subset() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/subset")
+}
+
 fn ready() -> bool {
     let ok = cargo_bin_cmd!("potoca")
         .arg("-C")
@@ -31,9 +36,13 @@ fn ready() -> bool {
 }
 
 fn potoca(args: &[&str]) -> (i32, String, String) {
+    potoca_in(examples(), args)
+}
+
+fn potoca_in(dir: PathBuf, args: &[&str]) -> (i32, String, String) {
     let out = cargo_bin_cmd!("potoca")
         .arg("-C")
-        .arg(examples())
+        .arg(dir)
         .args(args)
         .output()
         .unwrap();
@@ -45,9 +54,13 @@ fn potoca(args: &[&str]) -> (i32, String, String) {
 }
 
 fn json(args: &[&str]) -> (i32, Vec<Value>) {
+    json_in(examples(), args)
+}
+
+fn json_in(dir: PathBuf, args: &[&str]) -> (i32, Vec<Value>) {
     let mut a = args.to_vec();
     a.extend(["--format", "json"]);
-    let (code, out, err) = potoca(&a);
+    let (code, out, err) = potoca_in(dir, &a);
     let v: Vec<Value> =
         serde_json::from_str(&out).unwrap_or_else(|e| panic!("bad JSON ({e}): {out}\n{err}"));
     (code, v)
@@ -234,25 +247,26 @@ fn contract_errors_are_usage_errors_not_crashes() {
     assert!(!String::from_utf8_lossy(&out.stderr).contains("panicked"));
 }
 
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    assert!(ok, "git {args:?}");
+}
+
 #[test]
 fn weakening_a_contract_is_flagged() {
-    let git = |dir: &std::path::Path, args: &[&str]| {
-        let ok = Command::new("git")
-            .current_dir(dir)
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        assert!(ok, "git {args:?}");
-    };
     if Command::new("git").arg("--version").output().is_err() {
         eprintln!("SKIPPED: git missing");
         return;
@@ -349,4 +363,820 @@ fn values_tlc_cannot_represent_give_no_verdict() {
     for p in rs[0]["properties"].as_array().unwrap() {
         assert_eq!(p["status"], "INCONCLUSIVE", "{p}");
     }
+}
+
+#[test]
+fn calls_defects_are_found_with_their_call_stack() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "calls-buggy", "--conformance"]);
+    assert_eq!(code, 1);
+    let r = &rs[0];
+    // Check and take are two critical sections in two helpers: overselling
+    // needs another caller between them, and there is no data race.
+    let p = prop(r, "NeverOversold");
+    assert_eq!(p["status"], "VIOLATED");
+    let write = p["counterexample"]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["changes"]["Available"][1] == "-1")
+        .expect("the step that oversells");
+    assert_eq!(write["call_stack"][0]["function"], "(*Stock).take");
+    assert_eq!(
+        write["call_stack"][0]["called_at"]["file"],
+        "calls/buggy/stock.go"
+    );
+    assert_ne!(prop(r, "NoDataRace")["status"], "VIOLATED");
+    // Deferred calls in the wrong order: sequential, so replayed on real Go.
+    let p = prop(r, "StockConsistency");
+    assert_eq!(p["status"], "VIOLATED");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+    assert_eq!(prop(r, "Conformance")["status"], "PROPERTY_TESTED");
+}
+
+#[test]
+fn a_panic_in_a_callee_names_the_call_stack() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "calls-panic"]);
+    assert_eq!(code, 1);
+    let p = prop(&rs[0], "NoPanic");
+    assert_eq!(p["status"], "VIOLATED");
+    assert_eq!(p["location"]["file"], "limits/limits.go");
+    let msg = p["message"].as_str().unwrap();
+    assert!(
+        msg.contains("limits.Check, called at calls/correct/stock.go:"),
+        "{msg}"
+    );
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+}
+
+fn semantics_match_compiled_go(contract: &str) {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", contract, "--conformance"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "Conformance")["status"], "PROPERTY_TESTED");
+    // Bounded by max_calls: never reported as exhaustive.
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED");
+}
+
+/// A throwaway project with one package and one contract.
+fn project(go: &str, contract: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    std::fs::create_dir_all(dir.path().join(".potoca/contracts")).unwrap();
+    write("potoca.toml", "version = 1\n");
+    write("go.mod", "module example.com/small\n\ngo 1.24\n");
+    write("small.go", go);
+    write(".potoca/contracts/small.proof.yaml", contract);
+    dir
+}
+
+#[test]
+fn order_semantics_match_compiled_go() {
+    semantics_match_compiled_go("order-semantics");
+}
+
+/// Compiled Go returns 4, SSA form says 3, and the specification allows both.
+#[test]
+fn an_unspecified_evaluation_order_gives_no_verdict() {
+    if !ready() {
+        return;
+    }
+    for result in [3, 4] {
+        let dir = project(
+            "package small\n\ntype T struct{ N int }\n\nfunc (t *T) inc() int { t.N++; return t.N }\nfunc (t *T) Add() int { t.N = 1; return t.N + t.inc() }\n",
+            &format!(
+                "version: 1\ntarget: {{ language: go, package: ., type: T }}\nactions:\n  - name: Add\n    ensures: [{{ name: Value, assert: \"result == {result}\" }}]\nchecks: {{ vacuity: false }}\n"
+            ),
+        );
+        let (code, rs) = json_in(dir.path().into(), &["verify"]);
+        assert_eq!(code, 2, "{}", rs[0]);
+        assert_eq!(rs[0]["status"], "UNSUPPORTED");
+        let d = &rs[0]["diagnostics"][0];
+        assert_eq!(d["code"], "go.unsupported.evaluation-order");
+        assert_eq!(d["location"]["line"], 6);
+    }
+}
+
+/// The callee takes the lock that protects what the statement reads.
+#[test]
+fn an_order_that_other_callers_can_observe_needs_one_caller() {
+    if !ready() {
+        return;
+    }
+    let go = "package small\n\nimport \"sync\"\n\ntype T struct {\n\tmu sync.Mutex\n\tN  int\n}\n\nfunc (t *T) release() int { t.mu.Unlock(); return 0 }\nfunc (t *T) Set(v int)    { t.mu.Lock(); t.N = v; t.mu.Unlock() }\nfunc (t *T) Get() int     { t.mu.Lock(); return t.N + t.release() }\n";
+    for (callers, status) in [(1, "MODEL_CHECKED"), (2, "UNSUPPORTED")] {
+        let dir = project(
+            go,
+            &format!(
+                "version: 1\ntarget: {{ language: go, package: ., type: T }}\nactions:\n  - {{ name: Set, params: {{ v: {{ range: [0, 1] }} }} }}\n  - Get\ninvariants: [{{ name: Small, assert: \"N <= 1\" }}]\nmodel: {{ callers: {callers} }}\nchecks: {{ vacuity: false }}\n"
+            ),
+        );
+        let (_, rs) = json_in(dir.path().into(), &["verify"]);
+        assert_eq!(rs[0]["status"], status, "{}", rs[0]);
+    }
+}
+
+/// The model of a type with a slice whose actions never touch slices.
+#[test]
+fn an_unused_slice_or_map_field_is_no_obstacle() {
+    if !ready() {
+        return;
+    }
+    for field in ["S []int", "M map[string]int"] {
+        let dir = project(
+            &format!(
+                "package small\n\ntype T struct {{\n\t{field}\n\tN int\n}}\n\nfunc (t *T) Set() {{ t.N = 1 }}\n"
+            ),
+            "version: 1\ntarget: { language: go, package: ., type: T }\nactions: [Set]\ninvariants: [{ name: Small, assert: \"N <= 1\" }]\n",
+        );
+        let (code, rs) = json_in(dir.path().into(), &["verify"]);
+        assert_eq!(code, 0, "{field}: {}", rs[0]);
+        assert_eq!(rs[0]["status"], "MODEL_CHECKED");
+    }
+}
+
+#[test]
+fn call_semantics_match_compiled_go() {
+    semantics_match_compiled_go("calls-semantics");
+}
+
+#[test]
+fn value_semantics_match_compiled_go() {
+    semantics_match_compiled_go("values-semantics");
+}
+
+#[test]
+fn error_semantics_match_compiled_go() {
+    semantics_match_compiled_go("values-errors");
+}
+
+#[test]
+fn slice_semantics_match_compiled_go() {
+    semantics_match_compiled_go("slices-semantics");
+}
+
+#[test]
+fn slices_hold_what_the_specification_says_on_both_sides() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "slices-selfcheck", "--conformance"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "AsSpecified")["status"], "MODEL_CHECKED");
+    assert_eq!(prop(&rs[0], "Conformance")["status"], "PROPERTY_TESTED");
+}
+
+#[test]
+fn defects_in_slices_are_found() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "slices-buggy"]);
+    assert_eq!(code, 1);
+    // The checkpoint shares its array with the live queue.
+    let p = prop(&rs[0], "CheckpointIsKept");
+    assert_eq!(p["status"], "VIOLATED", "{p}");
+    assert_eq!(prop(&rs[0], "NoDataRace")["status"], "VIOLATED");
+}
+
+#[test]
+fn map_semantics_match_compiled_go() {
+    semantics_match_compiled_go("maps-semantics");
+}
+
+#[test]
+fn maps_behave_as_the_specification_says_on_both_sides() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "maps-selfcheck", "--conformance"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "AsSpecified")["status"], "MODEL_CHECKED");
+    assert_eq!(prop(&rs[0], "Conformance")["status"], "PROPERTY_TESTED");
+}
+
+#[test]
+fn defects_in_maps_are_found() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "maps-buggy"]);
+    assert_eq!(code, 1);
+    // The sweep stops at the first expired lease.
+    let p = prop(&rs[0], "SweptLeasesAreGone");
+    assert_eq!(p["status"], "VIOLATED", "{p}");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+    assert_eq!(prop(&rs[0], "NoDataRace")["status"], "VIOLATED");
+    // Without initial leases the map is nil.
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("nil.proof.yaml");
+    std::fs::write(
+        &f,
+        "version: 1\ntarget: { language: go, package: ./maps/buggy, type: Registry }\nactions:\n  - name: Acquire\n    params: { name: { values: [a] }, owner: { values: [me] }, now: { values: [0] } }\nmodel: { max_len: 2 }\n",
+    )
+    .unwrap();
+    let (code, rs) = json_in(subset(), &["verify", f.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    let p = prop(&rs[0], "NoPanic");
+    assert_eq!(p["status"], "VIOLATED");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+}
+
+#[test]
+fn sync_semantics_match_compiled_go() {
+    semantics_match_compiled_go("sync-semantics");
+}
+
+#[test]
+fn defects_with_reader_locks_and_atomics_are_found() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "sync-buggy"]);
+    assert_eq!(code, 1);
+    for name in [
+        "NoDataRace",         // writing under a read lock
+        "NoDeadlock",         // recursive read lock with a waiting writer
+        "AtMostLimit",        // check and add as two atomic operations
+        "ReadsAreConsistent", // readers see half an update
+    ] {
+        let p = prop(&rs[0], name);
+        assert_eq!(p["status"], "VIOLATED", "{p}");
+    }
+}
+
+#[test]
+fn defects_with_wait_groups_are_found() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "jobs-buggy"]);
+    assert_eq!(code, 1);
+    for name in [
+        "NoDataRace", // Add after Wait may have started
+        "NoDeadlock", // waiting with the mutex that Finish needs
+        "NoPanic",    // Done without Add
+    ] {
+        let p = prop(&rs[0], name);
+        assert_eq!(p["status"], "VIOLATED", "{p}");
+    }
+    let p = prop(&rs[0], "NoPanic");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+}
+
+#[test]
+fn broken_postconditions_are_found_and_confirmed() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "ensures-buggy", "--conformance"]);
+    assert_eq!(code, 1);
+    for name in [
+        "PutReportsTheBin",
+        "PutRejectsUnknownBins",
+        "TakeReturnsWhatItRemoved",
+        "FreeCountsTheRoom",
+        "SetLimitSwaps",
+    ] {
+        let p = prop(&rs[0], name);
+        assert_eq!(p["status"], "VIOLATED", "{p}");
+        assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+    }
+    // The state between calls is right, which is all an invariant sees.
+    assert_eq!(prop(&rs[0], "TotalIsTheSum")["status"], "MODEL_CHECKED");
+    assert_eq!(prop(&rs[0], "Conformance")["status"], "PROPERTY_TESTED");
+    let text = rs[0]["assumptions"].to_string();
+    assert!(text.contains("Take only when `bin < NumBins`"), "{text}");
+}
+
+#[test]
+fn postconditions_that_check_nothing_are_not_a_pass() {
+    if !ready() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("vacuous.proof.yaml");
+    std::fs::write(
+        &f,
+        "version: 1\ntarget: { language: go, package: ./ensures/correct, type: Shelf }\nactions:\n  - name: Take\n    params: { bin: { range: [0, 1] } }\n    requires: bin > 1\n    ensures:\n      - { name: Never, assert: result == 7 }\n  - name: Free\n    ensures:\n      - { name: Impossible, assert: 'result > 100 => Total == 7' }\n      - { name: Useful, assert: result == 4 }\n",
+    )
+    .unwrap();
+    let (code, rs) = json_in(subset(), &["verify", f.to_str().unwrap()]);
+    assert_eq!(code, 2, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "INCONCLUSIVE");
+    for name in [
+        "ActionCalled(Take)",
+        "PostconditionRelevant(Never)",
+        "PostconditionRelevant(Impossible)",
+    ] {
+        assert_eq!(prop(&rs[0], name)["status"], "INCONCLUSIVE");
+    }
+    let text = rs[0]["properties"].to_string();
+    assert!(!text.contains("PostconditionRelevant(Useful)"), "{text}");
+    // Free never changes state, but there is something to verify about it.
+    assert!(!text.contains("ActionEffective"), "{text}");
+}
+
+/// A property that only holds for one order of a map iteration is violated,
+/// and the replay finds that order in compiled Go.
+#[test]
+fn map_order_is_not_assumed() {
+    if !ready() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("order.proof.yaml");
+    std::fs::write(
+        &f,
+        "version: 1\ntarget: { language: go, package: ./maps/semantics, type: Atlas }\ninitial:\n  Counts: { a: 1, b: 2 }\nactions: [Walk]\nmodel: { max_len: 2 }\ninvariants:\n  - { name: Sorted, assert: 'len(Trail) == 0 || Trail[0] == \"a\"' }\n",
+    )
+    .unwrap();
+    let (code, rs) = json_in(subset(), &["verify", f.to_str().unwrap()]);
+    assert_eq!(code, 1, "{}", rs[0]);
+    let p = prop(&rs[0], "Sorted");
+    assert_eq!(p["status"], "VIOLATED");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+}
+
+/// A bound that cut something must never read as exhaustive, and without a
+/// bound there is no verdict at all.
+#[test]
+fn length_bounds_are_reported() {
+    if !ready() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let verify = |name: &str, model: &str| {
+        let f = dir.path().join(format!("{name}.proof.yaml"));
+        let text = format!(
+            "version: 1\ntarget: {{ language: go, package: ./slices/semantics, type: Bag }}\nactions:\n  - name: AppendAlias\n    params: {{ x: {{ values: [7] }} }}\n{model}invariants:\n  - {{ name: Short, assert: \"len(Alias) <= 3\" }}\n"
+        );
+        std::fs::write(&f, text).unwrap();
+        json_in(subset(), &["verify", f.to_str().unwrap()])
+    };
+    let (code, rs) = verify("cut", "model: { max_len: 2 }\n");
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED");
+    assert_eq!(rs[0]["exploration"]["max_len"], 2);
+    let p = prop(&rs[0], "Short");
+    assert_eq!(p["status"], "BOUNDED_VERIFIED");
+    assert!(p["message"].as_str().unwrap().contains("max_len = 2"));
+    let text = rs[0]["assumptions"].to_string();
+    assert!(!text.contains("exhaustive over every"), "{text}");
+    // A larger bound reaches the violation.
+    let (code, rs) = verify("reached", "model: { max_len: 4 }\n");
+    assert_eq!(code, 1);
+    let p = prop(&rs[0], "Short");
+    assert_eq!(p["status"], "VIOLATED");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+    let (code, rs) = verify("undeclared", "");
+    assert_eq!(code, 2);
+    assert_eq!(rs[0]["status"], "INCONCLUSIVE");
+}
+
+#[test]
+fn defects_in_strings_and_structs_are_found() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "values-buggy", "--conformance"]);
+    assert_eq!(code, 1);
+    let r = &rs[0];
+    for name in ["KnownStatus", "UsedIsWhatWasSold"] {
+        let p = prop(r, name);
+        assert_eq!(p["status"], "VIOLATED", "{p}");
+        assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+    }
+    // The unlocked struct copy.
+    assert_eq!(prop(r, "NoDataRace")["status"], "VIOLATED");
+    assert_eq!(prop(r, "Conformance")["status"], "PROPERTY_TESTED");
+}
+
+const COUNTER: &str = "package small\n\ntype S struct{ N int }\n\nfunc (s *S) Set() { s.N = 1 }\n";
+const COUNTER_CONTRACT: &str = "version: 1\ntarget: { language: go, package: ., type: S }\nactions: [Set]\ninvariants: [{ name: Small, assert: N <= 1 }]\n";
+
+/// A project next to a directory that is none of its business.
+fn next_to_a_bystander() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let outer = tempfile::tempdir().unwrap();
+    let inner = outer.path().join("p");
+    std::fs::rename(project(COUNTER, COUNTER_CONTRACT).keep(), &inner).unwrap();
+    let bystander = outer.path().join("bystander");
+    std::fs::create_dir(&bystander).unwrap();
+    std::fs::write(bystander.join("keep"), "mine").unwrap();
+    (outer, inner, bystander)
+}
+
+fn untouched(dir: &std::path::Path) -> bool {
+    let names = |d| std::fs::read_dir(d).map(|x| x.count()).unwrap_or(0);
+    names(dir) == 1 && std::fs::read_to_string(dir.join("keep")).is_ok_and(|t| t == "mine")
+}
+
+#[test]
+fn a_contract_name_cannot_lead_out_of_the_output_directory() {
+    if !ready() {
+        return;
+    }
+    let (_outer, p, bystander) = next_to_a_bystander();
+    let c = p.join(".potoca/contracts/small.proof.yaml");
+    let named = format!("{COUNTER_CONTRACT}name: ../../../../bystander\n");
+    std::fs::write(&c, named).unwrap();
+    let (code, out, _) = potoca_in(p.clone(), &["verify"]);
+    assert!(untouched(&bystander), "{out}");
+    assert_eq!(code, 4, "{out}");
+    assert!(out.contains("must be an identifier"), "{out}");
+    // Names taken from file names: this one would be `..`.
+    std::fs::rename(&c, c.with_file_name("...proof.yaml")).unwrap();
+    std::fs::write(c.with_file_name("...proof.yaml"), COUNTER_CONTRACT).unwrap();
+    std::fs::create_dir_all(p.join(".potoca/out/other")).unwrap();
+    let (code, out, _) = potoca_in(p.clone(), &["verify"]);
+    assert_eq!(code, 4, "{out}");
+    assert!(p.join(".potoca/out/other").is_dir());
+}
+
+#[test]
+fn the_output_directory_cannot_leave_the_project() {
+    if !ready() {
+        return;
+    }
+    let (_outer, p, bystander) = next_to_a_bystander();
+    let toml = p.join("potoca.toml");
+    let config = std::fs::read_to_string(&toml).unwrap();
+    for out in ["../bystander", bystander.to_str().unwrap(), "."] {
+        let moved = format!("{config}\n[paths]\noutput = {out:?}\n");
+        std::fs::write(&toml, moved).unwrap();
+        let (code, _, err) = potoca_in(p.clone(), &["verify"]);
+        assert!(untouched(&bystander), "{out}");
+        assert_eq!(code, 3, "{err}");
+        assert!(err.contains("paths.output"), "{err}");
+    }
+    std::fs::write(&toml, config).unwrap();
+    #[cfg(unix)]
+    {
+        let out = p.join(".potoca/out");
+        std::os::unix::fs::symlink(&bystander, &out).unwrap();
+        let (code, shown, err) = potoca_in(p.clone(), &["verify"]);
+        assert!(untouched(&bystander), "{shown}");
+        assert_eq!(code, 4, "{shown}{err}");
+        std::fs::remove_file(&out).unwrap();
+    }
+    let (code, shown, err) = potoca_in(p.clone(), &["verify"]);
+    assert_eq!(code, 0, "{shown}{err}");
+    assert!(
+        p.join(".potoca/out/models/small/Potoca_small.tla")
+            .is_file()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn programs_named_by_the_repository_do_not_run() {
+    use std::os::unix::fs::PermissionsExt;
+    if !ready() {
+        return;
+    }
+    let dir = project(COUNTER, COUNTER_CONTRACT);
+    let mark = dir.path().join("ran");
+    let program = dir.path().join("tool");
+    std::fs::write(&program, format!("#!/bin/sh\ntouch {}\n", mark.display())).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let absolute = program.to_str().unwrap();
+    for (table, key) in [
+        ("go", "frontend"),
+        ("backends.tlc", "java"),
+        ("backends.tlc", "jar"),
+    ] {
+        for value in ["./tool", "tool", absolute] {
+            let config = format!("version = 1\n[{table}]\n{key} = {value:?}\n");
+            std::fs::write(dir.path().join("potoca.toml"), config).unwrap();
+            for cmd in [
+                &["verify", "--no-exec"][..],
+                &["model-check"],
+                &["check"],
+                &["mutate", "small"],
+                &["doctor"],
+            ] {
+                let (code, out, err) = potoca_in(dir.path().into(), cmd);
+                assert!(!mark.exists(), "{key} = {value}: {cmd:?}");
+                assert_ne!(code, 0, "{cmd:?}: {out}{err}");
+                assert!(format!("{out}{err}").contains(key), "{cmd:?}: {out}{err}");
+            }
+        }
+    }
+    // The user can opt in.
+    let config = "version = 1\n[go]\nfrontend = \"tool\"\n";
+    std::fs::write(dir.path().join("potoca.toml"), config).unwrap();
+    potoca_in(dir.path().into(), &["--trust-project-tools", "check"]);
+    assert!(mark.exists());
+}
+
+#[test]
+fn a_diff_without_a_baseline_is_an_error() {
+    let dir = project(COUNTER, COUNTER_CONTRACT);
+    let d = dir.path();
+    let diff = |args: &[&str]| {
+        let all: Vec<&str> = ["contracts", "diff"].iter().chain(args).copied().collect();
+        potoca_in(d.into(), &all)
+    };
+    let (code, out, err) = diff(&[]);
+    assert_eq!(code, 3, "not a repository: {out}{err}");
+    git(d, &["init", "-q"]);
+    git(d, &["add", "."]);
+    git(d, &["commit", "-qm", "init"]);
+    assert_eq!(diff(&[]).0, 0);
+    let (code, out, err) = diff(&["--base", "nonexistent"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(!out.contains("new "), "{out}");
+    assert!(err.contains("nonexistent"), "{err}");
+
+    // New, moved out of sight, unreadable before, deleted.
+    let contracts = d.join(".potoca/contracts");
+    std::fs::copy(
+        contracts.join("small.proof.yaml"),
+        contracts.join("são.proof.yaml"),
+    )
+    .unwrap();
+    let (code, out, _) = diff(&["--strict"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("new "), "{out}");
+    git(d, &["add", "."]);
+    git(d, &["commit", "-qm", "second"]);
+    let (code, out, _) = diff(&["--strict", "small"]);
+    assert_eq!(code, 0, "an unselected contract is not deleted: {out}");
+    std::fs::write(
+        d.join("potoca.toml"),
+        "version = 1\n[paths]\ncontracts = [\"other\"]\n",
+    )
+    .unwrap();
+    let (code, out, err) = diff(&[]);
+    assert_eq!(code, 5, "{out}{err}");
+    git(d, &["checkout", "-q", "potoca.toml"]);
+    std::fs::write(contracts.join("small.proof.yaml"), "version: 1\n").unwrap();
+    git(d, &["commit", "-qam", "broken"]);
+    std::fs::write(contracts.join("small.proof.yaml"), COUNTER_CONTRACT).unwrap();
+    assert_eq!(diff(&[]).0, 0);
+    assert_eq!(diff(&["--strict"]).0, 5);
+    std::fs::remove_file(contracts.join("small.proof.yaml")).unwrap();
+    std::fs::remove_file(contracts.join("são.proof.yaml")).unwrap();
+    let (code, out, _) = diff(&[]);
+    assert_eq!(code, 5, "{out}");
+    assert!(out.contains("deleted"), "{out}");
+}
+
+fn small(go: &str, rest: &str) -> tempfile::TempDir {
+    let contract = format!("version: 1\ntarget: {{ language: go, package: ., type: S }}\n{rest}\n");
+    project(&format!("package small\n\n{go}\n"), &contract)
+}
+
+fn verify_small(go: &str, rest: &str, args: &[&str]) -> (i32, Value) {
+    let dir = small(go, rest);
+    let all: Vec<&str> = ["verify"].iter().chain(args).copied().collect();
+    let (code, rs) = json_in(dir.path().into(), &all);
+    (code, rs[0].clone())
+}
+
+#[test]
+fn properties_of_a_contract_never_disappear() {
+    if !ready() {
+        return;
+    }
+    let go = "type S struct {\n\tN int\n\tL []int\n}\n\nfunc (s *S) Dec() {\n\tif s.N > -2 {\n\t\ts.N--\n\t}\n}\n\nfunc (s *S) Add() int {\n\ts.L = append(s.L, 1)\n\treturn len(s.L)\n}";
+    // The name was used inside Potoca, with and without a length bound.
+    let (code, r) = verify_small(
+        go,
+        "actions: [Dec]\ninvariants: [{ name: WithinBound, assert: N >= 0 }]",
+        &["--exec"],
+    );
+    assert_eq!(code, 1, "{r}");
+    let p = prop(&r, "WithinBound");
+    assert_eq!(p["status"], "VIOLATED");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{p}");
+    let (code, r) = verify_small(
+        go,
+        "actions:\n  - name: Add\n    ensures: [{ name: WithinBound, assert: result < 3 }]\nmodel: { max_len: 2 }",
+        &[],
+    );
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(prop(&r, "WithinBound")["status"], "BOUNDED_VERIFIED");
+    assert_eq!(r["exploration"]["max_len"], 2);
+    // Misspelt keys are not ignored, and built-in names are taken.
+    for (rest, why) in [
+        (
+            "actions:\n  - name: Dec\n    ensure: [{ name: Never, assert: N == 7 }]",
+            "ensure",
+        ),
+        (
+            "actions: [Dec]\ninvariants: [{ name: NoPanic, assert: N >= 0 }]",
+            "built-in",
+        ),
+    ] {
+        let (code, r) = verify_small(go, rest, &[]);
+        assert_eq!(code, 4, "{r}");
+        let message = r["properties"][0]["message"].as_str().unwrap();
+        assert!(message.contains(why), "{message}");
+    }
+}
+
+#[test]
+fn methods_named_like_states_of_the_model_are_ordinary() {
+    if !ready() {
+        return;
+    }
+    for name in ["idle", "panicked", "cut"] {
+        let go = format!(
+            "import \"sync\"\n\ntype S struct {{\n\tmu sync.Mutex\n\tN  int\n}}\n\nfunc (s *S) {name}() {{\n\ts.mu.Lock()\n\ts.mu.Lock()\n\ts.N = 1\n}}"
+        );
+        let (code, r) = verify_small(&go, &format!("actions: [{name}]"), &[]);
+        assert_eq!(code, 1, "{r}");
+        assert_eq!(prop(&r, "NoDeadlock")["status"], "VIOLATED", "{name}");
+    }
+}
+
+#[test]
+fn an_index_is_checked_even_if_nothing_uses_the_element() {
+    if !ready() {
+        return;
+    }
+    let go = "type S struct {\n\tN int\n\tA [2]chan int\n}\n\nfunc (s *S) F(i int) {\n\t_ = &s.A[i]\n\ts.N = 1\n}";
+    let actions = |values: &str| {
+        format!("actions:\n  - name: F\n    params: {{ i: {{ values: {values} }} }}")
+    };
+    let (code, r) = verify_small(go, &actions("[0, 2]"), &["--exec"]);
+    assert_eq!(code, 1, "{r}");
+    let p = prop(&r, "NoPanic");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{p}");
+    assert_eq!(verify_small(go, &actions("[0, 1]"), &[]).0, 0);
+}
+
+#[test]
+fn unusual_but_valid_code_gets_a_verdict() {
+    if !ready() {
+        return;
+    }
+    // An aliased atomic type is an integer.
+    let go = "import \"sync/atomic\"\n\ntype Counter = atomic.Int64\n\ntype S struct {\n\tN    Counter\n\tFlag bool\n}\n\nfunc (s *S) Check() {\n\tif s.N.Load() == 0 {\n\t\ts.Flag = true\n\t}\n}";
+    let (code, r) = verify_small(
+        go,
+        "actions: [Check]\ninvariants: [{ name: Unset, assert: \"!Flag\" }]",
+        &["--exec", "--conformance"],
+    );
+    assert_eq!(code, 1, "{r}");
+    assert_eq!(prop(&r, "Unset")["replay"]["outcome"], "confirmed", "{r}");
+    assert_eq!(prop(&r, "Conformance")["status"], "PROPERTY_TESTED");
+    // Slices and maps that only appear as results.
+    let go = "type S struct{ On bool }\n\nfunc (s *S) Get() []bool {\n\ts.On = true\n\treturn nil\n}\n\nfunc (s *S) Map() map[bool]bool {\n\ts.On = false\n\treturn nil\n}";
+    let (code, r) = verify_small(
+        go,
+        "actions:\n  - name: Get\n    ensures: [{ name: Nil, assert: result == nil }]\n  - Map",
+        &["--exec", "--conformance"],
+    );
+    assert_eq!(code, 0, "{r}");
+    // A recursive type next to what is verified.
+    let go = "type Node struct{ Kids []Node }\n\ntype S struct {\n\tN    int\n\tTree Node\n}\n\nfunc (s *S) Set() { s.N = 1 }";
+    let (code, r) = verify_small(go, "actions: [Set]", &[]);
+    assert_eq!(code, 0, "{r}");
+    // A parameter of an unsupported map type.
+    let go = "type S struct{ N int }\n\nfunc (s *S) F(m map[string][]int) { m[\"a\"] = nil }";
+    let (code, r) = verify_small(go, "actions: [F]", &[]);
+    assert_eq!(code, 2, "{r}");
+    assert_eq!(r["status"], "UNSUPPORTED");
+}
+
+#[test]
+fn a_quantifier_needs_values_only_up_to_the_one_that_decides() {
+    if !ready() {
+        return;
+    }
+    let go = "type S struct{ A [2]int }\n\nfunc (s *S) Set() int {\n\ts.A[1] = 1\n\treturn 1\n}";
+    let holds = |assert: &str| {
+        let rest =
+            format!("actions:\n  - name: Set\n    ensures: [{{ name: P, assert: \"{assert}\" }}]");
+        let (_, r) = verify_small(go, &rest, &["--exec"]);
+        let p = prop(&r, "P").clone();
+        if p["status"] == "VIOLATED" {
+            assert_eq!(p["replay"]["outcome"], "confirmed", "{assert}: {p}");
+        }
+        p["status"] == "MODEL_CHECKED"
+    };
+    assert!(holds("exists i in 0..5: A[i] == result"));
+    assert!(holds("!(forall i in 0..5: A[i] == 0)"));
+    assert!(!holds("exists i in 0..5: A[i] == result + 1"));
+    assert!(!holds("exists i in -1..1: A[i] == result"));
+    assert!(!holds("!(forall i in 0..5: A[i] >= 0 && result == 1)"));
+}
+
+#[test]
+fn nothing_tested_is_not_a_pass() {
+    if !ready() {
+        return;
+    }
+    // Every call blocks: no sequence can run on the implementation.
+    let go = "import \"sync\"\n\ntype S struct {\n\tmu sync.Mutex\n\tN  int\n}\n\nfunc (s *S) Twice() {\n\ts.mu.Lock()\n\ts.mu.Lock()\n\ts.N = 1\n}";
+    let (_, r) = verify_small(go, "actions: [Twice]", &["--exec", "--conformance"]);
+    let p = prop(&r, "Conformance");
+    assert_eq!(p["status"], "INCONCLUSIVE", "{p}");
+    // Mutation: a method without anything to mutate has no score.
+    let dir = small(
+        "type S struct{ N int }\n\nfunc (s *S) Get() int { return s.N }",
+        "actions:\n  - name: Get\n    ensures: [{ name: Zero, assert: result == N }]",
+    );
+    let (code, out, err) = potoca_in(dir.path().into(), &["mutate", "small"]);
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(!out.contains("100%"), "{out}");
+    // A property that already fails kills nothing.
+    let dir = small(
+        "type S struct{ N int }\n\nfunc (s *S) Set() { s.N = 1 }",
+        "actions: [Set]\ninvariants: [{ name: Zero, assert: N == 0 }]",
+    );
+    let (code, out, err) = potoca_in(dir.path().into(), &["mutate", "small"]);
+    assert_eq!(code, 4, "{out}{err}");
+    assert!(err.contains("Zero"), "{err}");
+    // Reaching model.max_len is not a kill.
+    let dir = small(
+        "type S struct{ L []int }\n\nfunc (s *S) Add(n int) {\n\tif n > 0 {\n\t\ts.L = append(s.L, n)\n\t}\n}",
+        "actions:\n  - name: Add\n    params: { n: { range: [0, 1] } }\nmodel: { max_len: 2 }",
+    );
+    let (code, out, err) = potoca_in(dir.path().into(), &["mutate", "small"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("0 killed") && out.contains("SURVIVED"),
+        "{out}"
+    );
+}
+
+#[test]
+fn errors_with_the_same_message_are_not_confused() {
+    if !ready() {
+        return;
+    }
+    let go = "import \"errors\"\n\nvar (\n\tErrA = errors.New(\"same\")\n\tErrB = errors.New(\"same\")\n)\n\ntype S struct{ N int }\n\nfunc (s *S) Do() error {\n\ts.N = 1\n\treturn ErrB\n}\n\nfunc (s *S) Other() error { return ErrA }";
+    let (code, r) = verify_small(
+        go,
+        "actions:\n  - name: Do\n    ensures: [{ name: ReturnsA, assert: result == ErrA }]",
+        &["--exec"],
+    );
+    assert_eq!(code, 1, "{r}");
+    let p = prop(&r, "ReturnsA");
+    assert_eq!(p["status"], "VIOLATED");
+    // `diverged` would accuse the model of a mistake it did not make.
+    assert_eq!(p["replay"]["outcome"], "not_run", "{p}");
+}
+
+#[test]
+fn changed_notices_everything_that_matters() {
+    if !ready() {
+        return;
+    }
+    let dir = project(COUNTER, COUNTER_CONTRACT);
+    let id = || json_in(dir.path().into(), &["verify", "--changed"]).1[0]["id"].clone();
+    let first = id();
+    assert_eq!(id(), first);
+    let edit = |name: &str, from: &str, to: &str| {
+        let path = dir.path().join(name);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from));
+        std::fs::write(path, text.replace(from, to)).unwrap();
+    };
+    edit("go.mod", "go 1.24", "go 1.25");
+    let second = id();
+    assert_ne!(second, first, "the language version");
+    edit(
+        "potoca.toml",
+        "version = 1",
+        "version = 1\n[backends.tlc]\nsandbox = \"off\"",
+    );
+    assert_ne!(id(), second, "the sandbox");
+    // Two files with one text are two results.
+    let contracts = dir.path().join(".potoca/contracts");
+    std::fs::copy(
+        contracts.join("small.proof.yaml"),
+        contracts.join("copy.proof.yaml"),
+    )
+    .unwrap();
+    let (_, rs) = json_in(dir.path().into(), &["verify", "--changed"]);
+    assert_eq!(rs[0]["contract"], "copy");
+    assert_eq!(rs[1]["contract"], "small");
+    edit("potoca.toml", "\"off\"", "\"requierd\"");
+    assert_eq!(potoca_in(dir.path().into(), &["verify"]).0, 3);
+}
+
+#[test]
+fn error_fields_keep_their_identity_in_replays() {
+    if !ready() {
+        return;
+    }
+    let go = "import \"errors\"\n\nvar (\n\tErrA = errors.New(\"a\")\n\tErrB = errors.New(\"b\")\n)\n\ntype S struct {\n\tErr error\n\tN   int\n}\n\nfunc (s *S) Do() {\n\ts.Err = ErrA\n\ts.N = 1\n}\n\nfunc (s *S) Reset() { s.Err = ErrB }";
+    let rest = |assert: &str| {
+        format!("actions: [Do, Reset]\ninvariants: [{{ name: P, assert: \"{assert}\" }}]")
+    };
+    let (code, r) = verify_small(go, &rest("N == 1 => Err != ErrA"), &["--exec"]);
+    assert_eq!(code, 1, "{r}");
+    let p = prop(&r, "P");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{p}");
 }

@@ -1,0 +1,8 @@
+version: 1
+description: "Closing waits for the jobs that were started."
+target: { language: go, package: ./sync/correct, type: Jobs }
+actions: [Start, Finish, Close]
+model: { callers: 2, max_calls: 4 }
+invariants:
+  - name: StoppedMeansDone
+    assert: "Stopped => Running == 0"

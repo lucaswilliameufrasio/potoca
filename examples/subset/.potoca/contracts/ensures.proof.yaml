@@ -1,0 +1,35 @@
+version: 1
+description: "What the calls of a shelf return, and when they may be made."
+target: { language: go, package: ./ensures/correct, type: Shelf }
+actions:
+  - name: Put
+    params: { bin: { range: [-1, 2] }, n: { range: [1, 2] } }
+    ensures:
+      - name: PutAdds
+        assert: "result1 == nil => (result0 == old(Bins[bin]) + n && Bins[bin] == result0)"
+      - name: PutFailsCleanly
+        assert: "result1 != nil => Total == old(Total)"
+      - name: PutReportsTheBin
+        assert: "result1 == ErrFull => result0 == Bins[bin]"
+      - name: PutKnowsItsBins
+        assert: "result1 == ErrNoBin => (bin < 0 || bin >= NumBins)"
+      - name: PutRejectsUnknownBins
+        assert: "(bin < 0 || bin >= NumBins) => result1 == ErrNoBin"
+  - name: Take
+    params: { bin: { range: [0, 2] } }
+    requires: "bin < NumBins"
+    ensures:
+      - name: TakeReturnsWhatItRemoved
+        assert: "result == old(Bins[bin]) && Bins[bin] == 0"
+  - name: Free
+    ensures:
+      - name: FreeCountsTheRoom
+        assert: "result + Total == NumBins * Room"
+  - name: SetLimit
+    params: { limit: { range: [-1, 1] } }
+    ensures:
+      - name: SetLimitSwaps
+        assert: "self.limit == limit && result == old(self.limit)"
+invariants:
+  - name: TotalIsTheSum
+    assert: "Total == Bins[0] + Bins[1]"

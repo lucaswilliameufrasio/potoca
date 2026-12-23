@@ -1,0 +1,24 @@
+version: 1
+description: "Corners of Go's call semantics, for the differential test (no interesting invariant)."
+target: { language: go, package: ./calls/semantics, type: Log }
+actions:
+  - name: Defers
+    params: { n: { range: [0, 3] } }
+  - name: Loop
+    params: { n: { range: [0, 4] } }
+  - name: DeferArgs
+    params: { n: { range: [0, 3] } }
+  - name: NamedResult
+    params: { n: { range: [0, 3] } }
+  - name: Swap
+    params: { a: { values: [1] }, b: { values: [2] }, times: { range: [0, 3] } }
+  - name: Bump
+    params: { i: { range: [0, 2] } }
+  - Raise
+  - name: Nested
+    params: { n: { range: [1, 3] } }
+model: { max_calls: 3 }
+invariants:
+  - name: CellsBounded
+    assert: "forall i in 0..2: Cells[i] <= 3"
+checks: { vacuity: false }

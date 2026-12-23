@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 
-use crate::{ActionSpec, ContractFile, DomainSpec, Literal};
+use crate::{ActionSpec, ContractFile, DomainSpec, Literal, expr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -30,7 +30,7 @@ pub struct Change {
 
 fn domain_set(d: &DomainSpec) -> Option<BTreeSet<String>> {
     match (&d.range, &d.values) {
-        (Some([lo, hi]), None) if hi >= lo && (hi - lo) < 100_000 => {
+        (Some([lo, hi]), None) if hi >= lo && i128::from(*hi) - i128::from(*lo) < 100_000 => {
             Some((*lo..=*hi).map(|v| v.to_string()).collect())
         }
         (None, Some(vals)) => Some(vals.iter().map(lit).collect()),
@@ -45,6 +45,14 @@ fn lit(l: &Literal) -> String {
         Literal::UInt(u) => u.to_string(),
         Literal::List(items) => {
             format!("[{}]", items.iter().map(lit).collect::<Vec<_>>().join(","))
+        }
+        Literal::Str(s) => potoca_ir::text::quote(s),
+        Literal::Map(items) => {
+            let parts: Vec<String> = items
+                .iter()
+                .map(|(k, v)| format!("{}: {}", potoca_ir::text::quote(k), lit(v)))
+                .collect();
+            format!("{{{}}}", parts.join(","))
         }
     }
 }
@@ -95,7 +103,61 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
             );
             continue;
         };
+        match (a.requires(), b.requires()) {
+            (None, Some(new)) => push(
+                Impact::Weakening,
+                format!(
+                    "action {}: precondition added, so calls without `{new}` are no longer explored",
+                    a.name()
+                ),
+            ),
+            (Some(old), None) => push(
+                Impact::Strengthening,
+                format!("action {}: precondition `{old}` removed", a.name()),
+            ),
+            (Some(old), Some(new)) if !expr::same_text(old, new) => push(
+                Impact::Modified,
+                format!(
+                    "action {}: precondition changed from `{old}` to `{new}`",
+                    a.name()
+                ),
+            ),
+            _ => {}
+        }
+        for e in a.ensures() {
+            match b.ensures().iter().find(|n| n.name == e.name) {
+                None => push(
+                    Impact::Weakening,
+                    format!("action {}: postcondition {} removed", a.name(), e.name),
+                ),
+                Some(n) if !expr::same_text(&n.assert, &e.assert) => push(
+                    Impact::Modified,
+                    format!(
+                        "action {}: postcondition {} changed from `{}` to `{}`",
+                        a.name(),
+                        e.name,
+                        e.assert,
+                        n.assert
+                    ),
+                ),
+                _ => {}
+            }
+        }
+        for n in b.ensures() {
+            if !a.ensures().iter().any(|e| e.name == n.name) {
+                push(
+                    Impact::Strengthening,
+                    format!("action {}: postcondition {} added", a.name(), n.name),
+                );
+            }
+        }
         let (pa, pb) = (params(a), params(b));
+        for p in pb.keys().filter(|p| !pa.contains_key(*p)) {
+            push(
+                Impact::Modified,
+                format!("action {}: domain of {p} added", a.name()),
+            );
+        }
         for (p, da) in &pa {
             let Some(db) = pb.get(p) else {
                 push(
@@ -129,6 +191,7 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
                         );
                     }
                 }
+                _ if (&da.range, &da.values) == (&db.range, &db.values) => {}
                 _ => push(
                     Impact::Modified,
                     format!("action {}: domain of {p} changed", a.name()),
@@ -191,11 +254,24 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
         ),
         _ => {}
     }
+    match (old.model.max_len, new.model.max_len) {
+        (Some(a), Some(b)) if b < a => push(
+            Impact::Weakening,
+            format!("slice length bound reduced from {a} to {b}"),
+        ),
+        (Some(a), Some(b)) if b > a => push(
+            Impact::Strengthening,
+            format!("slice length bound increased from {a} to {b}"),
+        ),
+        (None, Some(n)) => push(Impact::Modified, format!("slice length bound {n} added")),
+        (Some(n), None) => push(Impact::Modified, format!("slice length bound {n} removed")),
+        _ => {}
+    }
 
     for inv in &old.invariants {
         match new.invariants.iter().find(|n| n.name == inv.name) {
             None => push(Impact::Weakening, format!("invariant {} removed", inv.name)),
-            Some(n) if normalize(&n.assert) != normalize(&inv.assert) => push(
+            Some(n) if !expr::same_text(&n.assert, &inv.assert) => push(
                 Impact::Modified,
                 format!(
                     "invariant {} changed from `{}` to `{}`",
@@ -260,10 +336,6 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
     out
 }
 
-fn normalize(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +357,26 @@ invariants:
 
     fn changes(new: &str) -> Vec<Change> {
         diff(&parse("a", BASE).unwrap(), &parse("b", new).unwrap())
+    }
+
+    #[test]
+    fn nothing_that_matters_is_normalised_away() {
+        let with = |from: &str, to: &str| {
+            assert!(BASE.contains(from));
+            BASE.replace(from, to)
+        };
+        let named = |text: &str| with("Sold <= 3", &format!("Name == \\\"{text}\\\""));
+        let between = |a: &str, b: &str| diff(&parse("a", a).unwrap(), &parse("b", b).unwrap());
+        assert_eq!(between(&named("a b"), &named("a  b")).len(), 1);
+        assert!(changes(&with("Sold <= 3", "Sold<=  3")).is_empty());
+        let wide = with("[1, 3]", &format!("[{}, {}]", i64::MIN, i64::MAX));
+        assert!(between(&wide, &wide).is_empty());
+        assert_eq!(changes(&wide).len(), 1);
+        let more = with("[1, 3] } }", "[1, 3] }, by: { values: [1] } }");
+        assert_eq!(changes(&more).len(), 1);
+        let values = |v: &str| with("range: [1, 3]", &format!("values: [{v}]"));
+        let (a, b) = (values("{a: 1, b: 2}"), values("{'a: 1,b': 2}"));
+        assert!(!between(&a, &b).is_empty());
     }
 
     #[test]
@@ -328,6 +420,56 @@ invariants:
             cs.iter()
                 .any(|c| c.impact == Impact::Modified && c.what.contains("NoOverselling changed"))
         );
+    }
+
+    #[test]
+    fn string_values_and_struct_initials_are_compared() {
+        let old = BASE
+            .replace("range: [1, 3]", "values: [\"a\", \"b\"]")
+            .replace("Available: 3", "Quota: { Tier: gold }");
+        let new = old
+            .replace("[\"a\", \"b\"]", "[\"a\"]")
+            .replace("gold", "basic");
+        let cs = diff(&parse("a", &old).unwrap(), &parse("b", &new).unwrap());
+        assert!(
+            cs.iter()
+                .any(|c| c.impact == Impact::Weakening
+                    && c.what.contains("no longer explored: \"b\"")),
+            "{cs:?}"
+        );
+        assert!(cs.iter().any(|c| c.what.contains("Quota")), "{cs:?}");
+    }
+
+    #[test]
+    fn conditions_of_actions_are_compared() {
+        let with =
+            |extra: &str| BASE.replace("  - Confirm\n", &format!("  - name: Confirm\n{extra}"));
+        let impact = |old: &str, new: &str| {
+            let (old, new) = (with(old), with(new));
+            let cs = diff(&parse("a", &old).unwrap(), &parse("b", &new).unwrap());
+            assert_eq!(cs.len(), 1, "{cs:?}");
+            assert!(cs[0].what.contains("action Confirm"), "{cs:?}");
+            cs[0].impact
+        };
+        let req = "    requires: Sold > 0\n";
+        assert_eq!(impact("", req), Impact::Weakening);
+        assert_eq!(impact(req, ""), Impact::Strengthening);
+        assert_eq!(impact(req, &req.replace('0', "1")), Impact::Modified);
+        let ens = "    ensures: [{ name: Sells, assert: result > 0 }]\n";
+        assert_eq!(impact(ens, ""), Impact::Weakening);
+        assert_eq!(impact("", ens), Impact::Strengthening);
+        assert_eq!(impact(ens, &ens.replace('0', "1")), Impact::Modified);
+        // A bare name and a name without conditions are the same action.
+        assert!(changes(&with("")).is_empty());
+    }
+
+    #[test]
+    fn a_shorter_length_bound_is_a_weakening() {
+        let old = BASE.replace("callers: 2", "callers: 2, max_len: 4");
+        let new = old.replace("max_len: 4", "max_len: 2");
+        let cs = diff(&parse("a", &old).unwrap(), &parse("b", &new).unwrap());
+        assert_eq!(cs.len(), 1);
+        assert_eq!(cs[0].impact, Impact::Weakening, "{cs:?}");
     }
 
     #[test]

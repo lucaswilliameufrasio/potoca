@@ -22,7 +22,7 @@ Wrap(x, lo, m) == lo + ((x - lo) % m)
 Unrepresentable(x) == IF x < 0 THEN Assert(FALSE, "potoca:unrepresentable") ELSE x
 ClampNonNeg(x) == IF x < 0 THEN 0 ELSE x
 NoFault == [c |-> 0, msg |-> "", file |-> "", line |-> 0]
-Idle == [proc |-> "idle", pc |-> "", r |-> [z_ |-> 0]]
+Idle == [proc |-> "<idle>", pc |-> "", r |-> [z_ |-> 0]]
 
 Init ==
     /\ st = [Balance |-> 0, Captures |-> 0, LastSeq |-> 0, Refunds |-> 0, State |-> 0]
@@ -35,7 +35,7 @@ Init ==
     /\ last = [c |-> 0, ev |-> "init", act |-> "", args |-> <<>>, ret |-> <<>>, file |-> "", line |-> 0, chg |-> FALSE]
 
 Call_Handle(c, a_seq, a_kind) ==
-    /\ fr[c].proc = "idle"
+    /\ fr[c].proc = "<idle>"
     /\ fr' = [fr EXCEPT ![c] = [proc |-> "Handle", pc |-> "b0s0", r |-> [z_ |-> 0, zd |-> <<>>, p_seq |-> a_seq, p_kind |-> a_kind, t0 |-> FALSE, t1 |-> "nil", t5 |-> FALSE, t3 |-> 0, t4 |-> FALSE, t7 |-> FALSE, t9 |-> 0, t10 |-> FALSE, t14 |-> FALSE, t12 |-> 0, t13 |-> FALSE, t22 |-> 0, t23 |-> 0, t26 |-> 0, t27 |-> 0, t30 |-> 0, t31 |-> FALSE, t19 |-> FALSE, t17 |-> 0, t18 |-> FALSE, t34 |-> 0, t35 |-> 0, t38 |-> 0, t39 |-> 0]]]
     /\ clk' = clk
     /\ calls' = calls
@@ -391,9 +391,9 @@ Next ==
         \/ S_Handle_b15s3(c)
         \/ S_Handle_b15s4(c)
 
-Quiescent == \A c \in Callers : fr[c].proc = "idle"
+Quiescent == \A c \in Callers : fr[c].proc = "<idle>"
 Healthy == pnc.c = 0 /\ ovf.c = 0
-Busy(c) == fr[c].proc \notin {"idle", "panicked"}
+Busy(c) == fr[c].proc \notin {"<idle>", "<panicked>"}
 Blocked(c) ==
     \/ FALSE
 

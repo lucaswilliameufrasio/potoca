@@ -6,45 +6,66 @@ import (
 	"go/token"
 	"go/types"
 	"strconv"
+	"unicode/utf8"
 
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/lucaswilliameufrasio/potoca/frontends/go/internal/ir"
 )
 
-// fnTranslator translates one SSA function into an IR procedure.
+// fnTranslator translates one SSA function: the action itself, or one inlined
+// call of another function. All of them write into the same procedure.
 type fnTranslator struct {
-	x      *extractor
-	fn     *ssa.Function
-	proc   *ir.Procedure
-	recv   *ssa.Parameter
-	params map[*ssa.Parameter]string
-	// places maps FieldAddr/IndexAddr values on the receiver to IR places.
-	places map[ssa.Value]ir.Obj
-	// badAddrs maps addresses that cannot be modelled to the reason.
-	badAddrs map[ssa.Value]string
-	mutexes  map[ssa.Value]string
-	locals   map[*ssa.Alloc]string
-	regs     map[ssa.Value]string
+	x  *extractor
+	b  *procBuilder
+	fn *ssa.Function
+	// caller is the translator the call was made from; nil for the action.
+	caller *fnTranslator
+	// callID indexes proc.Calls (1-based); 0 for the action.
+	callID int
+	// prefix keeps the registers of inlined calls apart.
+	prefix string
+	// env binds parameters and captured variables.
+	env map[ssa.Value]binding
+	// addrs maps pointer-valued instructions to what they denote.
+	addrs map[ssa.Value]*address
+	regs  map[ssa.Value]string
 	// panicMsgs maps MakeInterface values used only by panic to their message.
 	panicMsgs map[ssa.Value]string
-	cur       *ir.Block
-	lastSpan  ir.Span
+	// blocks maps SSA blocks to IR blocks.
+	blocks  map[*ssa.BasicBlock]*ir.Block
+	returns []returnSite
+	lowered map[*ssa.Defer]*deferSite
+	// varargs are the arguments of fmt.Errorf calls. consumed are the
+	// instructions that build them, translated as part of the call.
+	varargs    map[*ssa.Slice][]formatArg
+	consumed   map[ssa.Instruction]bool
+	iters      map[*ssa.Range]*mapIter
+	deferOrder []*deferSite
+	// calls records the translated calls by the position of their "(".
+	calls map[token.Pos][]callRecord
+}
+
+func newTranslator(x *extractor, fn *ssa.Function, b *procBuilder) *fnTranslator {
+	return &fnTranslator{
+		x:         x,
+		b:         b,
+		fn:        fn,
+		env:       map[ssa.Value]binding{},
+		addrs:     map[ssa.Value]*address{},
+		regs:      map[ssa.Value]string{},
+		panicMsgs: map[ssa.Value]string{},
+		blocks:    map[*ssa.BasicBlock]*ir.Block{},
+		varargs:   map[*ssa.Slice][]formatArg{},
+		consumed:  map[ssa.Instruction]bool{},
+		iters:     map[*ssa.Range]*mapIter{},
+		calls:     map[token.Pos][]callRecord{},
+	}
 }
 
 func (x *extractor) translate(name string, obj *types.Func, fn *ssa.Function) *ir.Procedure {
-	t := &fnTranslator{
-		x:         x,
-		fn:        fn,
-		params:    map[*ssa.Parameter]string{},
-		places:    map[ssa.Value]ir.Obj{},
-		badAddrs:  map[ssa.Value]string{},
-		mutexes:   map[ssa.Value]string{},
-		locals:    map[*ssa.Alloc]string{},
-		regs:      map[ssa.Value]string{},
-		panicMsgs: map[ssa.Value]string{},
-	}
-	t.proc = &ir.Procedure{
+	b := &procBuilder{reported: map[string]bool{}, sentinelRegs: map[string]ir.Obj{}}
+	b.proc = &ir.Procedure{
 		Name:      name,
 		Params:    []ir.Param{},
 		Results:   []ir.Obj{},
@@ -54,18 +75,34 @@ func (x *extractor) translate(name string, obj *types.Func, fn *ssa.Function) *i
 		Span:      x.span(obj.Pos()),
 		Supported: true,
 	}
-	t.lastSpan = t.proc.Span
-	t.run()
-	return t.proc
+	b.lastSpan = b.proc.Span
+	newTranslator(x, fn, b).run()
+	b.checkIterations()
+	return b.proc
+}
+
+// span is the source location of pos, tagged with the inlined call.
+func (t *fnTranslator) span(pos token.Pos) ir.Span {
+	sp := t.x.span(pos)
+	if sp.File != "" {
+		sp.Call = t.callID
+	}
+	return sp
 }
 
 func (t *fnTranslator) unsupported(code, msg string, pos token.Pos) {
-	sp := t.x.span(pos)
-	if sp.File == "" {
-		sp = t.lastSpan
+	sp := t.spanOf(pos)
+	t.b.proc.Supported = false
+	if t.callID != 0 {
+		key := fmt.Sprintf("%s %s:%d:%d %s", code, sp.File, sp.Line, sp.Column, msg)
+		if t.b.reported[key] {
+			return
+		}
+		t.b.reported[key] = true
+		msg += t.callContext()
 	}
-	t.proc.Supported = false
-	t.x.diag(code, "error", msg, sp, t.proc.Name)
+	sp.Call = 0 // the context is in the message; ids are per procedure
+	t.x.diag(code, "error", msg, sp, t.b.proc.Name)
 }
 
 func (t *fnTranslator) run() {
@@ -74,49 +111,37 @@ func (t *fnTranslator) run() {
 		t.unsupported("go.unsupported.receiver", "not a method", t.fn.Pos())
 		return
 	}
-	if _, ok := sig.Recv().Type().(*types.Pointer); !ok {
-		t.unsupported("go.unsupported.receiver",
-			fmt.Sprintf("method %s has a value receiver; only pointer-receiver methods can change state", t.proc.Name), t.fn.Pos())
-		return
-	}
-	if t.fn.Synthetic != "" {
-		// The pointer method set wraps value-receiver methods; say so
-		// rather than calling them promoted.
-		if obj, ok := t.fn.Object().(*types.Func); ok {
-			if r := obj.Signature().Recv(); r != nil {
-				if _, ptr := r.Type().(*types.Pointer); !ptr && t.x.isTarget(r.Type()) {
-					t.unsupported("go.unsupported.receiver",
-						fmt.Sprintf("method %s has a value receiver; only pointer-receiver methods can change state", t.proc.Name), obj.Pos())
-					return
-				}
-			}
-		}
-		t.unsupported("go.unsupported.promoted",
-			fmt.Sprintf("method %s is synthetic (%s); promoted methods are not supported", t.proc.Name, t.fn.Synthetic), t.fn.Pos())
-		return
-	}
 	if len(t.fn.Blocks) == 0 {
-		t.unsupported("go.unsupported.body", fmt.Sprintf("method %s has no Go body", t.proc.Name), t.fn.Pos())
+		t.unsupported("go.unsupported.body", fmt.Sprintf("method %s has no Go body", t.b.proc.Name), t.fn.Pos())
 		return
 	}
-	if len(t.fn.FreeVars) > 0 || len(t.fn.AnonFuncs) > 0 {
-		t.unsupported("go.unsupported.closure", "closures are not supported", t.fn.Pos())
+	t.env[t.fn.Params[0]] = binding{addr: &address{root: true}}
+	taken := map[string]bool{}
+	for _, p := range t.fn.Params[1:] {
+		taken[p.Name()] = true
 	}
-	t.recv = t.fn.Params[0]
 	for i, p := range t.fn.Params[1:] {
 		name := p.Name()
 		if name == "" || name == "_" {
 			name = "p" + strconv.Itoa(i)
+			for taken[name] {
+				name += "x"
+			}
+			taken[name] = true
 		}
 		ty, reason := t.x.mapType(p.Type())
 		if reason != "" {
 			t.unsupported("go.unsupported.param", fmt.Sprintf("parameter %s: %s", name, reason), p.Pos())
 			ty = ir.BoolType()
 		} else if ty["kind"] == "array" {
-			t.unsupported("go.unsupported.param", fmt.Sprintf("parameter %s: array parameters are not supported", name), p.Pos())
+			t.unsupported("go.unsupported.param", fmt.Sprintf("parameter %s: array parameters of an action are not supported", name), p.Pos())
+		} else if hasRef(ty) {
+			t.unsupported("go.unsupported.param", fmt.Sprintf("parameter %s: slice and map parameters of an action are not supported yet", name), p.Pos())
+		} else if r := t.x.incomplete(p.Type()); r != "" {
+			t.unsupported("go.unsupported.param", fmt.Sprintf("parameter %s: %s", name, r), p.Pos())
 		}
-		t.params[p] = name
-		t.proc.Params = append(t.proc.Params, ir.Param{Name: name, Ty: ty})
+		t.env[p] = binding{expr: ir.ParamRef(name)}
+		t.b.proc.Params = append(t.b.proc.Params, ir.Param{Name: name, Ty: ty})
 	}
 	res := sig.Results()
 	for i := 0; i < res.Len(); i++ {
@@ -124,31 +149,79 @@ func (t *fnTranslator) run() {
 		if reason != "" {
 			t.unsupported("go.unsupported.result", "result: "+reason, t.fn.Pos())
 			ty = ir.BoolType()
+		} else if r := t.x.incomplete(res.At(i).Type()); r != "" {
+			t.unsupported("go.unsupported.result", "result: "+r, t.fn.Pos())
+		} else if hasRef(ty) {
+			t.x.assume("go.assumption.returned-"+refKind(ty), fmt.Sprintf(
+				"assumes callers of %s do not modify the %s it returns, nor read it while other calls run", t.b.proc.Name, refKind(ty)))
 		}
-		t.proc.Results = append(t.proc.Results, ty)
+		t.b.proc.Results = append(t.b.proc.Results, ty)
 	}
+
+	t.body()
+}
+
+// body translates the function's blocks. The entry block of an inlined
+// function continues the caller's current block: entry blocks have no
+// predecessors, so nothing else can jump there.
+func (t *fnTranslator) body() {
+	inlined := t.callID != 0
+	skip := func(b *ssa.BasicBlock) bool {
+		// Control reaches the recover block only through recover().
+		return inlined && b == t.fn.Recover
+	}
+	for i, b := range t.fn.Blocks {
+		switch {
+		case skip(b):
+		case i == 0 && inlined:
+			t.blocks[b] = t.b.cur
+		default:
+			t.blocks[b] = t.b.newBlock()
+		}
+	}
+	t.b.cur = t.blocks[t.fn.Blocks[0]]
 
 	// Pass 1: addresses, locals and registers, in dominator order so that
 	// every address is classified before its uses.
 	for _, b := range t.fn.DomPreorder() {
+		if skip(b) {
+			continue
+		}
 		for _, ins := range b.Instrs {
 			t.classify(ins)
 		}
 	}
+	t.planDefers()
 	// Pass 2: instructions.
-	for _, b := range t.fn.Blocks {
-		t.cur = &ir.Block{ID: b.Index, Instrs: []ir.Obj{}}
-		t.proc.Blocks = append(t.proc.Blocks, t.cur)
+	for i, b := range t.fn.Blocks {
+		if skip(b) {
+			continue
+		}
+		if i > 0 {
+			t.b.cur = t.blocks[b]
+		}
 		for _, ins := range b.Instrs {
-			if sp := t.x.span(ins.Pos()); sp.File != "" {
-				t.lastSpan = sp
+			if sp := t.span(ins.Pos()); sp.File != "" {
+				t.b.lastSpan = sp
 			}
 			t.instr(ins)
 		}
-		if t.cur.Term == nil {
-			t.cur.Term = ir.Obj{"term": "panic", "message": "potoca: block without terminator", "span": t.lastSpan}
+		if t.b.cur.Term == nil && !t.returned(t.b.cur) {
+			t.b.cur.Term = ir.Obj{"term": "panic", "message": "potoca: block without terminator", "span": t.b.lastSpan}
 		}
 	}
+	t.checkOrder()
+}
+
+// returned reports whether the block ends in a return of an inlined function,
+// whose terminator is set when the call is completed.
+func (t *fnTranslator) returned(b *ir.Block) bool {
+	for _, r := range t.returns {
+		if r.block == b {
+			return true
+		}
+	}
+	return false
 }
 
 // classify records addresses, locals and registers before translation so
@@ -156,53 +229,72 @@ func (t *fnTranslator) run() {
 func (t *fnTranslator) classify(ins ssa.Instruction) {
 	switch v := ins.(type) {
 	case *ssa.FieldAddr:
-		if v.X != t.recv {
-			t.badAddrs[v] = "access to a field of something other than the receiver is not supported"
-			return
-		}
-		f := t.x.structT.Field(v.Field)
-		info := t.x.fields[f.Name()]
-		switch {
-		case info.mutex:
-			t.mutexes[v] = f.Name()
-		case info.reason != "":
-			t.badAddrs[v] = fmt.Sprintf("field %s is not modelled: %s", f.Name(), info.reason)
-		default:
-			t.places[v] = ir.FieldPlace(f.Name())
+		if !t.consumed[v] {
+			t.addrs[v] = t.fieldAddr(v)
 		}
 		return
 	case *ssa.IndexAddr:
-		base, ok := t.places[v.X]
-		if !ok || base["place"] != "field" {
-			t.badAddrs[v] = "indexing is only supported on array fields of the receiver"
-			return
+		if !t.consumed[v] {
+			t.addrs[v] = t.indexAddr(v)
 		}
-		field := base["field"].(string)
-		if t.x.fields[field].ty["kind"] != "array" {
-			t.badAddrs[v] = "indexing is only supported on array fields"
-			return
-		}
-		// The index expression is resolved in pass 2 (it may be a register).
-		t.places[v] = ir.IndexPlace(field, nil)
 		return
 	case *ssa.Alloc:
-		if v.Heap {
-			t.unsupported("go.unsupported.alloc", "heap allocation (escaping value) is not supported", v.Pos())
+		if t.markVarargs(v) {
+			return
+		}
+		if store := pointerCell(v); store != nil {
+			// Filled in when the store is classified.
+			t.addrs[v] = &address{cell: &address{loose: true, bad: "pointer variable read before it is assigned"}}
 			return
 		}
 		elem := v.Type().(*types.Pointer).Elem()
 		ty, reason := t.x.mapType(elem)
-		if reason != "" || ty["kind"] == "array" {
-			if reason == "" {
-				reason = "local arrays are not supported"
+		if reason != "" {
+			if v.Heap {
+				t.unsupported("go.unsupported.alloc", "heap allocation (escaping value) is not supported: "+reason, v.Pos())
+			} else {
+				t.unsupported("go.unsupported.local", "local variable: "+reason, v.Pos())
 			}
-			t.unsupported("go.unsupported.local", "local variable: "+reason, v.Pos())
 			return
 		}
-		id := "l" + strconv.Itoa(len(t.proc.Locals))
-		t.locals[v] = id
-		t.proc.Locals = append(t.proc.Locals, ir.Local{ID: id, Name: v.Comment, Ty: ty})
+		if slicedArray(v) {
+			if t.copyable(elem, ty, v.Pos()) {
+				id := t.prefix + v.Name()
+				t.addRegister(id, ir.SliceType(ty["elem"].(ir.Obj)))
+				t.addrs[v] = &address{slice: ir.Reg(id)}
+			}
+			return
+		}
+		// A variable whose address escapes in Go's analysis is still local
+		// to this call: the only uses of its address that translate are
+		// loads, stores and binding it to an inlined call.
+		t.addrs[v] = &address{local: t.b.newLocal(v.Comment, ty)}
 		return
+	case *ssa.Store:
+		if a := t.resolve(v.Addr); a != nil && a.cell != nil {
+			if to := t.resolve(v.Val); to != nil {
+				*a.cell = *to
+			} else {
+				a.cell.loose = true
+				a.cell.bad = fmt.Sprintf("pointer %s of type %s is not modelled", v.Val.Name(), v.Val.Type())
+			}
+		}
+		return
+	case *ssa.UnOp:
+		if v.Op == token.MUL {
+			if a := t.resolve(v.X); a != nil && a.cell != nil {
+				t.addrs[v] = a.cell
+				return
+			}
+		}
+	case *ssa.Call:
+		if isNilCheck(v) {
+			t.addrs[v] = t.resolve(v.Call.Args[0])
+			return
+		}
+		if v.Call.Signature().Results().Len() == 0 || len(*v.Referrers()) == 0 {
+			return
+		}
 	case *ssa.MakeInterface:
 		if c, ok := v.X.(*ssa.Const); ok && c.Value != nil && c.Value.Kind() == constant.String {
 			onlyPanic := true
@@ -218,30 +310,27 @@ func (t *fnTranslator) classify(ins ssa.Instruction) {
 		}
 	}
 	if val, ok := ins.(ssa.Value); ok {
-		if _, isCall := ins.(*ssa.Call); isCall && val.Type() == types.NewTuple() {
-			return
-		}
 		ty, reason := t.x.mapType(val.Type())
-		if reason == "" && ty["kind"] != "array" {
-			id := val.Name()
+		if reason == "" && !t.consumed[ins] {
+			id := t.prefix + val.Name()
 			t.regs[val] = id
-			t.proc.Registers = append(t.proc.Registers, ir.Register{ID: id, Ty: ty})
+			t.b.proc.Registers = append(t.b.proc.Registers, ir.Register{ID: id, Ty: ty})
 		}
 	}
 }
 
 func (t *fnTranslator) emit(op string, pos token.Pos, kv ...any) {
-	sp := t.x.span(pos)
-	if sp.File == "" {
-		sp = t.lastSpan
+	ins := ir.Instr(op, t.spanOf(pos), kv...)
+	t.b.cur.Instrs = append(t.b.cur.Instrs, ins)
+	if e, ok := effectOf(t.b.proc, ins); ok {
+		t.b.effects = append(t.b.effects, e)
 	}
-	t.cur.Instrs = append(t.cur.Instrs, ir.Instr(op, sp, kv...))
 }
 
 func (t *fnTranslator) spanOf(pos token.Pos) ir.Span {
-	sp := t.x.span(pos)
+	sp := t.span(pos)
 	if sp.File == "" {
-		return t.lastSpan
+		return t.b.lastSpan
 	}
 	return sp
 }
@@ -251,11 +340,9 @@ func (t *fnTranslator) expr(v ssa.Value) (ir.Obj, bool) {
 	switch v := v.(type) {
 	case *ssa.Const:
 		return t.constExpr(v)
-	case *ssa.Parameter:
-		if v == t.recv {
-			return nil, false
-		}
-		return ir.ParamRef(t.params[v]), true
+	case *ssa.Parameter, *ssa.FreeVar:
+		e := t.env[v].expr
+		return e, e != nil
 	}
 	if id, ok := t.regs[v]; ok {
 		return ir.Reg(id), true
@@ -268,22 +355,19 @@ func (t *fnTranslator) constExpr(c *ssa.Const) (ir.Obj, bool) {
 	if reason != "" {
 		return nil, false
 	}
+	if c.Value == nil {
+		return ir.Const(zeroValue(ty), ty), true
+	}
 	switch ty["kind"] {
-	case "error":
-		if c.Value == nil {
-			return ir.Const(ir.NilError(), ty), true
+	case "string":
+		if c.Value.Kind() == constant.String && utf8.ValidString(constant.StringVal(c.Value)) {
+			return ir.Const(ir.StringValue(constant.StringVal(c.Value)), ty), true
 		}
 	case "int":
-		if c.Value == nil {
-			return ir.Const(ir.IntValue("0"), ty), true
-		}
 		if c.Value.Kind() == constant.Int {
 			return ir.Const(ir.IntValue(c.Value.ExactString()), ty), true
 		}
 	case "bool":
-		if c.Value == nil {
-			return ir.Const(ir.BoolValue(false), ty), true
-		}
 		if c.Value.Kind() == constant.Bool {
 			return ir.Const(ir.BoolValue(constant.BoolVal(c.Value)), ty), true
 		}
@@ -294,7 +378,13 @@ func (t *fnTranslator) constExpr(c *ssa.Const) (ir.Obj, bool) {
 func (t *fnTranslator) operand(v ssa.Value, ins ssa.Instruction) (ir.Obj, bool) {
 	e, ok := t.expr(v)
 	if !ok {
-		if v == t.recv {
+		a := t.resolve(v)
+		if a != nil && a.bad != "" {
+			t.unsupported("go.unsupported.operand", fmt.Sprintf("%q: %s", ins.String(), a.bad), ins.Pos())
+		} else if a != nil && !a.root {
+			t.unsupported("go.unsupported.pointer",
+				fmt.Sprintf("a pointer is used as a value in %q (aliasing is not supported)", ins.String()), ins.Pos())
+		} else if a != nil {
 			t.unsupported("go.unsupported.receiver-escape",
 				fmt.Sprintf("the receiver is used as a value in %q (aliasing is not supported)", ins.String()), ins.Pos())
 		} else {
@@ -305,63 +395,86 @@ func (t *fnTranslator) operand(v ssa.Value, ins ssa.Instruction) (ir.Obj, bool) 
 	return e, ok
 }
 
-// place resolves an address operand used by a load or store.
-func (t *fnTranslator) place(addr ssa.Value, ins ssa.Instruction) (ir.Obj, bool) {
-	if reason, bad := t.badAddrs[addr]; bad {
-		t.unsupported("go.unsupported.access", reason, ins.Pos())
-		return nil, false
-	}
-	p, ok := t.places[addr]
-	if !ok {
-		return nil, false
-	}
-	if p["place"] == "index" {
-		ia := addr.(*ssa.IndexAddr)
-		idx, ok := t.operand(ia.Index, ins)
-		if !ok {
-			return nil, false
-		}
-		return ir.IndexPlace(p["field"].(string), idx), true
-	}
-	return p, true
-}
-
 var binOps = map[token.Token]string{
 	token.ADD: "add", token.SUB: "sub", token.MUL: "mul", token.QUO: "div", token.REM: "rem",
 	token.EQL: "eq", token.NEQ: "ne", token.LSS: "lt", token.LEQ: "le", token.GTR: "gt", token.GEQ: "ge",
 }
 
 func (t *fnTranslator) instr(ins ssa.Instruction) {
+	if t.consumed[ins] {
+		return // part of a fmt.Errorf call: see markVarargs
+	}
 	switch v := ins.(type) {
 	case *ssa.DebugRef:
 		// Debug-only annotation; carries no semantics.
 	case *ssa.FieldAddr:
-		// Address computation only. Unsupported addresses are reported at use.
+		// Only an address, reported at its use when it is not supported. But
+		// Go panics here if the pointer is nil.
+		if a := t.addrs[v]; a.loose {
+			t.unsupported("go.unsupported.access", a.bad, v.Pos())
+		}
 	case *ssa.IndexAddr:
-		if _, ok := t.places[v]; !ok {
+		_, isSlice := v.X.Type().Underlying().(*types.Slice)
+		if a := t.addrs[v]; a.loose || (a.bad != "" && isSlice) {
+			// Even if nothing uses the address, Go checks the index here.
+			t.unsupported("go.unsupported.access", a.bad, v.Pos())
+			return
+		}
+		if isSlice {
+			if idx, ok := t.operand(v.Index, ins); ok {
+				idxTy, _ := t.x.mapType(v.Index.Type())
+				t.checkIndex(idx, lenOf(t.addrs[v].slice), idxTy, "", ins)
+			}
 			return
 		}
 		// Go checks array bounds when the address is computed.
-		idx, ok := t.operand(v.Index, ins)
+		n := v.X.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array).Len()
+		t.boundsCheck(v.Index, n, ins)
+	case *ssa.Field:
+		t.project(v, v.X, func() (ir.Obj, bool) {
+			f := v.X.Type().Underlying().(*types.Struct).Field(v.Field)
+			if _, reason := t.x.mapField(f); reason != "" {
+				t.unsupported("go.unsupported.access", fmt.Sprintf("field %s is not modelled: %s", f.Name(), reason), v.Pos())
+				return nil, false
+			}
+			return ir.FieldStep(f.Name()), true
+		})
+	case *ssa.Index:
+		arr, ok := v.X.Type().Underlying().(*types.Array)
 		if !ok {
+			t.unsupported("go.unsupported.string", fmt.Sprintf("%q: indexing a string is not supported (strings are opaque)", v.String()), v.Pos())
 			return
 		}
-		field := t.places[v]["field"].(string)
-		arr := t.x.fields[field].ty
-		n := arr["len"].(int64)
-		idxTy, _ := t.x.mapType(v.Index.Type())
-		zero := ir.Const(ir.IntValue("0"), idxTy)
-		length := ir.Const(ir.IntValue(strconv.FormatInt(n, 10)), idxTy)
-		cond := ir.Binary("or", ir.BoolType(),
-			ir.Binary("lt", idxTy, idx, zero),
-			ir.Binary("ge", idxTy, idx, length))
-		t.emit("panic_if", v.Pos(), "cond", cond,
-			"message", fmt.Sprintf("runtime error: index out of range with length %d", n))
+		t.project(v, v.X, func() (ir.Obj, bool) {
+			idx, ok := t.boundsCheck(v.Index, arr.Len(), ins)
+			return ir.IndexStep(idx), ok
+		})
+	case *ssa.MakeSlice:
+		t.makeSlice(v)
+	case *ssa.MakeMap:
+		t.makeMap(v)
+	case *ssa.MapUpdate:
+		t.mapUpdate(v)
+	case *ssa.Lookup:
+		t.lookup(v)
+	case *ssa.Range:
+		t.mapRange(v)
+	case *ssa.Next:
+		t.mapNext(v)
+	case *ssa.Slice:
+		t.reslice(v)
 	case *ssa.Alloc:
+		if a := t.addrs[v]; a != nil && a.slice != nil {
+			arr := v.Type().(*types.Pointer).Elem().Underlying().(*types.Array)
+			elem, _ := t.x.mapType(arr.Elem())
+			n := intConst(arr.Len())
+			t.emit("make_slice", v.Pos(), "dst", a.slice["id"], "elem", elem, "len", n, "cap", n)
+			return
+		}
 		// Locals are declared in pass 1. Go zeroes a fresh local.
-		if id, ok := t.locals[v]; ok {
-			ty := t.proc.Locals[localIndex(id)].Ty
-			t.emit("store_local", v.Pos(), "local", id, "value", zeroExpr(ty))
+		if a := t.addrs[v]; a != nil && a.local != "" {
+			ty := t.b.proc.Locals[localIndex(a.local)].Ty
+			t.emit("store_local", v.Pos(), "local", a.local, "value", ir.Const(zeroValue(ty), ty))
 		}
 	case *ssa.UnOp:
 		t.unop(v)
@@ -396,39 +509,37 @@ func (t *fnTranslator) instr(ins ssa.Instruction) {
 		}
 		t.emit("let", v.Pos(), "dst", dst, "value", x)
 	case *ssa.Store:
-		if id, ok := t.localOf(v.Addr); ok {
-			val, ok := t.operand(v.Val, ins)
-			if !ok {
-				return
-			}
-			t.emit("store_local", v.Pos(), "local", id, "value", val)
+		a := t.resolve(v.Addr)
+		switch {
+		case a != nil && a.cell != nil:
+			// A pointer variable: its target was resolved in pass 1 and is
+			// reported at use when it is not modelled.
+			return
+		case a != nil && a.bad != "":
+			t.unsupported("go.unsupported.access", a.bad, v.Pos())
+			return
+		case a == nil || (a.local == "" && a.field == "" && !a.root && a.slice == nil):
+			t.unsupported("go.unsupported.store", fmt.Sprintf("store %q to this location is not supported", v.String()), v.Pos())
 			return
 		}
-		p, ok := t.place(v.Addr, ins)
-		if !ok {
-			if _, bad := t.badAddrs[v.Addr]; !bad {
-				t.unsupported("go.unsupported.store", fmt.Sprintf("store %q to this location is not supported", v.String()), v.Pos())
-			}
-			return
-		}
-		val, ok := t.operand(v.Val, ins)
-		if !ok {
-			return
-		}
-		t.emit("store", v.Pos(), "place", p, "value", val)
+		t.store(a, v.Val, ins)
 	case *ssa.Call:
-		t.call(v)
-	case *ssa.Defer:
-		callee := v.Call.StaticCallee()
-		if callee != nil && callee.String() == "(*sync.Mutex).Unlock" && len(v.Call.Args) == 1 {
-			if m, ok := t.mutexes[v.Call.Args[0]]; ok {
-				t.emit("defer_unlock", v.Pos(), "mutex", m)
-				return
-			}
+		t.recordCall(v)
+	case *ssa.Extract:
+		// The tuple's instruction writes the extracted registers itself.
+		switch v.Tuple.(type) {
+		case *ssa.Call, *ssa.Lookup, *ssa.Next:
+		default:
+			t.unsupported("go.unsupported.instruction", fmt.Sprintf("%q is not supported", v.String()), v.Pos())
 		}
-		t.unsupported("go.unsupported.defer", fmt.Sprintf("%q: only `defer mu.Unlock()` on a receiver mutex is supported", v.String()), v.Pos())
+	case *ssa.MakeClosure:
+		if !onlyCalled(v) {
+			t.unsupported("go.unsupported.closure", "a closure used as a value is not supported (only calling or deferring it directly)", v.Pos())
+		}
+	case *ssa.Defer:
+		t.deferCall(v)
 	case *ssa.RunDefers:
-		t.emit("run_defers", v.Pos())
+		t.runDefers(v)
 	case *ssa.Phi:
 		// Resolved as parallel moves on incoming edges (see edgeTarget).
 		if _, ok := t.regs[v]; !ok {
@@ -439,13 +550,13 @@ func (t *fnTranslator) instr(ins ssa.Instruction) {
 			t.unsupported("go.unsupported.interface", fmt.Sprintf("%q: interface conversion is not supported", v.String()), v.Pos())
 		}
 	case *ssa.Jump:
-		t.cur.Term = ir.Obj{"term": "jump", "target": t.edgeTarget(ins.Block(), 0), "span": t.spanOf(v.Pos())}
+		t.b.cur.Term = ir.Obj{"term": "jump", "target": t.edgeTarget(ins.Block(), 0), "span": t.spanOf(v.Pos())}
 	case *ssa.If:
 		cond, ok := t.operand(v.Cond, ins)
 		if !ok {
 			cond = ir.Const(ir.BoolValue(false), ir.BoolType())
 		}
-		t.cur.Term = ir.Obj{
+		t.b.cur.Term = ir.Obj{
 			"term":        "branch",
 			"cond":        cond,
 			"then_target": t.edgeTarget(ins.Block(), 0),
@@ -453,6 +564,10 @@ func (t *fnTranslator) instr(ins ssa.Instruction) {
 			"span":        t.spanOf(v.Pos()),
 		}
 	case *ssa.Return:
+		if t.callID != 0 {
+			t.returns = append(t.returns, returnSite{block: t.b.cur, ins: v})
+			return
+		}
 		vals := []ir.Obj{}
 		for _, r := range v.Results {
 			e, ok := t.operand(r, ins)
@@ -461,7 +576,7 @@ func (t *fnTranslator) instr(ins ssa.Instruction) {
 			}
 			vals = append(vals, e)
 		}
-		t.cur.Term = ir.Obj{"term": "return", "values": vals, "span": t.spanOf(v.Pos())}
+		t.b.cur.Term = ir.Obj{"term": "return", "values": vals, "span": t.spanOf(v.Pos())}
 	case *ssa.Panic:
 		msg := "panic"
 		if m, ok := t.panicMsgs[v.X]; ok {
@@ -469,7 +584,7 @@ func (t *fnTranslator) instr(ins ssa.Instruction) {
 		} else {
 			t.unsupported("go.unsupported.panic-value", "panic with a non-constant value is not supported", v.Pos())
 		}
-		t.cur.Term = ir.Obj{"term": "panic", "message": msg, "span": t.spanOf(v.Pos())}
+		t.b.cur.Term = ir.Obj{"term": "panic", "message": msg, "span": t.spanOf(v.Pos())}
 	default:
 		t.unsupported("go.unsupported.instruction", fmt.Sprintf("instruction %q (%T) is not supported", ins.String(), ins), ins.Pos())
 	}
@@ -480,59 +595,61 @@ func localIndex(id string) int {
 	return n
 }
 
-func zeroExpr(ty ir.Obj) ir.Obj {
-	switch ty["kind"] {
-	case "int":
-		return ir.Const(ir.IntValue("0"), ty)
-	case "bool":
-		return ir.Const(ir.BoolValue(false), ty)
-	default:
-		return ir.Const(ir.NilError(), ty)
+// project translates reading a field or element of a struct or array value.
+func (t *fnTranslator) project(v ssa.Value, x ssa.Value, at func() (ir.Obj, bool)) {
+	ins := v.(ssa.Instruction)
+	dst, ok := t.regs[v]
+	if !ok {
+		t.unsupported("go.unsupported.operand", fmt.Sprintf("%q: type %s is not supported", v.String(), v.Type()), v.Pos())
+		return
+	}
+	val, ok := t.operand(x, ins)
+	if !ok {
+		return
+	}
+	if s, ok := at(); ok {
+		t.emit("let", v.Pos(), "dst", dst, "value", ir.Project(val, []ir.Obj{s}))
 	}
 }
 
-func (t *fnTranslator) localOf(addr ssa.Value) (string, bool) {
-	a, ok := addr.(*ssa.Alloc)
-	if !ok {
-		return "", false
-	}
-	id, ok := t.locals[a]
-	return id, ok
+// isNilCheck recognises the receiver check in the wrapper Go generates for a
+// value method called through a pointer. The receiver is never nil here.
+func isNilCheck(v *ssa.Call) bool {
+	b, ok := v.Call.Value.(*ssa.Builtin)
+	return ok && b.Name() == "ssa:wrapnilchk"
 }
 
 func (t *fnTranslator) unop(v *ssa.UnOp) {
 	dst, hasReg := t.regs[v]
 	switch v.Op {
 	case token.MUL: // load
-		if !hasReg {
-			if _, bad := t.badAddrs[v.X]; bad {
-				t.place(v.X, v)
-				return
-			}
-			t.unsupported("go.unsupported.load", fmt.Sprintf("load %q of type %s is not supported", v.String(), v.Type()), v.Pos())
-			return
+		a := t.resolve(v.X)
+		if a != nil && a.cell != nil {
+			return // a pointer variable: resolved in pass 1, reported at use
 		}
-		if id, ok := t.localOf(v.X); ok {
-			t.emit("load_local", v.Pos(), "dst", dst, "local", id)
+		if a != nil && a.bad != "" {
+			t.unsupported("go.unsupported.access", a.bad, v.Pos())
 			return
 		}
 		if g, ok := v.X.(*ssa.Global); ok {
-			if id, ok := t.x.sentinels[g]; ok {
-				t.emit("let", v.Pos(), "dst", dst, "value", ir.Const(ir.ErrorValue(id), ir.ErrorType()))
+			if id, ok := t.x.useSentinel(g); ok && hasReg {
+				e := ir.Const(ir.ErrorValue(id), ir.ErrorType())
+				t.b.sentinelRegs[dst] = e
+				t.emit("let", v.Pos(), "dst", dst, "value", e)
 				return
 			}
 			t.unsupported("go.unsupported.global",
 				fmt.Sprintf("read of package variable %s is not supported (only error sentinels initialised once with errors.New)", g.Name()), v.Pos())
 			return
 		}
-		p, ok := t.place(v.X, v)
-		if !ok {
-			if _, bad := t.badAddrs[v.X]; !bad {
-				t.unsupported("go.unsupported.load", fmt.Sprintf("load %q is not supported", v.String()), v.Pos())
-			}
-			return
+		switch {
+		case !hasReg:
+			t.unsupported("go.unsupported.load", fmt.Sprintf("load %q of type %s is not supported", v.String(), v.Type()), v.Pos())
+		case a != nil && (a.local != "" || a.field != "" || a.root || a.slice != nil):
+			t.load(dst, a, v.Type(), v)
+		default:
+			t.unsupported("go.unsupported.load", fmt.Sprintf("load %q is not supported", v.String()), v.Pos())
 		}
-		t.emit("load", v.Pos(), "dst", dst, "place", p)
 	case token.SUB, token.NOT:
 		if !hasReg {
 			t.unsupported("go.unsupported.unop", fmt.Sprintf("%q is not supported", v.String()), v.Pos())
@@ -568,13 +685,46 @@ func (t *fnTranslator) binop(v *ssa.BinOp) {
 	}
 	dst, hasReg := t.regs[v]
 	operandTy, reason := t.x.mapType(v.X.Type())
-	if !hasReg || reason != "" || operandTy["kind"] == "array" {
+	if operandTy["kind"] == "string" && op != "eq" && op != "ne" {
+		t.unsupported("go.unsupported.string", fmt.Sprintf("%q: only == and != are supported on strings (they are opaque)", v.String()), v.Pos())
+		return
+	}
+	if !hasReg || reason != "" {
 		t.unsupported("go.unsupported.binop", fmt.Sprintf("%q on type %s is not supported", v.String(), v.X.Type()), v.Pos())
 		return
 	}
 	if operandTy["kind"] != "int" && op != "eq" && op != "ne" {
 		t.unsupported("go.unsupported.binop", fmt.Sprintf("%q on type %s is not supported", v.String(), v.X.Type()), v.Pos())
 		return
+	}
+	if operandTy["kind"] == "slice" || operandTy["kind"] == "map" {
+		s := v.X
+		if c, ok := s.(*ssa.Const); ok && c.Value == nil {
+			s = v.Y // Go allows comparing slices and maps with nil only
+		}
+		if e, ok := t.operand(s, v); ok {
+			e = ir.Unary("is_nil", ir.BoolType(), e)
+			if op == "ne" {
+				e = ir.Unary("not", ir.BoolType(), e)
+			}
+			t.emit("let", v.Pos(), "dst", dst, "value", e)
+		}
+		return
+	}
+	if isAggregate(operandTy) {
+		if why := t.x.incomplete(v.X.Type()); why != "" {
+			t.unsupported("go.unsupported.binop", fmt.Sprintf("%q: comparing a whole %s is not supported: %s", v.String(), v.X.Type(), why), v.Pos())
+			return
+		}
+	}
+	if operandTy["kind"] == "error" {
+		_, okX := t.knownError(v.X)
+		_, okY := t.knownError(v.Y)
+		if !okX && !okY {
+			t.unsupported("go.unsupported.error-compare",
+				fmt.Sprintf("%q: errors can only be compared with nil or an error sentinel", v.String()), v.Pos())
+			return
+		}
 	}
 	l, ok1 := t.operand(v.X, v)
 	r, ok2 := t.operand(v.Y, v)
@@ -587,45 +737,6 @@ func (t *fnTranslator) binop(v *ssa.BinOp) {
 			"message", "runtime error: integer divide by zero")
 	}
 	t.emit("let", v.Pos(), "dst", dst, "value", ir.Binary(op, operandTy, l, r))
-}
-
-func (t *fnTranslator) call(v *ssa.Call) {
-	callee := v.Call.StaticCallee()
-	if callee != nil {
-		switch callee.String() {
-		case "(*sync.Mutex).Lock", "(*sync.Mutex).Unlock":
-			if len(v.Call.Args) == 1 {
-				if m, ok := t.mutexes[v.Call.Args[0]]; ok {
-					op := "lock"
-					if callee.Name() == "Unlock" {
-						op = "unlock"
-					}
-					t.emit(op, v.Pos(), "mutex", m)
-					return
-				}
-			}
-		case "errors.New":
-			if msg, ok := errorsNewMessage(v); ok {
-				if dst, ok := t.regs[v]; ok {
-					sp := t.spanOf(v.Pos())
-					id := fmt.Sprintf("errors.New@%s:%d:%d", sp.File, sp.Line, sp.Column)
-					if !t.x.errorIDs[id] {
-						t.x.errorIDs[id] = true
-						m := msg
-						t.x.mod.Errors = append(t.x.mod.Errors, ir.ErrorDecl{ID: id, Message: &m, Span: sp})
-					}
-					t.emit("let", v.Pos(), "dst", dst, "value", ir.Const(ir.ErrorValue(id), ir.ErrorType()))
-					return
-				}
-			}
-		}
-	}
-	what := v.Call.Value.String()
-	if callee != nil {
-		what = callee.String()
-	}
-	t.unsupported("go.unsupported.call",
-		fmt.Sprintf("call to %s is not supported (calls are not inlined yet; supported: sync.Mutex Lock/Unlock, errors.New with a constant message)", what), v.Pos())
 }
 
 // edgeTarget builds the IR target for successor j of block b, including the
@@ -649,7 +760,7 @@ func (t *fnTranslator) edgeTarget(b *ssa.BasicBlock, j int) ir.Target {
 			occurrence--
 		}
 	}
-	target := ir.Target{Block: succ.Index, Moves: []ir.Move{}}
+	target := ir.Target{Block: t.blocks[succ].ID, Moves: []ir.Move{}}
 	for _, ins := range succ.Instrs {
 		phi, ok := ins.(*ssa.Phi)
 		if !ok {

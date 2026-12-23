@@ -5,9 +5,11 @@ use std::time::Duration;
 
 use potoca_core::{Counterexample, Replay};
 use potoca_go::harness::{self, Call};
-use potoca_ir::{Type, Value};
+use potoca_ir::{FieldKind, Type, Value};
 
 use crate::pipeline::{Env, Prepared};
+
+const MAP_ORDER_TRIES: usize = 64;
 
 /// Calls of the trace, in order, if they never overlap.
 pub fn sequential_calls(cx: &Counterexample, p: &Prepared) -> Result<Vec<Call>, String> {
@@ -31,8 +33,8 @@ pub fn sequential_calls(cx: &Counterexample, p: &Prepared) -> Result<Vec<Call>, 
                         .get(&prm.name)
                         .ok_or_else(|| format!("missing argument {}", prm.name))?;
                     let v = match &prm.ty {
-                        Type::Int { .. } | Type::Bool => harness::parse_value(raw, &prm.ty),
-                        _ => None,
+                        Type::Error => None,
+                        ty => harness::parse_value(raw, ty),
                     }
                     .ok_or_else(|| format!("cannot replay argument {}={raw}", prm.name))?;
                     args.push(v);
@@ -71,12 +73,19 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
             reason: "Go wraps integer overflow silently, so a test cannot observe the overflow itself; the model trace shows the operation".into(),
         };
     }
+    // Go picks the order of a map iteration at random: run the calls often
+    // enough to meet the order the counterexample needs.
+    let iterates = calls.iter().any(|c| {
+        let proc = p.module.procedure(&c.method);
+        proc.is_some_and(|x| !x.map_iterations().is_empty())
+    });
+    let tries = if iterates { MAP_ORDER_TRIES } else { 1 };
     let timeout = Duration::from_secs(env.project.config.execution.timeout_seconds.max(1));
     let runs = match harness::run(
         &p.module,
         &env.project.root,
         &p.resolved.initial,
-        std::slice::from_ref(&calls),
+        &vec![calls.clone(); tries],
         timeout,
     ) {
         Ok(r) => r,
@@ -86,12 +95,42 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
             };
         }
     };
-    let Some(run) = runs.into_iter().next() else {
-        return Replay::NotRun {
-            reason: "the harness produced no output".into(),
+    if !iterates {
+        return match runs.first() {
+            Some(run) => judge(p, property, cx, &calls, run),
+            None => Replay::NotRun {
+                reason: "the harness produced no output".into(),
+            },
         };
-    };
+    }
+    let mut verdicts: Vec<Replay> = runs
+        .iter()
+        .map(|run| judge(p, property, cx, &calls, run))
+        .collect();
+    if let Some(i) = verdicts
+        .iter()
+        .position(|r| matches!(r, Replay::Confirmed { .. }))
+    {
+        return verdicts.swap_remove(i);
+    }
+    verdicts
+        .into_iter()
+        .find(|r| matches!(r, Replay::NotRun { .. }))
+        .unwrap_or_else(|| Replay::NotReplayable {
+            reason: format!(
+                "the counterexample depends on the order of a map iteration, and Go did not pick that order in {tries} runs of the same calls"
+            ),
+        })
+}
 
+/// Compare one run of the implementation with the counterexample.
+fn judge(
+    p: &Prepared,
+    property: &str,
+    cx: &Counterexample,
+    calls: &[Call],
+    run: &harness::SequenceRun,
+) -> Replay {
     // Model states after each completed call.
     let model_after: Vec<(&str, Option<&std::collections::BTreeMap<String, String>>)> = cx
         .steps
@@ -126,8 +165,21 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
             && let Some(ms) = model_state
         {
             for (field, mv) in ms.iter() {
+                // Errors are written differently on the two sides; only
+                // whether there is one is compared.
+                let differs = |rv: &String| {
+                    let is_error = p
+                        .module
+                        .field(field)
+                        .is_some_and(|f| matches!(f.kind, FieldKind::Data { ty: Type::Error }));
+                    if is_error {
+                        (rv == "nil") != (mv == "nil")
+                    } else {
+                        rv != mv
+                    }
+                };
                 if let Some(rv) = obs.state.get(field)
-                    && rv != mv
+                    && differs(rv)
                 {
                     return Replay::Diverged {
                         detail: format!(
@@ -158,6 +210,9 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
                 detail: "the implementation did not panic".into(),
             },
         };
+    }
+    if let Some((_, e)) = p.resolved.ensures(property) {
+        return judge_ensures(p, e, calls, run);
     }
     let Some(inv) = p.resolved.invariants.iter().find(|i| i.name == property) else {
         return Replay::NotRun {
@@ -192,6 +247,91 @@ pub fn replay(env: &Env, p: &Prepared, property: &str, cx: &Counterexample) -> R
         },
         Err(e) => Replay::NotRun {
             reason: e.to_string(),
+        },
+    }
+}
+
+/// Read a value written by the trace or by the harness.
+pub fn text_value(text: &str, ty: &Type, m: &potoca_ir::Module) -> Option<Value> {
+    match ty {
+        Type::Error => harness::error_value(text, m),
+        _ => harness::parse_value(text, ty),
+    }
+}
+
+/// Evaluate a postcondition on the last call of a run.
+fn judge_ensures(
+    p: &Prepared,
+    e: &potoca_contracts::ResolvedInvariant,
+    calls: &[Call],
+    run: &harness::SequenceRun,
+) -> Replay {
+    use potoca_contracts::expr;
+    let unreadable = || {
+        Replay::NotRun {
+        reason: "could not tell what the implementation returned (errors are told apart by their message)".into(),
+    }
+    };
+    let n = run.calls.len();
+    let (Some(obs), Some(call)) = (run.calls.last(), calls.get(n.wrapping_sub(1))) else {
+        return unreadable();
+    };
+    let before = match n {
+        1 => &run.initial,
+        _ => &run.calls[n - 2].state,
+    };
+    let facts = (|| {
+        let proc = p.module.procedure(&call.method)?;
+        let names = proc.params.iter().map(|x| x.name.clone());
+        let results = proc.results.iter().zip(&obs.ret);
+        Some((
+            names.zip(call.args.iter().cloned()).collect::<Vec<_>>(),
+            harness::parse_state(before, &p.module)?,
+            harness::parse_state(&obs.state, &p.module)?,
+            results
+                .map(|(ty, v)| text_value(v, ty, &p.module))
+                .collect::<Option<Vec<_>>>()?,
+        ))
+    })();
+    let Some((args, before, after, results)) = facts else {
+        return unreadable();
+    };
+    let st = expr::after_call(
+        &e.expr,
+        &expr::CallFacts {
+            args,
+            before: &before,
+            after: &after,
+            results,
+        },
+    );
+    match expr::eval(&e.expr, &st) {
+        Ok(expr::Val::Bool(false)) => Replay::Confirmed {
+            detail: format!(
+                "call {n} ({}) returned {} on the implementation, and {} is false",
+                call.method,
+                match obs.ret.is_empty() {
+                    true => "nothing".into(),
+                    false => obs.ret.join(", "),
+                },
+                e.name
+            ),
+        },
+        Ok(_) => Replay::Diverged {
+            detail: format!(
+                "{} holds on the implementation after the same calls",
+                e.name
+            ),
+        },
+        // An index out of range: it ensures nothing.
+        Err(err @ expr::EvalError::NoValue(_)) => Replay::Confirmed {
+            detail: format!(
+                "after call {n} ({}) on the implementation, {} has no value: {err}",
+                call.method, e.name
+            ),
+        },
+        Err(err) => Replay::NotRun {
+            reason: err.to_string(),
         },
     }
 }

@@ -1,0 +1,1879 @@
+{
+  "protocol_version": 2,
+  "language": "go",
+  "package": "github.com/lucaswilliameufrasio/potoca/examples/subset/ensures/correct",
+  "package_name": "correct",
+  "package_dir": "ensures/correct",
+  "source_hash": "sha256:ebd889dba69a0cfdf0adce29652e8719affd68c0ddba043a7c8c6f4a70cb07ab",
+  "state": {
+    "name": "Shelf",
+    "fields": [
+      {
+        "name": "mu",
+        "field_kind": "mutex",
+        "span": {
+          "file": "ensures/correct/shelf.go",
+          "line": 21,
+          "column": 2
+        }
+      },
+      {
+        "name": "Bins",
+        "field_kind": "data",
+        "ty": {
+          "elem": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          },
+          "kind": "array",
+          "len": 2
+        },
+        "span": {
+          "file": "ensures/correct/shelf.go",
+          "line": 22,
+          "column": 2
+        }
+      },
+      {
+        "name": "Total",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "ensures/correct/shelf.go",
+          "line": 23,
+          "column": 2
+        }
+      },
+      {
+        "name": "limit",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "ensures/correct/shelf.go",
+          "line": 24,
+          "column": 2
+        }
+      }
+    ],
+    "span": {
+      "file": "ensures/correct/shelf.go",
+      "line": 20,
+      "column": 6
+    }
+  },
+  "procedures": [
+    {
+      "name": "Put",
+      "params": [
+        {
+          "name": "bin",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "name": "n",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "results": [
+        {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        {
+          "kind": "error"
+        }
+      ],
+      "locals": [
+        {
+          "id": "l0",
+          "name": "",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "l1",
+          "name": "",
+          "ty": {
+            "kind": "error"
+          }
+        }
+      ],
+      "registers": [
+        {
+          "id": "t5",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t8",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t9",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t10",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t16",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t13",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t14",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t15",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t19",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t20",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t21",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t22",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t25",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t26",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t29",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t30",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t34",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t35",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t36",
+          "ty": {
+            "kind": "error"
+          }
+        },
+        {
+          "id": "t6",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t7",
+          "ty": {
+            "kind": "error"
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 28,
+                "column": 34
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "0"
+                }
+              }
+            },
+            {
+              "local": "l1",
+              "op": "store_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 28,
+                "column": 39
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": null
+                }
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 29,
+                "column": 11
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "defer_unlock",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 30,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t5",
+              "op": "let",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 31,
+                "column": 9
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "param",
+                  "name": "bin"
+                },
+                "op": "lt",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "0"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t5"
+            },
+            "else_target": {
+              "block": 4,
+              "moves": []
+            },
+            "span": {
+              "file": "ensures/correct/shelf.go",
+              "line": 31,
+              "column": 9
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 2,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [
+            {
+              "dst": "t6",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 31,
+                "column": 9
+              }
+            },
+            {
+              "dst": "t7",
+              "local": "l1",
+              "op": "load_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 31,
+                "column": 9
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "ensures/correct/shelf.go",
+              "line": 31,
+              "column": 9
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t6"
+              },
+              {
+                "expr": "reg",
+                "id": "t7"
+              }
+            ]
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "dst": "t8",
+              "op": "let",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 32,
+                "column": 13
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": "ErrNoBin"
+                }
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 32,
+                "column": 3
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "0"
+                }
+              }
+            },
+            {
+              "local": "l1",
+              "op": "store_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 32,
+                "column": 3
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t8"
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 32,
+                "column": 3
+              }
+            },
+            {
+              "dst": "t9",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 32,
+                "column": 3
+              }
+            },
+            {
+              "dst": "t10",
+              "local": "l1",
+              "op": "load_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 32,
+                "column": 3
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "ensures/correct/shelf.go",
+              "line": 32,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t9"
+              },
+              {
+                "expr": "reg",
+                "id": "t10"
+              }
+            ]
+          }
+        },
+        {
+          "id": 3,
+          "instrs": [
+            {
+              "cond": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "param",
+                    "name": "bin"
+                  },
+                  "op": "lt",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "op": "or",
+                "rhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "param",
+                    "name": "bin"
+                  },
+                  "op": "ge",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "2"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              "message": "runtime error: index out of range with length 2",
+              "op": "panic_if",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 34,
+                "column": 11
+              }
+            },
+            {
+              "dst": "t13",
+              "op": "load",
+              "place": {
+                "field": "Bins",
+                "index": {
+                  "expr": "param",
+                  "name": "bin"
+                },
+                "place": "index"
+              },
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 34,
+                "column": 11
+              }
+            },
+            {
+              "dst": "t14",
+              "op": "let",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 34,
+                "column": 16
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t13"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "param",
+                  "name": "n"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "dst": "t15",
+              "op": "let",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 34,
+                "column": 19
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t14"
+                },
+                "op": "gt",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "2"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t15"
+            },
+            "else_target": {
+              "block": 6,
+              "moves": []
+            },
+            "span": {
+              "file": "ensures/correct/shelf.go",
+              "line": 34,
+              "column": 19
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 5,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 4,
+          "instrs": [
+            {
+              "dst": "t16",
+              "op": "let",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 31,
+                "column": 20
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "param",
+                  "name": "bin"
+                },
+                "op": "ge",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "2"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t16"
+            },
+            "else_target": {
+              "block": 3,
+              "moves": []
+            },
+            "span": {
+              "file": "ensures/correct/shelf.go",
+              "line": 31,
+              "column": 20
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 2,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 5,
+          "instrs": [
+            {
+              "cond": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "param",
+                    "name": "bin"
+                  },
+                  "op": "lt",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "op": "or",
+                "rhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "param",
+                    "name": "bin"
+                  },
+                  "op": "ge",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "2"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              "message": "runtime error: index out of range with length 2",
+              "op": "panic_if",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 35,
+                "column": 16
+              }
+            },
+            {
+              "dst": "t19",
+              "op": "load",
+              "place": {
+                "field": "Bins",
+                "index": {
+                  "expr": "param",
+                  "name": "bin"
+                },
+                "place": "index"
+              },
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 35,
+                "column": 16
+              }
+            },
+            {
+              "dst": "t20",
+              "op": "let",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 35,
+                "column": 23
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": "ErrFull"
+                }
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 35,
+                "column": 3
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t19"
+              }
+            },
+            {
+              "local": "l1",
+              "op": "store_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 35,
+                "column": 3
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t20"
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 35,
+                "column": 3
+              }
+            },
+            {
+              "dst": "t21",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 35,
+                "column": 3
+              }
+            },
+            {
+              "dst": "t22",
+              "local": "l1",
+              "op": "load_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 35,
+                "column": 3
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "ensures/correct/shelf.go",
+              "line": 35,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t21"
+              },
+              {
+                "expr": "reg",
+                "id": "t22"
+              }
+            ]
+          }
+        },
+        {
+          "id": 6,
+          "instrs": [
+            {
+              "cond": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "param",
+                    "name": "bin"
+                  },
+                  "op": "lt",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "op": "or",
+                "rhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "param",
+                    "name": "bin"
+                  },
+                  "op": "ge",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "2"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              "message": "runtime error: index out of range with length 2",
+              "op": "panic_if",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 37,
+                "column": 8
+              }
+            },
+            {
+              "dst": "t25",
+              "op": "load",
+              "place": {
+                "field": "Bins",
+                "index": {
+                  "expr": "param",
+                  "name": "bin"
+                },
+                "place": "index"
+              },
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 37,
+                "column": 8
+              }
+            },
+            {
+              "dst": "t26",
+              "op": "let",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 37,
+                "column": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t25"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "param",
+                  "name": "n"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "cond": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "param",
+                    "name": "bin"
+                  },
+                  "op": "lt",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "op": "or",
+                "rhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "param",
+                    "name": "bin"
+                  },
+                  "op": "ge",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "2"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              "message": "runtime error: index out of range with length 2",
+              "op": "panic_if",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 37,
+                "column": 8
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Bins",
+                "index": {
+                  "expr": "param",
+                  "name": "bin"
+                },
+                "place": "index"
+              },
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 37,
+                "column": 8
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t26"
+              }
+            },
+            {
+              "dst": "t29",
+              "op": "load",
+              "place": {
+                "field": "Total",
+                "place": "field"
+              },
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 38,
+                "column": 4
+              }
+            },
+            {
+              "dst": "t30",
+              "op": "let",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 38,
+                "column": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t29"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "param",
+                  "name": "n"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Total",
+                "place": "field"
+              },
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 38,
+                "column": 4
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t30"
+              }
+            },
+            {
+              "cond": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "param",
+                    "name": "bin"
+                  },
+                  "op": "lt",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "op": "or",
+                "rhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "param",
+                    "name": "bin"
+                  },
+                  "op": "ge",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "2"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              "message": "runtime error: index out of range with length 2",
+              "op": "panic_if",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 39,
+                "column": 15
+              }
+            },
+            {
+              "dst": "t34",
+              "op": "load",
+              "place": {
+                "field": "Bins",
+                "index": {
+                  "expr": "param",
+                  "name": "bin"
+                },
+                "place": "index"
+              },
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 39,
+                "column": 15
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 39,
+                "column": 2
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t34"
+              }
+            },
+            {
+              "local": "l1",
+              "op": "store_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 39,
+                "column": 2
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "error"
+                },
+                "value": {
+                  "kind": "error",
+                  "value": null
+                }
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 39,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t35",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 39,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t36",
+              "local": "l1",
+              "op": "load_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 39,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "ensures/correct/shelf.go",
+              "line": 39,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t35"
+              },
+              {
+                "expr": "reg",
+                "id": "t36"
+              }
+            ]
+          }
+        }
+      ],
+      "span": {
+        "file": "ensures/correct/shelf.go",
+        "line": 28,
+        "column": 17
+      },
+      "supported": true
+    },
+    {
+      "name": "Take",
+      "params": [
+        {
+          "name": "bin",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "results": [
+        {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        }
+      ],
+      "locals": [
+        {
+          "id": "l0",
+          "name": "",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "registers": [
+        {
+          "id": "t6",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t10",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t11",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t13",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t14",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 43,
+                "column": 31
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "0"
+                }
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 44,
+                "column": 11
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "defer_unlock",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 45,
+                "column": 2
+              }
+            },
+            {
+              "cond": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "param",
+                    "name": "bin"
+                  },
+                  "op": "lt",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "op": "or",
+                "rhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "param",
+                    "name": "bin"
+                  },
+                  "op": "ge",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "2"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              "message": "runtime error: index out of range with length 2",
+              "op": "panic_if",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 46,
+                "column": 13
+              }
+            },
+            {
+              "dst": "t6",
+              "op": "load",
+              "place": {
+                "field": "Bins",
+                "index": {
+                  "expr": "param",
+                  "name": "bin"
+                },
+                "place": "index"
+              },
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 46,
+                "column": 13
+              }
+            },
+            {
+              "cond": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "param",
+                    "name": "bin"
+                  },
+                  "op": "lt",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "0"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "op": "or",
+                "rhs": {
+                  "expr": "binary",
+                  "lhs": {
+                    "expr": "param",
+                    "name": "bin"
+                  },
+                  "op": "ge",
+                  "rhs": {
+                    "expr": "const",
+                    "ty": {
+                      "bits": 64,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value": {
+                      "kind": "int",
+                      "value": "2"
+                    }
+                  },
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              "message": "runtime error: index out of range with length 2",
+              "op": "panic_if",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 47,
+                "column": 8
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Bins",
+                "index": {
+                  "expr": "param",
+                  "name": "bin"
+                },
+                "place": "index"
+              },
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 47,
+                "column": 8
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "0"
+                }
+              }
+            },
+            {
+              "dst": "t10",
+              "op": "load",
+              "place": {
+                "field": "Total",
+                "place": "field"
+              },
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 48,
+                "column": 4
+              }
+            },
+            {
+              "dst": "t11",
+              "op": "let",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 48,
+                "column": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t10"
+                },
+                "op": "sub",
+                "rhs": {
+                  "expr": "reg",
+                  "id": "t6"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Total",
+                "place": "field"
+              },
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 48,
+                "column": 4
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t11"
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 49,
+                "column": 2
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t6"
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 49,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t13",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 49,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "ensures/correct/shelf.go",
+              "line": 49,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t13"
+              }
+            ]
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [
+            {
+              "dst": "t14",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "ensures/correct/shelf.go",
+                "line": 49,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "ensures/correct/shelf.go",
+              "line": 49,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t14"
+              }
+            ]
+          }
+        }
+      ],
+      "span": {
+        "file": "ensures/correct/shelf.go",
+        "line": 43,
+        "column": 17
+      },
+      "supported": true
+    }
+  ],
+  "constants": [
+    {
+      "name": "NumBins",
+      "ty": {
+        "bits": 64,
+        "kind": "int",
+        "signed": true
+      },
+      "value": {
+        "kind": "int",
+        "value": "2"
+      },
+      "span": {
+        "file": "ensures/correct/shelf.go",
+        "line": 11,
+        "column": 2
+      }
+    },
+    {
+      "name": "Room",
+      "ty": {
+        "bits": 64,
+        "kind": "int",
+        "signed": true
+      },
+      "value": {
+        "kind": "int",
+        "value": "2"
+      },
+      "span": {
+        "file": "ensures/correct/shelf.go",
+        "line": 12,
+        "column": 2
+      }
+    }
+  ],
+  "errors": [
+    {
+      "id": "ErrFull",
+      "message": "bin is full",
+      "span": {
+        "file": "ensures/correct/shelf.go",
+        "line": 16,
+        "column": 2
+      }
+    },
+    {
+      "id": "ErrNoBin",
+      "message": "no such bin",
+      "span": {
+        "file": "ensures/correct/shelf.go",
+        "line": 17,
+        "column": 2
+      }
+    }
+  ],
+  "diagnostics": [
+    {
+      "code": "go.assumption.sentinel",
+      "severity": "note",
+      "message": "assumes exported error variable ErrFull is never reassigned by other packages",
+      "span": {
+        "file": "ensures/correct/shelf.go",
+        "line": 16,
+        "column": 2
+      }
+    },
+    {
+      "code": "go.assumption.sentinel",
+      "severity": "note",
+      "message": "assumes exported error variable ErrNoBin is never reassigned by other packages",
+      "span": {
+        "file": "ensures/correct/shelf.go",
+        "line": 17,
+        "column": 2
+      }
+    }
+  ]
+}

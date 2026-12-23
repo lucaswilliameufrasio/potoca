@@ -22,6 +22,7 @@ pub const CONTRACT_VERSION: u32 = 1;
 pub const MAX_DOMAIN: usize = 256;
 /// Upper bound on concurrent callers.
 pub const MAX_CALLERS: u32 = 8;
+const MAX_LEN: u32 = 32;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,29 +59,128 @@ pub struct TargetSpec {
 
 /// A literal value in YAML (initial state, argument domains).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(
+    untagged,
+    expecting = "expected a value; the keys of a mapping must differ even without quotes"
+)]
 pub enum Literal {
     Bool(bool),
     Int(i64),
     UInt(u64),
+    Str(String),
     List(Vec<Literal>),
+    /// A struct value; fields not listed hold their zero value. Or a map.
+    Map(#[serde(deserialize_with = "text_keys")] BTreeMap<String, Literal>),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Keys of a mapping as text: maps can have integer and boolean keys.
+fn text_keys<'de, D>(d: D) -> Result<BTreeMap<String, Literal>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+    #[serde(untagged)]
+    enum Key {
+        Bool(bool),
+        Int(i64),
+        UInt(u64),
+        Str(String),
+    }
+    let entries = BTreeMap::<Key, Literal>::deserialize(d)?.into_iter();
+    let mut named = BTreeMap::new();
+    for (k, v) in entries {
+        let k = match k {
+            Key::Bool(b) => b.to_string(),
+            Key::Int(i) => i.to_string(),
+            Key::UInt(i) => i.to_string(),
+            Key::Str(s) => s,
+        };
+        if named.insert(k.clone(), v).is_some() {
+            return Err(serde::de::Error::custom(format!(
+                "the key {k} is given twice, with and without quotes"
+            )));
+        }
+    }
+    Ok(named)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ActionSpec {
     Name(String),
     Full {
         name: String,
-        #[serde(default)]
         params: BTreeMap<String, DomainSpec>,
+        /// Calls that do not satisfy this are not explored.
+        requires: Option<String>,
+        /// Checked when the call returns.
+        ensures: Vec<InvariantSpec>,
     },
+}
+
+/// Written by hand because `untagged` would ignore unknown keys: a misspelt
+/// `ensures` must not go unnoticed.
+impl<'de> Deserialize<'de> for ActionSpec {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Full {
+            name: String,
+            #[serde(default)]
+            params: BTreeMap<String, DomainSpec>,
+            #[serde(default)]
+            requires: Option<String>,
+            #[serde(default)]
+            ensures: Vec<InvariantSpec>,
+        }
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = ActionSpec;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("the name of a method, or a mapping with `name`")
+            }
+
+            fn visit_str<E>(self, name: &str) -> Result<ActionSpec, E> {
+                Ok(ActionSpec::Name(name.into()))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<ActionSpec, A::Error> {
+                let map = serde::de::value::MapAccessDeserializer::new(map);
+                let a = Full::deserialize(map)?;
+                Ok(ActionSpec::Full {
+                    name: a.name,
+                    params: a.params,
+                    requires: a.requires,
+                    ensures: a.ensures,
+                })
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
 }
 
 impl ActionSpec {
     pub fn name(&self) -> &str {
         match self {
             ActionSpec::Name(n) | ActionSpec::Full { name: n, .. } => n,
+        }
+    }
+
+    pub fn requires(&self) -> Option<&str> {
+        match self {
+            ActionSpec::Name(_) => None,
+            ActionSpec::Full { requires, .. } => requires.as_deref(),
+        }
+    }
+
+    pub fn ensures(&self) -> &[InvariantSpec] {
+        match self {
+            ActionSpec::Name(_) => &[],
+            ActionSpec::Full { ensures, .. } => ensures,
         }
     }
 }
@@ -111,6 +211,8 @@ pub struct ModelSpec {
     /// BOUNDED_VERIFIED instead of MODEL_CHECKED.
     #[serde(default)]
     pub max_calls: Option<u32>,
+    /// Longest slice explored.
+    pub max_len: Option<u32>,
 }
 
 fn one() -> u32 {
@@ -122,6 +224,7 @@ impl Default for ModelSpec {
         ModelSpec {
             callers: 1,
             max_calls: None,
+            max_len: None,
         }
     }
 }
@@ -209,7 +312,30 @@ pub fn parse(file: &str, text: &str) -> Result<ContractFile, ContractError> {
             ),
         });
     }
+    let named = match &c.name {
+        Some(name) if is_identifier(name) => Ok(()),
+        Some(name) => Err(format!(
+            "name: {name:?} must be an identifier (letters, digits, underscore)"
+        )),
+        None => check_file_name(&default_name(file)),
+    };
+    named.map_err(|message| ContractError::Invalid {
+        file: file.into(),
+        message,
+    })?;
     Ok(c)
+}
+
+/// The name of a contract names files too: it must be one plain component of
+/// a path.
+pub fn check_file_name(name: &str) -> Result<(), String> {
+    let plain = |c: char| !c.is_control() && !matches!(c, '/' | '\\' | ':');
+    if name.is_empty() || name.starts_with('.') || !name.chars().all(plain) {
+        return Err(format!(
+            "{name:?} cannot name a contract: rename the file, or give the contract a `name`"
+        ));
+    }
+    Ok(())
 }
 
 /// An argument domain after resolution.
@@ -223,6 +349,9 @@ pub struct Domain {
 pub struct ResolvedAction {
     pub name: String,
     pub params: Vec<(String, Domain)>,
+    /// Source and expression.
+    pub requires: Option<(String, expr::Expr)>,
+    pub ensures: Vec<ResolvedInvariant>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -244,6 +373,8 @@ pub struct Resolved {
     pub actions: Vec<ResolvedAction>,
     pub callers: u32,
     pub max_calls: Option<u32>,
+    /// Longest slice explored.
+    pub max_len: Option<u32>,
     pub invariants: Vec<ResolvedInvariant>,
     pub checks: Checks,
     pub assumptions: Vec<String>,
@@ -255,6 +386,66 @@ impl Resolved {
     pub fn action(&self, name: &str) -> Option<&ResolvedAction> {
         self.actions.iter().find(|a| a.name == name)
     }
+
+    /// The postcondition called `name`, and its action.
+    pub fn ensures(&self, name: &str) -> Option<(&ResolvedAction, &ResolvedInvariant)> {
+        self.actions
+            .iter()
+            .find_map(|a| Some((a, a.ensures.iter().find(|e| e.name == name)?)))
+    }
+}
+
+/// Built-in properties, as results name them.
+pub const BUILTIN_PROPERTIES: &[&str] = &[
+    "NoPanic",
+    "NoOverflow",
+    "NoDeadlock",
+    "NoLockLeak",
+    "NoDataRace",
+    "Conformance",
+];
+
+/// Invariants and postconditions share one set of names.
+fn check_name(name: &str, seen: &mut Vec<String>) -> Result<(), String> {
+    if !is_identifier(name) {
+        return Err(format!(
+            "invariant name `{name}` must be an identifier (letters, digits, underscore)"
+        ));
+    }
+    if BUILTIN_PROPERTIES.contains(&name) {
+        return Err(format!(
+            "`{name}` is a built-in property: give the invariant another name"
+        ));
+    }
+    if seen.iter().any(|x| x == name) {
+        return Err(format!("invariant `{name}` is declared twice"));
+    }
+    seen.push(name.into());
+    Ok(())
+}
+
+/// Compile an expression that must be boolean.
+fn compile_named(
+    file: &str,
+    name: &str,
+    source: &str,
+    names: &expr::Names,
+) -> Result<expr::Expr, ContractError> {
+    let fail = |message: String, span| ContractError::Expression {
+        file: file.into(),
+        invariant: name.into(),
+        source_text: source.into(),
+        message,
+        span,
+    };
+    let e = expr::compile_in(source, names).map_err(|e| fail(e.message, e.span))?;
+    if e.ty != expr::Ty::Bool {
+        return Err(fail(
+            "an invariant must be a boolean expression".into(),
+            (0, source.len()),
+        ));
+    }
+    Ok(e)
 }
 
 /// Name a contract from its file name: `inventory.proof.yaml` -> `inventory`.
@@ -298,6 +489,53 @@ fn literal_value(lit: &Literal, ty: &Type, what: &str) -> Result<Value, String> 
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(Value::Array(vals))
         }
+        (Literal::Str(s), Type::String { .. }) => Ok(Value::String(s.clone())),
+        (Literal::Map(items), Type::Struct { fields, .. }) => {
+            if let Some(k) = items.keys().find(|k| !fields.iter().any(|f| &f.name == *k)) {
+                return Err(format!(
+                    "{what}: {} has no modelled field `{k}`",
+                    ty.describe()
+                ));
+            }
+            fields
+                .iter()
+                .map(|f| {
+                    let v = match items.get(&f.name) {
+                        Some(lit) => literal_value(lit, &f.ty, &format!("{what}.{}", f.name))?,
+                        None => Value::zero(&f.ty),
+                    };
+                    Ok((f.name.clone(), v))
+                })
+                .collect::<Result<_, String>>()
+                .map(Value::Struct)
+        }
+        (Literal::List(items), Type::Slice { elem }) => items
+            .iter()
+            .enumerate()
+            .map(|(i, x)| literal_value(x, elem, &format!("{what}[{i}]")))
+            .collect::<Result<_, _>>()
+            .map(|v| Value::List(Some(v))),
+        (Literal::Map(items), Type::Map { key, elem }) => items
+            .iter()
+            .map(|(k, x)| {
+                let at = format!("{what}[{k}]");
+                let key = potoca_ir::text::parse(
+                    &match **key {
+                        Type::String { .. } => potoca_ir::text::quote(k),
+                        _ => k.clone(),
+                    },
+                    key,
+                )
+                .filter(|v| match (v, key.int_range()) {
+                    // One spelling per key, and only values the type has.
+                    (Value::Int(i), Some((lo, hi))) => (lo..=hi).contains(i) && v.to_string() == *k,
+                    _ => true,
+                })
+                .ok_or_else(|| format!("{at}: the key is not a {}", key.describe()))?;
+                Ok((key, literal_value(x, elem, &at)?))
+            })
+            .collect::<Result<Vec<_>, String>>()
+            .map(Value::dict),
         (_, Type::Error) => Err(format!(
             "{what}: error values cannot be set from a contract"
         )),
@@ -343,7 +581,7 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
         })?;
         let FieldKind::Data { ty } = &field.kind else {
             return Err(invalid(format!(
-                "initial: `{name}` is a mutex and starts unlocked"
+                "initial: `{name}` is a mutex or wait group, which starts unlocked or at zero"
             )));
         };
         let v = literal_value(lit, ty, &format!("initial.{name}")).map_err(invalid)?;
@@ -355,6 +593,7 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
         return Err(invalid("a contract needs at least one action".into()));
     }
     let mut actions = Vec::new();
+    let mut names = Vec::new();
     let mut clocks: BTreeMap<String, Vec<i128>> = BTreeMap::new();
     for a in &c.actions {
         let name = a.name();
@@ -392,7 +631,7 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
                     if lo > hi {
                         return Err(invalid(format!("{what}: empty range [{lo}, {hi}]")));
                     }
-                    if (hi - lo) as u64 >= MAX_DOMAIN as u64 {
+                    if i128::from(*hi) - i128::from(*lo) >= MAX_DOMAIN as i128 {
                         return Err(invalid(format!(
                             "{what}: range has more than {MAX_DOMAIN} values"
                         )));
@@ -456,9 +695,64 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
                 },
             ));
         }
+        let mut requires = None;
+        if let Some(src) = a.requires() {
+            let what = format!("requires of {name}");
+            let names = expr::Names::requires(m, &proc.params);
+            let e = compile_named(file, &what, src, &names)?;
+            let mut used = Vec::new();
+            expr::fields(&e, &mut used);
+            let problem = if expr::inputs(&e).is_empty() {
+                Some("a precondition must mention a parameter or a field".to_string())
+            } else if c.model.callers > 1 && !used.is_empty() {
+                Some(format!(
+                    "with several callers a precondition can only mention parameters, not {}: another call can change the state between a client's check and its call",
+                    used.join(", ")
+                ))
+            } else {
+                None
+            };
+            if let Some(message) = problem {
+                return Err(ContractError::Expression {
+                    file: file.into(),
+                    invariant: what,
+                    source_text: src.into(),
+                    message,
+                    span: (0, src.len()),
+                });
+            }
+            requires = Some((src.to_string(), e));
+        }
+        let mut ensures = Vec::new();
+        for spec in a.ensures() {
+            check_name(&spec.name, &mut names).map_err(invalid)?;
+            let scope = expr::Names::ensures(m, &proc.params, &proc.results);
+            let e = compile_named(file, &spec.name, &spec.assert, &scope)?;
+            let inputs = expr::inputs(&e);
+            if inputs
+                .iter()
+                .all(|(k, _)| k.starts_with("param ") || k.starts_with("old "))
+            {
+                return Err(ContractError::Expression {
+                    file: file.into(),
+                    invariant: spec.name.clone(),
+                    source_text: spec.assert.clone(),
+                    message: "a postcondition must mention a result or a field outside `old`; this one says nothing about what the call did".into(),
+                    span: (0, spec.assert.len()),
+                });
+            }
+            ensures.push(ResolvedInvariant {
+                name: spec.name.clone(),
+                source: spec.assert.clone(),
+                expr: e,
+                description: spec.description.clone(),
+            });
+        }
         actions.push(ResolvedAction {
             name: name.to_string(),
             params,
+            requires,
+            ensures,
         });
     }
 
@@ -470,41 +764,17 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
     if c.model.max_calls == Some(0) {
         return Err(invalid("model.max_calls must be at least 1".into()));
     }
+    if c.model.max_len.is_some_and(|n| n == 0 || n > MAX_LEN) {
+        return Err(invalid(format!(
+            "model.max_len must be between 1 and {MAX_LEN}"
+        )));
+    }
 
     // Invariants.
     let mut invariants = Vec::new();
     for inv in &c.invariants {
-        if !is_identifier(&inv.name) {
-            return Err(invalid(format!(
-                "invariant name `{}` must be an identifier (letters, digits, underscore)",
-                inv.name
-            )));
-        }
-        if invariants
-            .iter()
-            .any(|x: &ResolvedInvariant| x.name == inv.name)
-        {
-            return Err(invalid(format!(
-                "invariant `{}` is declared twice",
-                inv.name
-            )));
-        }
-        let e = expr::compile(&inv.assert, m).map_err(|e| ContractError::Expression {
-            file: file.into(),
-            invariant: inv.name.clone(),
-            source_text: inv.assert.clone(),
-            message: e.message,
-            span: e.span,
-        })?;
-        if e.ty != expr::Ty::Bool {
-            return Err(ContractError::Expression {
-                file: file.into(),
-                invariant: inv.name.clone(),
-                source_text: inv.assert.clone(),
-                message: "an invariant must be a boolean expression".into(),
-                span: (0, inv.assert.len()),
-            });
-        }
+        check_name(&inv.name, &mut names).map_err(invalid)?;
+        let e = compile_named(file, &inv.name, &inv.assert, &expr::Names::state(m))?;
         invariants.push(ResolvedInvariant {
             name: inv.name.clone(),
             source: inv.assert.clone(),
@@ -521,6 +791,7 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
         actions,
         callers: c.model.callers,
         max_calls: c.model.max_calls,
+        max_len: c.model.max_len,
         invariants,
         checks: c.checks.clone(),
         assumptions: c.assumptions.clone(),
@@ -573,5 +844,134 @@ invariants:
         let base = "version: 1\ntarget: {language: go, package: ., type: T}\nactions: [A]\n";
         assert!(parse("c.yaml", &format!("{base}invariant: []\n")).is_err());
         assert!(parse("c.yaml", &base.replace("version: 1", "version: 2")).is_err());
+    }
+
+    #[test]
+    fn names_are_one_plain_path_component() {
+        let base = "version: 1\ntarget: {language: go, package: ., type: T}\nactions: [A]\n";
+        for file in ["c.proof.yaml", "x/late-and-duplicate.proof.yml", "a.b.yaml"] {
+            assert!(parse(file, base).is_ok(), "{file}");
+        }
+        for file in [
+            ".proof.yaml",
+            "..proof.yaml",
+            "...proof.yaml",
+            ".hidden.yaml",
+        ] {
+            assert!(parse(file, base).is_err(), "{file}");
+            assert!(parse(file, &format!("{base}name: Fine_1\n")).is_ok());
+        }
+        for name in ["../x", "/x", "a/b", "..", ".", "''", "a-b", "'a b'", "1a"] {
+            let e = parse("c.yaml", &format!("{base}name: {name}\n")).unwrap_err();
+            assert!(e.to_string().contains("identifier"), "{name}: {e}");
+        }
+    }
+
+    fn module() -> Module {
+        let int = r#"{ "kind": "int", "bits": 64, "signed": true }"#;
+        let span = r#""span": { "file": "x.go", "line": 1, "column": 1 }"#;
+        let map = |key: &str| format!(r#"{{ "kind": "map", "key": {key}, "elem": {int} }}"#);
+        let text = format!(
+            r#"{{ "protocol_version": 2, "language": "go", "package": "x", "package_name": "x",
+              "package_dir": "x", "source_hash": "sha256:0",
+              "state": {{ "name": "T", {span}, "fields": [
+                {{ "name": "N", "field_kind": "data", "ty": {int}, {span} }},
+                {{ "name": "S", "field_kind": "data", "ty": {}, {span} }},
+                {{ "name": "I", "field_kind": "data", "ty": {}, {span} }} ] }},
+              "procedures": [ {{ "name": "Do", "params": [ {{ "name": "x", "ty": {int} }} ],
+                "results": [ {int} ], "blocks": [], "supported": true, {span} }} ] }}"#,
+            map(r#"{ "kind": "string" }"#),
+            map(r#"{ "kind": "int", "bits": 8, "signed": true }"#),
+        );
+        serde_saphyr::from_str(&text).unwrap() // JSON is YAML
+    }
+
+    fn resolved(initial: &str, action: &str, rest: &str) -> Result<Resolved, String> {
+        let text = format!(
+            "version: 1\ntarget: {{ language: go, package: ., type: T }}\ninitial: {initial}\nactions:\n  - name: Do\n    params: {{ x: {{ values: [1] }} }}\n{action}{rest}"
+        );
+        let c = parse("c.yaml", &text).map_err(|e| e.to_string())?;
+        resolve("c.yaml", &c, &module()).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn unknown_keys_of_an_action_are_errors() {
+        let parsed = |action: &str| {
+            let base = "version: 1\ntarget: {language: go, package: ., type: T}\nactions:\n";
+            parse("c.yaml", &format!("{base}  - {action}\n")).map_err(|e| e.to_string())
+        };
+        assert!(parsed("Do").is_ok());
+        assert!(parsed("{ name: Do, requires: x > 0, ensures: [] }").is_ok());
+        for key in ["ensure", "require", "param", "Ensures"] {
+            let e = parsed(&format!("{{ name: Do, {key}: [] }}")).unwrap_err();
+            assert!(e.contains(key), "{e}");
+        }
+        assert!(parsed("{ ensures: [] }").is_err());
+        assert!(parsed("[Do]").is_err());
+    }
+
+    #[test]
+    fn built_in_properties_keep_their_names() {
+        let named = |name: &str| {
+            let rest = format!("invariants: [{{ name: {name}, assert: N > 0 }}]\n");
+            resolved("{}", "", &rest)
+        };
+        for name in BUILTIN_PROPERTIES {
+            assert!(named(name).unwrap_err().contains("built-in"), "{name}");
+        }
+        assert!(named("WithinBound").is_ok());
+    }
+
+    #[test]
+    fn keys_and_ranges_lose_nothing() {
+        let e = resolved("{ I: { 1: 2, '1': 3 } }", "", "").unwrap_err();
+        assert!(e.contains("must differ"), "{e}");
+        let wide = format!(
+            "version: 1\ntarget: {{ language: go, package: ., type: T }}\nactions:\n  - name: Do\n    params: {{ x: {{ range: [{}, {}] }} }}\n",
+            i64::MIN,
+            i64::MAX
+        );
+        let c = parse("c.yaml", &wide).unwrap();
+        let e = resolve("c.yaml", &c, &module()).unwrap_err().to_string();
+        assert!(e.contains("more than"), "{e}");
+    }
+
+    #[test]
+    fn initial_maps_have_typed_keys() {
+        let r = resolved("{ S: { a: 1 }, I: { 3: 4, -1: 2 } }", "", "").unwrap();
+        assert_eq!(r.initial["S"].to_string(), "{\"a\": 1}");
+        assert_eq!(r.initial["I"].to_string(), "{-1: 2, 3: 4}");
+        assert!(resolved("{ I: { a: 1 } }", "", "").is_err());
+        assert!(resolved("{ I: { 300: 1 } }", "", "").is_err());
+    }
+
+    #[test]
+    fn conditions_of_actions_are_checked() {
+        let ok = "    requires: x > 0 && N < 3\n    ensures:\n      - { name: Adds, assert: result == old(N) + x }\n";
+        let r = resolved("{}", ok, "").unwrap();
+        assert!(r.actions[0].requires.is_some());
+        assert_eq!(r.ensures("Adds").unwrap().0.name, "Do");
+        let fails = |action: &str, rest: &str, why: &str| {
+            let e = resolved("{}", action, rest).unwrap_err();
+            assert!(e.contains(why), "{action}: {e}");
+        };
+        fails(
+            ok,
+            "model: { callers: 2 }\n",
+            "only mention parameters, not N",
+        );
+        fails(
+            ok,
+            "invariants: [{ name: Adds, assert: N > 0 }]\n",
+            "declared twice",
+        );
+        fails("    requires: 1 < 2\n", "", "must mention a parameter");
+        fails("    requires: x\n", "", "boolean");
+        fails("    requires: result > 0\n", "", "unknown name");
+        fails(
+            "    ensures: [{ name: Idle, assert: x == old(N) }]\n",
+            "",
+            "says nothing about what the call did",
+        );
     }
 }

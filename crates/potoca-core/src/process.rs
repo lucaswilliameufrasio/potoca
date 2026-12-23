@@ -133,10 +133,12 @@ pub fn run(
     })
 }
 
-/// Find an executable on PATH.
+/// Find an executable on PATH. Entries relative to the current directory are
+/// skipped, as Go does: that directory may be the analysed repository.
 pub fn which(name: &str) -> Option<std::path::PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
+        .filter(|d| d.is_absolute())
         .map(|d| d.join(name))
         .find(|p| p.is_file())
 }
