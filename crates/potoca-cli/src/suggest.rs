@@ -228,11 +228,7 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
     let module = frontend
         .extract(&env.project.root, &package, &type_name, &[], None)
         .map_err(|e| match e {
-            potoca_go::GoError::Frontend(m)
-                if m.starts_with(&format!("type {type_name} not found in package ")) =>
-            {
-                SuggestError::Usage(m)
-            }
+            potoca_go::GoError::Target(m) => SuggestError::Usage(m),
             e => SuggestError::Tool(e.to_string()),
         })?;
 

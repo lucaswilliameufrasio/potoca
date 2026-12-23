@@ -1,6 +1,7 @@
 //! Shared vocabulary of Potoca: verification statuses, results, counterexamples,
 //! and the sandboxed process runner used to drive external tools.
 
+pub mod files;
 pub mod process;
 pub mod result;
 pub mod sarif;

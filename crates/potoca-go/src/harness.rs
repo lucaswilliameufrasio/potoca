@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
-use potoca_core::process;
+use potoca_core::{files, process};
 use potoca_ir::{ERROR_CHAIN, FieldKind, Module, Type, Value};
 use serde::Deserialize;
 
@@ -386,6 +386,9 @@ pub fn generate(
     Ok(s)
 }
 
+/// More time to build the code than to run it.
+const BUILD_EXTRA: Duration = Duration::from_secs(30);
+
 /// Run sequences on the implementation in `module_dir`.
 pub fn run(
     m: &Module,
@@ -407,29 +410,34 @@ pub fn run(
     let src = tmp.path().join("potoca_harness_test.go");
     std::fs::write(&src, generate(m, initial, seqs)?)?;
     let overlay = write_overlay(tmp.path(), &[(target, src)])?;
-    let out_file = tmp.path().join("harness.jsonl");
+    // Building does not run the code, so it has a limit of its own.
+    let binary = tmp.path().join("potoca-harness.test");
     let mut cmd = go_command(go);
-    cmd.args([
-        "test",
-        "-count=1",
-        "-vet=off",
-        "-run",
-        "^TestPotocaHarness$",
-        "-timeout",
-    ])
-    .arg(format!("{}s", timeout.as_secs().max(1)))
-    .arg("-overlay")
-    .arg(&overlay)
-    .arg(format!("./{}", m.package_dir))
-    .env("POTOCA_HARNESS_OUT", &out_file);
-    let out = process::run(cmd, timeout + Duration::from_secs(30), Some(module_dir))?;
+    cmd.args(["test", "-c", "-vet=off", "-o"])
+        .arg(&binary)
+        .arg("-overlay")
+        .arg(&overlay)
+        .arg(format!("./{}", m.package_dir));
+    let limit = timeout + BUILD_EXTRA;
+    let out = process::run(cmd, limit, Some(module_dir))?;
     if out.timed_out {
-        return Err(GoError::Timeout(timeout));
+        return Err(GoError::Exec(format!("it did not build within {limit:?}")));
     }
     if !out.success() {
         return Err(GoError::Exec(format!("{}{}", out.stdout, out.stderr)));
     }
-    let text = std::fs::read_to_string(&out_file)?;
+    let out_file = tmp.path().join("harness.jsonl");
+    let mut cmd = go_command(&binary);
+    cmd.args(["-test.run=^TestPotocaHarness$", "-test.timeout=0"])
+        .env("POTOCA_HARNESS_OUT", &out_file);
+    let out = process::run(cmd, timeout, Some(&pkg_dir))?;
+    if out.timed_out {
+        return Err(GoError::ExecTimeout(timeout));
+    }
+    if !out.success() {
+        return Err(GoError::Exec(format!("{}{}", out.stdout, out.stderr)));
+    }
+    let text = files::read_text(&out_file, process::MAX_OUTPUT as u64)?;
     let mut runs: Vec<SequenceRun> = (0..seqs.len())
         .map(|_| SequenceRun {
             initial: BTreeMap::new(),

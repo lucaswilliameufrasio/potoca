@@ -26,6 +26,11 @@ pub enum GoError {
     Build(String),
     #[error("the Go frontend failed to analyse the package:\n{0}")]
     Frontend(String),
+    /// The contract names something that is not there.
+    #[error("{0}")]
+    Target(String),
+    #[error("the implementation did not finish within {0:?}")]
+    ExecTimeout(Duration),
     #[error("executing the implementation with `go test` failed:\n{0}")]
     Exec(String),
     #[error("the Go frontend timed out after {0:?}")]
@@ -154,6 +159,20 @@ pub fn locate_frontend(configured: Option<&Path>) -> Result<PathBuf, GoError> {
     process::which("potoca-go-frontend").ok_or(GoError::NoFrontend)
 }
 
+/// Whether the frontend loaded the package and did not find the target.
+fn is_unknown_target(message: &str, type_name: &str) -> bool {
+    let about = |rest: &str| {
+        let rest = message.strip_prefix(rest);
+        rest.and_then(|r| r.strip_prefix(type_name))
+    };
+    about("type ").is_some_and(|r| r.starts_with(" not found in package "))
+        || about("").is_some_and(|r| r == " is not a named type" || r == " is not a struct type")
+        || (message.starts_with("method ")
+            && message.ends_with(&format!(" not found on *{type_name}")))
+        || (message.starts_with("pattern ")
+            && message.ends_with("a contract target must name exactly one"))
+}
+
 pub struct Frontend {
     pub binary: PathBuf,
     pub timeout: Duration,
@@ -195,7 +214,12 @@ impl Frontend {
             return Err(GoError::Timeout(self.timeout));
         }
         if !out.success() {
-            return Err(GoError::Frontend(out.stderr.trim().to_string()));
+            let why = out.stderr.trim().to_string();
+            return Err(if is_unknown_target(&why, type_name) {
+                GoError::Target(why)
+            } else {
+                GoError::Frontend(why)
+            });
         }
         Ok(out.stdout)
     }
