@@ -27,8 +27,11 @@ pub fn default_jar_path() -> PathBuf {
 }
 
 pub fn sha256_file(p: &Path) -> std::io::Result<String> {
-    let data = std::fs::read(p)?;
-    Ok(hex::encode(Sha256::digest(&data)))
+    Ok(sha256(&std::fs::read(p)?))
+}
+
+pub fn sha256(data: &[u8]) -> String {
+    hex::encode(Sha256::digest(data))
 }
 
 /// Resolve the TLC jar: trusted project setting, `POTOCA_TLC_JAR`, or the managed copy.

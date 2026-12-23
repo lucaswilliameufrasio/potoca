@@ -395,9 +395,23 @@ fn doctor(cwd: &Path, trust: bool) -> Result<u8, Failure> {
     Ok(if ok { 0 } else { EXIT_TOOL })
 }
 
-fn tlc_fingerprint(jar: &Option<PathBuf>) -> String {
-    jar.as_ref()
-        .and_then(|j| tools::sha256_file(j).ok())
+/// What the toolchain contributes to a model: its version, the platform and
+/// the settings that select files.
+fn go_fingerprint(root: &Path) -> String {
+    let Some(go) = potoca_core::process::which("go") else {
+        return "none".into();
+    };
+    let mut cmd = potoca_go::go_command(go);
+    cmd.args(["env", "GOVERSION", "GOOS", "GOARCH", "GOFLAGS", "GOWORK"]);
+    cmd.args(["GOEXPERIMENT", "GODEBUG"]);
+    match potoca_core::process::run(cmd, Duration::from_secs(20), Some(root)) {
+        Ok(o) if o.success() => tools::sha256(o.stdout.as_bytes()),
+        _ => "none".into(),
+    }
+}
+
+fn fingerprint(file: Option<&Path>) -> String {
+    file.and_then(|j| tools::sha256_file(j).ok())
         .map(|h| format!("sha256:{h}"))
         .unwrap_or_else(|| "none".into())
 }
@@ -426,12 +440,16 @@ fn make_env(
     // of the cache key used by `--changed`.
     let t = &project.config.backends.tlc;
     let fp = format!(
-        "{}|workers={}|heap={}|timeout={}|exec={allow_exec}|conformance={conformance}|samples={}|vacuity={vacuity}",
-        tlc_fingerprint(&jar),
+        "{}|workers={}|heap={}|timeout={}|sandbox={:?}|exec={allow_exec}|exec-timeout={}|conformance={conformance}|samples={}|vacuity={vacuity}|frontend={}|go={}",
+        fingerprint(jar.as_deref()),
         t.workers,
         t.heap_mb,
         t.timeout_seconds,
+        t.sandbox,
+        project.config.execution.timeout_seconds,
         project.config.execution.conformance_samples,
+        fingerprint(frontend.as_ref().ok().map(|f| f.binary.as_path())),
+        go_fingerprint(&project.root),
     );
     let tlc = match (jar, java) {
         (Some(j), Some(java)) => Ok(pipeline::tlc_config(&project, j, java)),
@@ -584,8 +602,12 @@ fn verify(cwd: &Path, trust: bool, args: RunArgs, model_only: bool) -> Result<u8
         let res = match pipeline::prepare(&env, f) {
             Err(PrepareError::Result(r)) => *r,
             Ok(prep) => {
-                let id =
-                    pipeline::result_id(&prep.text, &prep.module.source_hash, &env.tlc_fingerprint);
+                let id = pipeline::result_id(
+                    &prep.rel,
+                    &prep.text,
+                    &prep.module.source_hash,
+                    &env.tlc_fingerprint,
+                );
                 let cached = results_dir(&p).join(format!("{id}.json"));
                 let reuse = if args.changed {
                     std::fs::read_to_string(&cached)

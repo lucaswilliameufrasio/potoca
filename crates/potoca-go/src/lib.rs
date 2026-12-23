@@ -133,11 +133,10 @@ pub fn locate_frontend(configured: Option<&Path>) -> Result<PathBuf, GoError> {
         std::fs::create_dir_all(out.parent().expect("has parent"))?;
         // Build to a private name, then rename: concurrent runs may race.
         let tmp = out.with_extension(format!("tmp-{}", std::process::id()));
-        let mut cmd = process::command(go);
+        let mut cmd = go_command(go);
         cmd.args(["build", "-trimpath", "-o"])
             .arg(&tmp)
             .arg("./cmd/potoca-go-frontend");
-        cmd.env("CGO_ENABLED", "0");
         let res = process::run(cmd, Duration::from_secs(300), Some(&dir))?;
         if !res.success() {
             let _ = std::fs::remove_file(&tmp);

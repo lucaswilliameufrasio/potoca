@@ -928,3 +928,255 @@ fn a_diff_without_a_baseline_is_an_error() {
     assert_eq!(code, 5, "{out}");
     assert!(out.contains("deleted"), "{out}");
 }
+
+fn small(go: &str, rest: &str) -> tempfile::TempDir {
+    let contract = format!("version: 1\ntarget: {{ language: go, package: ., type: S }}\n{rest}\n");
+    project(&format!("package small\n\n{go}\n"), &contract)
+}
+
+fn verify_small(go: &str, rest: &str, args: &[&str]) -> (i32, Value) {
+    let dir = small(go, rest);
+    let all: Vec<&str> = ["verify"].iter().chain(args).copied().collect();
+    let (code, rs) = json_in(dir.path().into(), &all);
+    (code, rs[0].clone())
+}
+
+#[test]
+fn properties_of_a_contract_never_disappear() {
+    if !ready() {
+        return;
+    }
+    let go = "type S struct {\n\tN int\n\tL []int\n}\n\nfunc (s *S) Dec() {\n\tif s.N > -2 {\n\t\ts.N--\n\t}\n}\n\nfunc (s *S) Add() int {\n\ts.L = append(s.L, 1)\n\treturn len(s.L)\n}";
+    // The name was used inside Potoca, with and without a length bound.
+    let (code, r) = verify_small(
+        go,
+        "actions: [Dec]\ninvariants: [{ name: WithinBound, assert: N >= 0 }]",
+        &["--exec"],
+    );
+    assert_eq!(code, 1, "{r}");
+    let p = prop(&r, "WithinBound");
+    assert_eq!(p["status"], "VIOLATED");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{p}");
+    let (code, r) = verify_small(
+        go,
+        "actions:\n  - name: Add\n    ensures: [{ name: WithinBound, assert: result < 3 }]\nmodel: { max_len: 2 }",
+        &[],
+    );
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(prop(&r, "WithinBound")["status"], "BOUNDED_VERIFIED");
+    assert_eq!(r["exploration"]["max_len"], 2);
+    // Misspelt keys are not ignored, and built-in names are taken.
+    for (rest, why) in [
+        (
+            "actions:\n  - name: Dec\n    ensure: [{ name: Never, assert: N == 7 }]",
+            "ensure",
+        ),
+        (
+            "actions: [Dec]\ninvariants: [{ name: NoPanic, assert: N >= 0 }]",
+            "built-in",
+        ),
+    ] {
+        let (code, r) = verify_small(go, rest, &[]);
+        assert_eq!(code, 4, "{r}");
+        let message = r["properties"][0]["message"].as_str().unwrap();
+        assert!(message.contains(why), "{message}");
+    }
+}
+
+#[test]
+fn methods_named_like_states_of_the_model_are_ordinary() {
+    if !ready() {
+        return;
+    }
+    for name in ["idle", "panicked", "cut"] {
+        let go = format!(
+            "import \"sync\"\n\ntype S struct {{\n\tmu sync.Mutex\n\tN  int\n}}\n\nfunc (s *S) {name}() {{\n\ts.mu.Lock()\n\ts.mu.Lock()\n\ts.N = 1\n}}"
+        );
+        let (code, r) = verify_small(&go, &format!("actions: [{name}]"), &[]);
+        assert_eq!(code, 1, "{r}");
+        assert_eq!(prop(&r, "NoDeadlock")["status"], "VIOLATED", "{name}");
+    }
+}
+
+#[test]
+fn an_index_is_checked_even_if_nothing_uses_the_element() {
+    if !ready() {
+        return;
+    }
+    let go = "type S struct {\n\tN int\n\tA [2]chan int\n}\n\nfunc (s *S) F(i int) {\n\t_ = &s.A[i]\n\ts.N = 1\n}";
+    let actions = |values: &str| {
+        format!("actions:\n  - name: F\n    params: {{ i: {{ values: {values} }} }}")
+    };
+    let (code, r) = verify_small(go, &actions("[0, 2]"), &["--exec"]);
+    assert_eq!(code, 1, "{r}");
+    let p = prop(&r, "NoPanic");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{p}");
+    assert_eq!(verify_small(go, &actions("[0, 1]"), &[]).0, 0);
+}
+
+#[test]
+fn unusual_but_valid_code_gets_a_verdict() {
+    if !ready() {
+        return;
+    }
+    // An aliased atomic type is an integer.
+    let go = "import \"sync/atomic\"\n\ntype Counter = atomic.Int64\n\ntype S struct {\n\tN    Counter\n\tFlag bool\n}\n\nfunc (s *S) Check() {\n\tif s.N.Load() == 0 {\n\t\ts.Flag = true\n\t}\n}";
+    let (code, r) = verify_small(
+        go,
+        "actions: [Check]\ninvariants: [{ name: Unset, assert: \"!Flag\" }]",
+        &["--exec", "--conformance"],
+    );
+    assert_eq!(code, 1, "{r}");
+    assert_eq!(prop(&r, "Unset")["replay"]["outcome"], "confirmed", "{r}");
+    assert_eq!(prop(&r, "Conformance")["status"], "PROPERTY_TESTED");
+    // Slices and maps that only appear as results.
+    let go = "type S struct{ On bool }\n\nfunc (s *S) Get() []bool {\n\ts.On = true\n\treturn nil\n}\n\nfunc (s *S) Map() map[bool]bool {\n\ts.On = false\n\treturn nil\n}";
+    let (code, r) = verify_small(
+        go,
+        "actions:\n  - name: Get\n    ensures: [{ name: Nil, assert: result == nil }]\n  - Map",
+        &["--exec", "--conformance"],
+    );
+    assert_eq!(code, 0, "{r}");
+    // A recursive type next to what is verified.
+    let go = "type Node struct{ Kids []Node }\n\ntype S struct {\n\tN    int\n\tTree Node\n}\n\nfunc (s *S) Set() { s.N = 1 }";
+    let (code, r) = verify_small(go, "actions: [Set]", &[]);
+    assert_eq!(code, 0, "{r}");
+    // A parameter of an unsupported map type.
+    let go = "type S struct{ N int }\n\nfunc (s *S) F(m map[string][]int) { m[\"a\"] = nil }";
+    let (code, r) = verify_small(go, "actions: [F]", &[]);
+    assert_eq!(code, 2, "{r}");
+    assert_eq!(r["status"], "UNSUPPORTED");
+}
+
+#[test]
+fn a_quantifier_needs_values_only_up_to_the_one_that_decides() {
+    if !ready() {
+        return;
+    }
+    let go = "type S struct{ A [2]int }\n\nfunc (s *S) Set() int {\n\ts.A[1] = 1\n\treturn 1\n}";
+    let holds = |assert: &str| {
+        let rest =
+            format!("actions:\n  - name: Set\n    ensures: [{{ name: P, assert: \"{assert}\" }}]");
+        let (_, r) = verify_small(go, &rest, &["--exec"]);
+        let p = prop(&r, "P").clone();
+        if p["status"] == "VIOLATED" {
+            assert_eq!(p["replay"]["outcome"], "confirmed", "{assert}: {p}");
+        }
+        p["status"] == "MODEL_CHECKED"
+    };
+    assert!(holds("exists i in 0..5: A[i] == result"));
+    assert!(holds("!(forall i in 0..5: A[i] == 0)"));
+    assert!(!holds("exists i in 0..5: A[i] == result + 1"));
+    assert!(!holds("exists i in -1..1: A[i] == result"));
+    assert!(!holds("!(forall i in 0..5: A[i] >= 0 && result == 1)"));
+}
+
+#[test]
+fn nothing_tested_is_not_a_pass() {
+    if !ready() {
+        return;
+    }
+    // Every call blocks: no sequence can run on the implementation.
+    let go = "import \"sync\"\n\ntype S struct {\n\tmu sync.Mutex\n\tN  int\n}\n\nfunc (s *S) Twice() {\n\ts.mu.Lock()\n\ts.mu.Lock()\n\ts.N = 1\n}";
+    let (_, r) = verify_small(go, "actions: [Twice]", &["--exec", "--conformance"]);
+    let p = prop(&r, "Conformance");
+    assert_eq!(p["status"], "INCONCLUSIVE", "{p}");
+    // Mutation: a method without anything to mutate has no score.
+    let dir = small(
+        "type S struct{ N int }\n\nfunc (s *S) Get() int { return s.N }",
+        "actions:\n  - name: Get\n    ensures: [{ name: Zero, assert: result == N }]",
+    );
+    let (code, out, err) = potoca_in(dir.path().into(), &["mutate", "small"]);
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(!out.contains("100%"), "{out}");
+    // A property that already fails kills nothing.
+    let dir = small(
+        "type S struct{ N int }\n\nfunc (s *S) Set() { s.N = 1 }",
+        "actions: [Set]\ninvariants: [{ name: Zero, assert: N == 0 }]",
+    );
+    let (code, out, err) = potoca_in(dir.path().into(), &["mutate", "small"]);
+    assert_eq!(code, 4, "{out}{err}");
+    assert!(err.contains("Zero"), "{err}");
+    // Reaching model.max_len is not a kill.
+    let dir = small(
+        "type S struct{ L []int }\n\nfunc (s *S) Add(n int) {\n\tif n > 0 {\n\t\ts.L = append(s.L, n)\n\t}\n}",
+        "actions:\n  - name: Add\n    params: { n: { range: [0, 1] } }\nmodel: { max_len: 2 }",
+    );
+    let (code, out, err) = potoca_in(dir.path().into(), &["mutate", "small"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("0 killed") && out.contains("SURVIVED"),
+        "{out}"
+    );
+}
+
+#[test]
+fn errors_with_the_same_message_are_not_confused() {
+    if !ready() {
+        return;
+    }
+    let go = "import \"errors\"\n\nvar (\n\tErrA = errors.New(\"same\")\n\tErrB = errors.New(\"same\")\n)\n\ntype S struct{ N int }\n\nfunc (s *S) Do() error {\n\ts.N = 1\n\treturn ErrB\n}\n\nfunc (s *S) Other() error { return ErrA }";
+    let (code, r) = verify_small(
+        go,
+        "actions:\n  - name: Do\n    ensures: [{ name: ReturnsA, assert: result == ErrA }]",
+        &["--exec"],
+    );
+    assert_eq!(code, 1, "{r}");
+    let p = prop(&r, "ReturnsA");
+    assert_eq!(p["status"], "VIOLATED");
+    // `diverged` would accuse the model of a mistake it did not make.
+    assert_eq!(p["replay"]["outcome"], "not_run", "{p}");
+}
+
+#[test]
+fn changed_notices_everything_that_matters() {
+    if !ready() {
+        return;
+    }
+    let dir = project(COUNTER, COUNTER_CONTRACT);
+    let id = || json_in(dir.path().into(), &["verify", "--changed"]).1[0]["id"].clone();
+    let first = id();
+    assert_eq!(id(), first);
+    let edit = |name: &str, from: &str, to: &str| {
+        let path = dir.path().join(name);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from));
+        std::fs::write(path, text.replace(from, to)).unwrap();
+    };
+    edit("go.mod", "go 1.24", "go 1.25");
+    let second = id();
+    assert_ne!(second, first, "the language version");
+    edit(
+        "potoca.toml",
+        "version = 1",
+        "version = 1\n[backends.tlc]\nsandbox = \"off\"",
+    );
+    assert_ne!(id(), second, "the sandbox");
+    // Two files with one text are two results.
+    let contracts = dir.path().join(".potoca/contracts");
+    std::fs::copy(
+        contracts.join("small.proof.yaml"),
+        contracts.join("copy.proof.yaml"),
+    )
+    .unwrap();
+    let (_, rs) = json_in(dir.path().into(), &["verify", "--changed"]);
+    assert_eq!(rs[0]["contract"], "copy");
+    assert_eq!(rs[1]["contract"], "small");
+    edit("potoca.toml", "\"off\"", "\"requierd\"");
+    assert_eq!(potoca_in(dir.path().into(), &["verify"]).0, 3);
+}
+
+#[test]
+fn error_fields_keep_their_identity_in_replays() {
+    if !ready() {
+        return;
+    }
+    let go = "import \"errors\"\n\nvar (\n\tErrA = errors.New(\"a\")\n\tErrB = errors.New(\"b\")\n)\n\ntype S struct {\n\tErr error\n\tN   int\n}\n\nfunc (s *S) Do() {\n\ts.Err = ErrA\n\ts.N = 1\n}\n\nfunc (s *S) Reset() { s.Err = ErrB }";
+    let rest = |assert: &str| {
+        format!("actions: [Do, Reset]\ninvariants: [{{ name: P, assert: \"{assert}\" }}]")
+    };
+    let (code, r) = verify_small(go, &rest("N == 1 => Err != ErrA"), &["--exec"]);
+    assert_eq!(code, 1, "{r}");
+    let p = prop(&r, "P");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{p}");
+}

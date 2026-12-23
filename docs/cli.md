@@ -41,7 +41,7 @@ or with `./...`, every contract runs.
 | Option | Effect |
 |---|---|
 | `--format human\|json\|sarif` | Output format (default human). JSON is an array of results; SARIF is 2.1.0 with code flows. |
-| `--changed` | Reuse stored results whose inputs did not change (contract text, source hash, TLC version and settings, Potoca version). |
+| `--changed` | Reuse stored results whose inputs did not change (contract text, source hash, `go.mod`, the Go toolchain and frontend, TLC version and settings, Potoca version). It trusts what is in `paths.output`: do not use it with results that come from a repository you do not trust. |
 | `--exec` / `--no-exec` | Allow or forbid running project code for this run, overriding `execution.allow`. |
 | `--conformance` | Differential test: model versus compiled code on random call sequences. Requires execution. |
 | `--no-vacuity` | Skip vacuity checks. |
@@ -85,8 +85,10 @@ is an error (exit 3 or 4), never "no changes".
 Mutation testing for the verification itself. Potoca generates mutants of
 the target methods (swapped operators, deleted field writes, `++`/`--` swaps,
 disabled branches), applies each through a Go overlay, and model checks the
-contract against it. A mutant is *killed* when some property fails. Exits 1
-if the score is below `--min-score`.
+contract against it. A mutant is *killed* when some property fails; reaching
+`model.max_len` or the range of TLC's integers does not count. Exits 1 if the
+score is below `--min-score`, 2 if no mutant could be judged (there is no
+score then), and 4 if the unmodified code already breaks the contract.
 
 ## Exit codes
 

@@ -90,6 +90,15 @@ pub struct Backends {
     pub tlc: TlcSection,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sandbox {
+    #[default]
+    Auto,
+    Off,
+    Required,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TlcSection {
@@ -100,8 +109,8 @@ pub struct TlcSection {
     #[serde(default = "default_heap")]
     pub heap_mb: u32,
     /// `auto`, `off` or `required`: run TLC without network access.
-    #[serde(default = "default_sandbox")]
-    pub sandbox: String,
+    #[serde(default)]
+    pub sandbox: Sandbox,
     #[serde(default)]
     pub jar: Option<String>,
     #[serde(default)]
@@ -120,17 +129,13 @@ fn default_heap() -> u32 {
     1024
 }
 
-fn default_sandbox() -> String {
-    "auto".into()
-}
-
 impl Default for TlcSection {
     fn default() -> Self {
         TlcSection {
             timeout_seconds: default_tlc_timeout(),
             workers: default_workers(),
             heap_mb: default_heap(),
-            sandbox: default_sandbox(),
+            sandbox: Sandbox::default(),
             jar: None,
             java: None,
         }

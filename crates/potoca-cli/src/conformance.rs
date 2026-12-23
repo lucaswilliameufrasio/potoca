@@ -53,6 +53,9 @@ fn canon_state(s: &State, p: &Prepared) -> BTreeMap<String, String> {
 
 /// Strip variable parts of Go runtime panic messages ("[5] ").
 pub fn normalize_panic(msg: &str) -> String {
+    if !msg.starts_with("runtime error:") {
+        return msg.to_string();
+    }
     let mut out = String::new();
     let mut skip = false;
     for c in msg.chars() {
@@ -120,15 +123,29 @@ fn broken<'p>(
         results: results.clone(),
     };
     let fails = |e: &&potoca_contracts::ResolvedInvariant| {
-        expr::eval(&e.expr, &expr::after_call(&e.expr, &facts)) != Ok(expr::Val::Bool(true))
+        matches!(
+            expr::eval(&e.expr, &expr::after_call(&e.expr, &facts)),
+            Ok(expr::Val::Bool(false)) | Err(expr::EvalError::NoValue(_))
+        )
     };
     action.ensures.iter().find(fails).map(|e| e.name.as_str())
 }
 
+/// Call sequences to compare, and why others stopped early.
+#[derive(Default)]
+pub struct Sample {
+    pub seqs: Vec<Vec<Call>>,
+    /// Sequences cut before a call that never returns or that kills the
+    /// process, which a test cannot observe.
+    pub cut: usize,
+    /// The first call the interpreter could not run.
+    pub error: Option<String>,
+}
+
 /// Generate `n` call sequences that the model can follow to the end.
-pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Vec<Vec<Call>> {
+pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Sample {
     let mut rng = Rng::new(seed_for(&p.resolved.name));
-    let mut out = Vec::new();
+    let mut out = Sample::default();
     for _ in 0..n {
         let len = 1 + rng.below(max_len);
         let mut st = initial_state(p);
@@ -167,20 +184,33 @@ pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Vec<Vec<Call>> {
                 match expr::eval(e, &at) {
                     Ok(expr::Val::Bool(true)) => {}
                     Ok(_) => continue,
-                    Err(_) => break,
+                    Err(e) => {
+                        let why = format!("requires of {}: {e}", action.name);
+                        out.error.get_or_insert(why);
+                        break;
+                    }
                 }
             }
             let mut next = st.clone();
             let outcome = match interp::call(&p.module, &mut next, &action.name, &args, FUEL) {
                 Ok(o) => o,
-                Err(_) => break,
+                Err(e) => {
+                    out.error.get_or_insert(format!("{}: {e}", action.name));
+                    break;
+                }
             };
             let stop = match outcome {
                 Outcome::Returned(_) => false,
                 // Unlocking an unlocked mutex is a fatal, unrecoverable error in Go.
-                Outcome::Panicked { message, .. } if message.starts_with("sync:") => break,
+                Outcome::Panicked { message, .. } if message.starts_with("sync:") => {
+                    out.cut += 1;
+                    break;
+                }
                 Outcome::Panicked { .. } => true,
-                Outcome::Deadlock { .. } | Outcome::OutOfFuel => break,
+                Outcome::Deadlock { .. } | Outcome::OutOfFuel => {
+                    out.cut += 1;
+                    break;
+                }
             };
             for (c, i) in advance {
                 clocks.insert(c, i);
@@ -195,7 +225,7 @@ pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Vec<Vec<Call>> {
             }
         }
         if !calls.is_empty() {
-            out.push(calls);
+            out.seqs.push(calls);
         }
     }
     out
@@ -214,7 +244,7 @@ pub fn run(
         None => usize::MAX,
     };
     let n = env.project.config.execution.conformance_samples.max(1) as usize;
-    let seqs = sample(p, n, 8);
+    let Sample { seqs, cut, error } = sample(p, n, 8);
     let mk = |status, message: String| PropertyResult {
         name: "Conformance".into(),
         origin: "builtin".into(),
@@ -226,6 +256,20 @@ pub fn run(
         replay: None,
         location: None,
     };
+    if let Some(e) = error {
+        return mk(
+            Status::Inconclusive,
+            format!("the interpreter of the model could not run every sampled call: {e}"),
+        );
+    }
+    if seqs.is_empty() {
+        return mk(
+            Status::Inconclusive,
+            format!(
+                "none of {n} random sequences has a call that can be compared, so the implementation was not tested"
+            ),
+        );
+    }
     let timeout = Duration::from_secs(env.project.config.execution.timeout_seconds.max(1));
     let runs = match harness::run(
         &p.module,
@@ -333,9 +377,16 @@ pub fn run(
     mk(
         Status::PropertyTested,
         format!(
-            "the IR and the implementation agreed on {} random sequences ({} calls): return values, panics and every field after every call{}",
+            "the IR and the implementation agreed on {} random sequences ({} calls): return values, panics and every field after every call{}{}",
             seqs.len(),
             total_calls,
+            if cut > 0 {
+                format!(
+                    "; {cut} sequences stop before a call that blocks, does not finish or kills the process"
+                )
+            } else {
+                String::new()
+            },
             if chose {
                 "; where map iteration order matters, the implementation took one of the outcomes the model allows"
             } else {
@@ -413,6 +464,7 @@ mod tests {
             normalize_panic("runtime error: index out of range [5] with length 3"),
             normalize_panic("runtime error: index out of range [-1]")
         );
+        assert_ne!(normalize_panic("bad [a]"), normalize_panic("bad [b]"));
     }
 
     #[test]

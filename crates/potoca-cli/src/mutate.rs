@@ -52,6 +52,20 @@ pub fn run(env: &Env, file: &Path, max: Option<usize>, min_score: u32) -> Result
         prep.module.state.name
     );
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    // Properties that already fail would "kill" every mutant.
+    let original = codegen::generate(&prep.module, &prep.resolved, codegen::Options::default())
+        .map_err(|e| e.to_string())?;
+    match judge(tlc_cfg, &tmp.path().join("tlc-original"), &original) {
+        Verdict::Survived => {}
+        Verdict::Killed(by) => {
+            return Err(format!(
+                "the unmodified code already violates {by}: fix that before testing mutants"
+            ));
+        }
+        Verdict::Invalid(why) => {
+            return Err(format!("no verdict for the unmodified code: {why}"));
+        }
+    }
     let (mut killed, mut survived, mut invalid) = (0usize, 0usize, 0usize);
     for m in &mutants {
         let verdict = (|| -> Verdict {
@@ -94,31 +108,7 @@ pub fn run(env: &Env, file: &Path, max: Option<usize>, min_score: u32) -> Result
                 Ok(m) => m,
                 Err(e) => return Verdict::Invalid(e.to_string()),
             };
-            let names: Vec<&str> = model
-                .properties
-                .iter()
-                .filter(|x| !matches!(x.kind, PropertyKind::Witness(_)))
-                .map(|x| x.tla_name.as_str())
-                .collect();
-            let dir = tmp.path().join(format!("tlc-{}", m.id));
-            match tlc::run(
-                tlc_cfg,
-                &dir,
-                &model.module_name,
-                &model.tla,
-                &model.cfg(&names),
-            ) {
-                Ok(run) => match run.outcome {
-                    Outcome::Violated { invariant, .. } => {
-                        Verdict::Killed(invariant.trim_start_matches("Inv_").to_string())
-                    }
-                    Outcome::NoError => Verdict::Survived,
-                    Outcome::OutOfRange { .. } => Verdict::Killed("integer range exceeded".into()),
-                    Outcome::Timeout => Verdict::Invalid(Status::Timeout.to_string()),
-                    Outcome::Error { message } => Verdict::Invalid(first_line(&message)),
-                },
-                Err(e) => Verdict::Invalid(e.to_string()),
-            }
+            judge(tlc_cfg, &tmp.path().join(format!("tlc-{}", m.id)), &model)
         })();
         let rel = Path::new(&m.file)
             .strip_prefix(&env.project.root)
@@ -153,11 +143,36 @@ pub fn run(env: &Env, file: &Path, max: Option<usize>, min_score: u32) -> Result
         }
     }
     let valid = killed + survived;
-    let score = (killed * 100).checked_div(valid).unwrap_or(100);
-    println!(
-        "\nmutation score: {score}% ({killed} killed, {survived} survived, {invalid} invalid)"
-    );
+    let counts = format!("{killed} killed, {survived} survived, {invalid} invalid");
+    let Some(score) = (killed * 100).checked_div(valid) else {
+        println!("\nmutation score: none, no mutant could be judged ({counts})");
+        return Ok(Status::Inconclusive.exit_code() as u8);
+    };
+    println!("\nmutation score: {score}% ({counts})");
     Ok(if score < min_score as usize { 1 } else { 0 })
+}
+
+/// Whether some property fails. Reaching `model.max_len` or the integers of
+/// TLC is not a failure: it says nothing about the code.
+fn judge(cfg: &tlc::TlcConfig, dir: &Path, model: &codegen::GeneratedModel) -> Verdict {
+    let checked = |k: &PropertyKind| !matches!(k, PropertyKind::Witness(_) | PropertyKind::Bound);
+    let props = model.properties.iter().filter(|x| checked(&x.kind));
+    let names: Vec<&str> = props.map(|x| x.tla_name.as_str()).collect();
+    let text = model.cfg(&names);
+    match tlc::run(cfg, dir, &model.module_name, &model.tla, &text) {
+        Ok(run) => match run.outcome {
+            Outcome::Violated { invariant, .. } => {
+                let name = invariant.strip_prefix("Inv_");
+                let name = name.or_else(|| invariant.strip_prefix("Post_"));
+                Verdict::Killed(name.unwrap_or(&invariant).to_string())
+            }
+            Outcome::NoError => Verdict::Survived,
+            Outcome::OutOfRange { message } => Verdict::Invalid(first_line(&message)),
+            Outcome::Timeout => Verdict::Invalid(Status::Timeout.to_string()),
+            Outcome::Error { message } => Verdict::Invalid(first_line(&message)),
+        },
+        Err(e) => Verdict::Invalid(e.to_string()),
+    }
 }
 
 fn first_line(s: &str) -> String {

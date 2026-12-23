@@ -854,7 +854,8 @@ fn eval(frame: &Frame<'_>, e: &Expr) -> Result<Value, InterpError> {
             let v = match op {
                 BinOp::Add => Value::Int(wrap(x + y, ty)?),
                 BinOp::Sub => Value::Int(wrap(x - y, ty)?),
-                BinOp::Mul => Value::Int(wrap(x * y, ty)?),
+                // The low bits are right even if the product leaves i128.
+                BinOp::Mul => Value::Int(wrap(x.wrapping_mul(y), ty)?),
                 BinOp::Div => {
                     if y == 0 {
                         return Err(InterpError::Type(

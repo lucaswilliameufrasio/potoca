@@ -87,12 +87,43 @@ fn error_message(chain: &str, m: &Module) -> Option<String> {
 
 pub use potoca_ir::text::parse as parse_value;
 
-/// Parse an observed state into IR values (data fields only).
+/// The error that a text written by the harness or by a trace stands for.
+/// `None` if several could have it: the harness only sees their message. One
+/// that is not declared keeps its text.
+pub fn error_value(text: &str, m: &Module) -> Option<Value> {
+    if text == "nil" {
+        return Some(Value::Error(None));
+    }
+    let traced = |e: &potoca_ir::ErrorDecl| match &e.message {
+        Some(msg) => text.strip_prefix(&e.id) == Some(&format!(" ({msg:?})")),
+        None => text == e.id,
+    };
+    if let Some(e) = m.errors.iter().find(|e| traced(e)) {
+        return Some(Value::Error(Some(e.id.clone())));
+    }
+    let mut known = m
+        .errors
+        .iter()
+        .filter(|e| error_message(&e.id, m).is_some_and(|msg| text == format!("error:{msg}")));
+    let id = known.next().map_or(text, |e| &e.id).to_string();
+    match known.next() {
+        Some(_) => None,
+        None => Some(Value::Error(Some(id))),
+    }
+}
+
+/// Parse an observed state into IR values (data fields only). A field that
+/// holds an error which cannot be told from another one is left out.
 pub fn parse_state(obs: &BTreeMap<String, String>, m: &Module) -> Option<BTreeMap<String, Value>> {
     let mut out = BTreeMap::new();
     for f in &m.state.fields {
         if let FieldKind::Data { ty } = &f.kind {
-            out.insert(f.name.clone(), parse_value(obs.get(&f.name)?, ty)?);
+            let text = obs.get(&f.name)?;
+            if !matches!(ty, Type::Error) {
+                out.insert(f.name.clone(), parse_value(text, ty)?);
+            } else if let Some(v) = error_value(text, m) {
+                out.insert(f.name.clone(), v);
+            }
         }
     }
     Some(out)
@@ -261,7 +292,10 @@ pub fn generate(
         s,
         "import (\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"os\"\n\t\"sort\"\n\t\"strconv\"\n\t\"strings\"\n\t\"testing\"\n)\n"
     );
-    let _ = writeln!(s, "var _ = strings.Join\n\nvar _ = sort.Strings\n");
+    let _ = writeln!(
+        s,
+        "var _ = strings.Join\n\nvar _ = sort.Strings\n\nvar _ = strconv.Itoa\n"
+    );
     let _ = writeln!(
         s,
         "func potocaHarnessErr(err error) string {{\n\tif err == nil {{\n\t\treturn \"nil\"\n\t}}\n\treturn \"error:\" + err.Error()\n}}\n"

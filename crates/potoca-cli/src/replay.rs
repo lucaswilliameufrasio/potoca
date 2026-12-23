@@ -251,23 +251,12 @@ fn judge(
     }
 }
 
-/// Read a value written by the trace or by the harness. Errors are told
-/// apart by their message; one that is not declared keeps its text.
+/// Read a value written by the trace or by the harness.
 pub fn text_value(text: &str, ty: &Type, m: &potoca_ir::Module) -> Option<Value> {
-    if !matches!(ty, Type::Error) {
-        return harness::parse_value(text, ty);
+    match ty {
+        Type::Error => harness::error_value(text, m),
+        _ => harness::parse_value(text, ty),
     }
-    if text == "nil" {
-        return Some(Value::Error(None));
-    }
-    let known = m.errors.iter().find(|e| {
-        let id = Value::Error(Some(e.id.clone()));
-        e.message.is_some() && harness::canon(&id, m) == text
-    });
-    Some(Value::Error(Some(match known {
-        Some(e) => e.id.clone(),
-        None => text.to_string(),
-    })))
 }
 
 /// Evaluate a postcondition on the last call of a run.
@@ -278,8 +267,10 @@ fn judge_ensures(
     run: &harness::SequenceRun,
 ) -> Replay {
     use potoca_contracts::expr;
-    let unreadable = || Replay::NotRun {
-        reason: "could not read what the implementation returned".into(),
+    let unreadable = || {
+        Replay::NotRun {
+        reason: "could not tell what the implementation returned (errors are told apart by their message)".into(),
+    }
     };
     let n = run.calls.len();
     let (Some(obs), Some(call)) = (run.calls.last(), calls.get(n.wrapping_sub(1))) else {
@@ -333,11 +324,14 @@ fn judge_ensures(
             ),
         },
         // An index out of range: it ensures nothing.
-        Err(err) => Replay::Confirmed {
+        Err(err @ expr::EvalError::NoValue(_)) => Replay::Confirmed {
             detail: format!(
                 "after call {n} ({}) on the implementation, {} has no value: {err}",
                 call.method, e.name
             ),
+        },
+        Err(err) => Replay::NotRun {
+            reason: err.to_string(),
         },
     }
 }

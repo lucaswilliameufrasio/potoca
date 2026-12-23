@@ -89,8 +89,11 @@ pub fn unordered_reads(m: &Module, actions: &[String]) -> Vec<Diagnostic> {
         .collect()
 }
 
-pub fn result_id(text: &str, source_hash: &str, tlc_fp: &str) -> String {
+/// Two files with the same text are two contracts.
+pub fn result_id(rel: &str, text: &str, source_hash: &str, tlc_fp: &str) -> String {
     let mut h = Sha256::new();
+    h.update(rel.as_bytes());
+    h.update([0]);
     h.update(env!("CARGO_PKG_VERSION").as_bytes());
     h.update([0]);
     h.update(text.as_bytes());
@@ -147,7 +150,7 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
     let rel = env.project.relative(file);
     let fail =
         |status: Status, name: &str, target: &str, message: String, diags: Vec<Diagnostic>| {
-            let id = result_id(&message, "", &env.tlc_fingerprint);
+            let id = result_id(&rel, &message, "", &env.tlc_fingerprint);
             PrepareError::Result(Box::new(bare_result(
                 &rel, name, target, id, status, message, diags,
             )))
@@ -200,7 +203,7 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
         .map(|p| p.name.clone())
         .collect();
     if !unsupported.is_empty() {
-        let id = result_id(&text, &module.source_hash, &env.tlc_fingerprint);
+        let id = result_id(&rel, &text, &module.source_hash, &env.tlc_fingerprint);
         let msg = format!(
             "action(s) {} use Go constructs outside the supported subset; nothing was verified (see diagnostics)",
             unsupported.join(", ")
@@ -234,7 +237,7 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
     if resolved.callers > 1 {
         let unordered = unordered_reads(&module, &actions);
         if !unordered.is_empty() {
-            let id = result_id(&text, &module.source_hash, &env.tlc_fingerprint);
+            let id = result_id(&rel, &text, &module.source_hash, &env.tlc_fingerprint);
             let msg = "with several callers, the result depends on an evaluation order that Go does not specify; nothing was verified (see diagnostics)".to_string();
             let diags = diags.into_iter().chain(unordered).collect();
             return Err(PrepareError::Result(Box::new(bare_result(
@@ -412,6 +415,8 @@ struct TlcSummary {
     version: Option<String>,
     exploration: Exploration,
     notes: Vec<String>,
+    /// Calls explored once a violation had been found.
+    auto_bound: Option<u32>,
 }
 
 /// Run TLC repeatedly: each run reports the first violated property, which is
@@ -462,6 +467,7 @@ fn check_properties(
             ) {
                 current = m;
                 auto_bound = Some(bound);
+                summary.auto_bound = auto_bound;
                 success = Status::BoundedVerified;
             }
         }
@@ -552,7 +558,10 @@ fn check_properties(
                     results.push(prop_result(p, &prop, success, conditional.clone(), None));
                 }
             }
-            Outcome::Violated { invariant, .. } if invariant == BOUND => {
+            Outcome::Violated { invariant, .. }
+                if (remaining.iter())
+                    .any(|x| x.kind == PropertyKind::Bound && x.tla_name == invariant) =>
+            {
                 // Not a defect: behaviours that need longer slices were cut,
                 // so nothing below is exhaustive.
                 remaining.retain(|x| x.tla_name != invariant);
@@ -580,8 +589,10 @@ fn check_properties(
                     raced = true;
                 } else {
                     pruned.push(prop.tla_name.clone());
-                    let label = prop.tla_name.trim_start_matches("Inv_");
-                    pruned_labels.push(label.trim_start_matches("Post_").to_string());
+                    pruned_labels.push(match &prop.kind {
+                        PropertyKind::Contract(n) | PropertyKind::Ensures(n) => n.clone(),
+                        _ => prop.tla_name.clone(),
+                    });
                 }
                 let cx = potoca_tlaplus::trace::convert(&trace, &p.module, r.callers > 1);
                 match cx {
@@ -670,8 +681,9 @@ fn check_properties(
     results.retain(|x| x.name != BOUND);
 }
 
-/// The property that tells whether `model.max_len` cut anything.
-const BOUND: &str = "WithinBound";
+/// The result of the property that tells whether `model.max_len` cut
+/// anything. Not an identifier, so no property of a contract has this name.
+const BOUND: &str = "model.max_len";
 
 fn builtin_message(name: &str, cx: &Counterexample) -> String {
     let last = cx.steps.last();
@@ -816,8 +828,10 @@ pub fn trivial_invariants(r: &Resolved, m: &Module) -> Vec<Diagnostic> {
         if !ok || domains.is_empty() {
             continue;
         }
-        let total: usize = domains.iter().map(|(_, v)| v.len()).product();
-        if total > 200_000 {
+        let total = domains
+            .iter()
+            .try_fold(1usize, |n, (_, v)| n.checked_mul(v.len()));
+        if total.is_none_or(|n| n > 200_000) {
             continue;
         }
         let (mut any_true, mut any_false) = (false, false);
@@ -910,7 +924,7 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
     let started = Instant::now();
     let r = &p.resolved;
     let actions: Vec<String> = r.actions.iter().map(|a| a.name.clone()).collect();
-    let id = result_id(&p.text, &p.module.source_hash, &env.tlc_fingerprint);
+    let id = result_id(&p.rel, &p.text, &p.module.source_hash, &env.tlc_fingerprint);
     let target = format!(
         "{}.{} ({})",
         p.parsed.target.package, p.parsed.target.type_name, p.parsed.target.language
@@ -936,6 +950,7 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
             ..Default::default()
         },
         notes: Vec::new(),
+        auto_bound: None,
     };
     // Work in a private directory so concurrent runs on the same project do
     // not collide; publish it as models/<name> at the end.
@@ -1044,6 +1059,12 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
     }
 
     let mut assumptions = assumptions(p);
+    if let Some(n) = summary.auto_bound {
+        assumptions.retain(|a| !a.starts_with("Exploration is exhaustive"));
+        assumptions.push(format!(
+            "Exploration is exhaustive up to the first violation; properties checked after it were bounded to {n} calls in total."
+        ));
+    }
     if let Some(n) = summary.exploration.max_len {
         assumptions.retain(|a| !a.starts_with("Exploration is exhaustive"));
         assumptions.push(format!(
@@ -1111,7 +1132,7 @@ fn vacuity(
         },
     ) {
         Ok(m) => m,
-        Err(_) => return,
+        Err(e) => return summary.notes.push(unfinished(&e.to_string())),
     };
     let mut remaining: Vec<&codegen::Property> = model
         .properties
@@ -1119,24 +1140,30 @@ fn vacuity(
         .filter(|x| matches!(x.kind, PropertyKind::Witness(_)))
         .collect();
     let mut run_no = 0;
-    while !remaining.is_empty() && run_no < 64 {
+    while !remaining.is_empty() {
         run_no += 1;
         let names: Vec<&str> = remaining.iter().map(|x| x.tla_name.as_str()).collect();
         let dir = workdir.join(format!("vacuity{run_no}"));
-        let Ok(run) = tlc::run(
+        let run = match tlc::run(
             tlc_cfg,
             &dir,
             &model.module_name,
             &model.tla,
             &model.cfg(&names),
-        ) else {
-            return;
+        ) {
+            Ok(run) => run,
+            Err(e) => return summary.notes.push(unfinished(&e.to_string())),
         };
         summary.exploration.duration_ms += run.elapsed.as_millis();
         match run.outcome {
             Outcome::Violated { invariant, .. } => {
                 // Witness found: the action does change state.
+                let before = remaining.len();
                 remaining.retain(|x| x.tla_name != invariant);
+                if remaining.len() == before {
+                    let why = format!("TLC reported unknown invariant {invariant}");
+                    return summary.notes.push(unfinished(&why));
+                }
             }
             Outcome::NoError => {
                 for w in remaining.drain(..) {
@@ -1181,9 +1208,18 @@ fn vacuity(
                     }
                 }
             }
-            _ => return,
+            Outcome::Timeout => return summary.notes.push(unfinished("TLC ran out of time")),
+            Outcome::OutOfRange { message } | Outcome::Error { message } => {
+                return summary.notes.push(unfinished(&message));
+            }
         }
     }
+}
+
+fn unfinished(why: &str) -> String {
+    format!(
+        "Vacuity checks did not finish, so an action or a condition may never have been exercised: {why}"
+    )
 }
 
 /// Default timeouts derived from the configuration.
@@ -1195,10 +1231,10 @@ pub fn tlc_config(project: &Project, jar: PathBuf, java: PathBuf) -> TlcConfig {
         workers: t.workers.max(1),
         heap_mb: t.heap_mb.max(64),
         timeout: Duration::from_secs(t.timeout_seconds.max(1)),
-        sandbox: match t.sandbox.as_str() {
-            "off" => tlc::Sandbox::Off,
-            "required" => tlc::Sandbox::Required,
-            _ => tlc::Sandbox::Auto,
+        sandbox: match t.sandbox {
+            crate::config::Sandbox::Off => tlc::Sandbox::Off,
+            crate::config::Sandbox::Required => tlc::Sandbox::Required,
+            crate::config::Sandbox::Auto => tlc::Sandbox::Auto,
         },
     }
 }
