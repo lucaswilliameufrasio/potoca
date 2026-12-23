@@ -55,12 +55,12 @@ test: test-unit test-e2e
 # summary line, not the exit code. `make -j2 examples` runs both at once.
 examples: examples-tickets examples-subset
 
-examples-tickets: build
+examples-tickets: build frontend
 	-./target/release/potoca -C examples/tickets verify --conformance > target/examples.txt
 	cat target/examples.txt
 	grep -q '10 contract(s): 5 MODEL_CHECKED, 5 VIOLATED' target/examples.txt
 
-examples-subset: build
+examples-subset: build frontend
 	-./target/release/potoca -C examples/subset verify --conformance > target/examples-subset.txt
 	cat target/examples-subset.txt
 	grep -q '26 contract(s): 9 MODEL_CHECKED, 8 BOUNDED_VERIFIED, 9 VIOLATED' target/examples-subset.txt
