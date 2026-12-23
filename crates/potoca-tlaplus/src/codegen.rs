@@ -80,6 +80,12 @@ fn check_value(v: &Value, origin: &dyn Fn() -> String) -> Result<(), GenError> {
 fn check_ir_expr(e: &Expr, origin: &dyn Fn() -> String) -> Result<(), GenError> {
     match e {
         Expr::Const { value, .. } => check_value(value, origin),
+        Expr::Binary {
+            op: BinOp::Eq | BinOp::Ne,
+            lhs,
+            rhs,
+            ..
+        } => check_eq_operands(lhs, rhs, origin),
         Expr::Binary { lhs, rhs, .. } => {
             check_ir_expr(lhs, origin)?;
             check_ir_expr(rhs, origin)
@@ -108,6 +114,39 @@ fn check_ir_expr(e: &Expr, origin: &dyn Fn() -> String) -> Result<(), GenError> 
             es.iter().try_for_each(|x| check_ir_expr(x, origin))
         }
         Expr::Reg { .. } | Expr::Param { .. } => Ok(()),
+    }
+}
+
+fn int_const(e: &Expr) -> Option<i128> {
+    match e {
+        Expr::Const {
+            value: Value::Int(i),
+            ..
+        } => Some(*i),
+        _ => None,
+    }
+}
+
+fn outside_tlc(v: i128) -> bool {
+    !(TLC_INT_MIN..=TLC_INT_MAX).contains(&v)
+}
+
+/// `==` and `!=` against a constant TLC cannot write.
+///
+/// Every integer TLC evaluates lies in `TLC_INT_MIN..=TLC_INT_MAX`. A constant
+/// outside that interval is unequal to every such integer, so the comparison
+/// folds exactly. The other operand is still checked, and later emitted, so a
+/// value that leaves the range still stops the run. The constant is not folded
+/// when it is used as a value.
+fn check_eq_operands(lhs: &Expr, rhs: &Expr, origin: &dyn Fn() -> String) -> Result<(), GenError> {
+    match (int_const(lhs), int_const(rhs)) {
+        (Some(a), Some(b)) if outside_tlc(a) || outside_tlc(b) => Ok(()),
+        (Some(a), _) if outside_tlc(a) => check_ir_expr(rhs, origin),
+        (_, Some(b)) if outside_tlc(b) => check_ir_expr(lhs, origin),
+        _ => {
+            check_ir_expr(lhs, origin)?;
+            check_ir_expr(rhs, origin)
+        }
     }
 }
 
@@ -2193,6 +2232,12 @@ impl<'a> Gen<'a> {
                 }
             }
             Expr::Binary { op, ty, lhs, rhs } => {
+                if matches!(op, BinOp::Eq | BinOp::Ne)
+                    && let Some(folded) =
+                        self.fold_unrepresentable_eq(*op, lhs, rhs, regs, ovf, span)
+                {
+                    return folded;
+                }
                 let a = self.ir_expr(lhs, regs, ovf, span);
                 let b = self.ir_expr(rhs, regs, ovf, span);
                 match op {
@@ -2211,6 +2256,45 @@ impl<'a> Gen<'a> {
                     BinOp::Or => format!("({a} \\/ {b})"),
                 }
             }
+        }
+    }
+
+    fn fold_unrepresentable_eq(
+        &self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        regs: &str,
+        ovf: &mut Vec<(String, Span)>,
+        span: &Span,
+    ) -> Option<String> {
+        let left = int_const(lhs);
+        let right = int_const(rhs);
+        let left_out = left.is_some_and(outside_tlc);
+        let right_out = right.is_some_and(outside_tlc);
+        if !left_out && !right_out {
+            return None;
+        }
+        if let (Some(a), Some(b)) = (left, right) {
+            let equal = a == b;
+            let holds = match op {
+                BinOp::Eq => equal,
+                BinOp::Ne => !equal,
+                _ => return None,
+            };
+            if holds {
+                return Some("TRUE".into());
+            }
+            return Some("FALSE".into());
+        }
+        let other = if left_out { rhs } else { lhs };
+        let x = self.ir_expr(other, regs, ovf, span);
+        // Evaluate the other operand. A represented integer equals itself, and
+        // a value outside TLC's range stops the run instead of wrapping.
+        match op {
+            BinOp::Eq => Some(format!("(({x} = {x}) /\\ FALSE)")),
+            BinOp::Ne => Some(format!("({x} = {x})")),
+            _ => None,
         }
     }
 

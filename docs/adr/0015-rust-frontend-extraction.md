@@ -139,5 +139,11 @@ spans are dropped or `RUSTC_BOOTSTRAP` is used.
   the core. Rust fields use `atomic: false`; procedures leave
   `unordered_reads` empty, because Rust specifies evaluation order.
 - Replay and conformance compile and run the crate in a temporary copy.
+  The harness types fields, parameters and results with the compiler's
+  declared Rust type, including `usize` and `isize`, which the IR stores
+  only as a width.
+- Debug `i32` and `i64` division, remainder and negation compare against
+  `MIN`. That comparison is folded in TLA+ as ADR 0007 describes. The IR
+  keeps the comparison for the interpreter.
 - If `rustc_public` breaks on a later nightly, the pin stays until the
   frontend is ported; the ADR is revisited then.

@@ -22,6 +22,14 @@ while Go truncates.
   frontend emits the division-by-zero and bounds-check panics before the
   operation.
 - The contract language uses unbounded integers with checked evaluation.
+- `==` and `!=` against an integer constant outside TLC's range fold exactly.
+  TLC evaluates only integers from -2147483647 to 2147483647, and no such
+  integer equals a constant outside that interval. The other operand is still
+  evaluated, so a value that leaves the range stops the run as
+  `INCONCLUSIVE` rather than wrapping. The constant is not written into the
+  model. The same constant used as a value, not as one side of `==` or `!=`,
+  stays `INCONCLUSIVE`. The IR keeps the comparison, so the reference
+  interpreter still compares the constant exactly.
 
 ## Consequences
 

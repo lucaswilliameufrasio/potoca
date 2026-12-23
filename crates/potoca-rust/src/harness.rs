@@ -351,6 +351,45 @@ fn field_ty<'a>(m: &'a Module, name: &str) -> Option<&'a Type> {
     })
 }
 
+fn declared_types(m: &Module) -> Result<BTreeMap<String, String>, RustError> {
+    let note = m
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "rust.types")
+        .ok_or_else(|| {
+            RustError::Refused(
+                "replay needs the declared Rust type of every field, parameter and result, and extraction did not record it"
+                    .into(),
+            )
+        })?;
+    let mut out = BTreeMap::new();
+    for part in note.message.split('\n') {
+        if part.is_empty() {
+            continue;
+        }
+        let Some((key, ty)) = part.split_once('=') else {
+            return Err(RustError::Refused(format!(
+                "declared type record is not `name=type`: {part}"
+            )));
+        };
+        if key.is_empty() || ty.is_empty() {
+            return Err(RustError::Refused(format!(
+                "declared type record is incomplete: {part}"
+            )));
+        }
+        out.insert(key.to_string(), ty.to_string());
+    }
+    Ok(out)
+}
+
+fn declared_ty<'a>(types: &'a BTreeMap<String, String>, key: &str) -> Result<&'a str, RustError> {
+    types.get(key).map(String::as_str).ok_or_else(|| {
+        RustError::Refused(format!(
+            "replay needs the declared Rust type of {key}, and extraction did not record it"
+        ))
+    })
+}
+
 fn rust_field_ty(ty: &Type) -> String {
     match ty {
         Type::Bool => "bool".into(),
@@ -366,7 +405,26 @@ fn rust_field_ty(ty: &Type) -> String {
     }
 }
 
-fn inject_helpers(src: &str, m: &Module, layout: &Layout) -> Result<String, RustError> {
+/// The harness type is the compiler spelling. Enums keep the IR name, which
+/// is the type the generated constructors already use.
+fn harness_ty(types: &BTreeMap<String, String>, key: &str, ty: &Type) -> Result<String, RustError> {
+    if enum_name(ty).is_some() {
+        return Ok(rust_field_ty(ty));
+    }
+    if let Type::Array { elem, .. } = ty
+        && enum_name(elem).is_some()
+    {
+        return Ok(rust_field_ty(ty));
+    }
+    Ok(declared_ty(types, key)?.to_string())
+}
+
+fn inject_helpers(
+    src: &str,
+    m: &Module,
+    layout: &Layout,
+    types: &BTreeMap<String, String>,
+) -> Result<String, RustError> {
     let ty = &m.state.name;
     let mut helper = String::new();
     let data: Vec<String> = layout
@@ -380,7 +438,10 @@ fn inject_helpers(src: &str, m: &Module, layout: &Layout) -> Result<String, Rust
         .map(|name| {
             let ty = field_ty(m, name)
                 .ok_or_else(|| RustError::Refused(format!("state field {name} has no type")))?;
-            Ok(format!("{name}: {}", rust_field_ty(ty)))
+            Ok(format!(
+                "{name}: {}",
+                harness_ty(types, &format!("field.{name}"), ty)?
+            ))
         })
         .collect::<Result<Vec<_>, RustError>>()?
         .join(", ");
@@ -417,7 +478,7 @@ fn inject_helpers(src: &str, m: &Module, layout: &Layout) -> Result<String, Rust
             if enum_name(ty).is_some() {
                 "i64".into()
             } else {
-                rust_field_ty(ty)
+                harness_ty(types, &format!("field.{name}"), ty).expect("declared field type")
             }
         })
         .collect::<Vec<_>>()
@@ -483,6 +544,7 @@ fn generate_test(
     initial: &BTreeMap<String, Value>,
     seqs: &[Vec<Call>],
     layout: &Layout,
+    types: &BTreeMap<String, String>,
 ) -> Result<String, RustError> {
     let mut s = String::new();
     let ty = &m.state.name;
@@ -599,12 +661,16 @@ fn potoca_state_json(m: &BTreeMap<String, String>) -> String {
                         .and_then(|p| p.params.get(k))
                         .map(|p| &p.ty);
                     match (pty, v) {
-                        (Some(fty), _) if enum_name(fty).is_some() => enum_lit(fty, v),
-                        (Some(Type::Int { .. }), _) => format!("({} as _)", rust_lit(v)),
-                        _ => rust_lit(v),
+                        (Some(fty), _) if enum_name(fty).is_some() => Ok(enum_lit(fty, v)),
+                        (Some(Type::Int { .. }), _) => {
+                            let declared =
+                                declared_ty(types, &format!("param.{}.{k}", call.method))?;
+                            Ok(format!("({} as {declared})", rust_lit(v)))
+                        }
+                        _ => Ok(rust_lit(v)),
                     }
                 })
-                .collect::<Vec<_>>()
+                .collect::<Result<Vec<_>, RustError>>()?
                 .join(", ");
             let invoke = format!("x.{}({args})", call.method);
             let _ = writeln!(s, "        {{");
@@ -637,7 +703,9 @@ fn potoca_state_json(m: &BTreeMap<String, String>) -> String {
                     "                    writeln!(out, \"{{{{\\\"seq\\\":{i},\\\"kind\\\":\\\"call\\\",\\\"ret\\\":[\\\"{{}}\\\"],\\\"state\\\":{{}}}}}}\", potoca_escape(&ret), potoca_state_json(&potoca_state(&x))).unwrap();"
                 );
             } else if !results.is_empty() {
-                let _ = writeln!(s, "                    let ret = v.to_string();");
+                let declared = declared_ty(types, &format!("result.{}", call.method))?;
+                let _ = writeln!(s, "                    let ret: {declared} = v;");
+                let _ = writeln!(s, "                    let ret = ret.to_string();");
                 let _ = writeln!(
                     s,
                     "                    writeln!(out, \"{{{{\\\"seq\\\":{i},\\\"kind\\\":\\\"call\\\",\\\"ret\\\":[\\\"{{}}\\\"],\\\"state\\\":{{}}}}}}\", potoca_escape(&ret), potoca_state_json(&potoca_state(&x))).unwrap();"
@@ -698,10 +766,18 @@ pub fn run(
         tmp.path().join(module_file(&m.package))
     };
     let src = std::fs::read_to_string(&path)?;
-    let mut injected = inject_helpers(&src, m, &layout)?;
+    let types = declared_types(m)?;
+    let mut injected = inject_helpers(&src, m, &layout, &types)?;
     injected.push_str(&module_helpers(m)?);
     let (crate_name, _) = crate_identity(crate_dir)?;
-    injected.push_str(&generate_test(m, &crate_name, initial, seqs, &layout)?);
+    injected.push_str(&generate_test(
+        m,
+        &crate_name,
+        initial,
+        seqs,
+        &layout,
+        &types,
+    )?);
     std::fs::write(&path, injected)?;
     let cargo = process::which("cargo").ok_or_else(|| {
         RustError::Refused("cargo was not found on PATH (needed to replay Rust code)".into())

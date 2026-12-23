@@ -126,6 +126,13 @@ pub fn extract_module(req: &ExtractRequest) -> Result<Module, String> {
         }
     }
     collect_param_enums(&req.dir, &procedures, &mut constants);
+    diags.push(Diagnostic {
+        code: "rust.types".into(),
+        severity: Severity::Note,
+        message: declared_types(type_def, &flatten, &procedures, &req.module, &req.type_name)?,
+        span: span_of(type_def.span(), &req.dir),
+        procedure: None,
+    });
 
     Ok(Module {
         protocol_version: PROTOCOL_VERSION,
@@ -2942,6 +2949,74 @@ fn mutex_inner_ty(ty: Ty) -> Option<AdtDef> {
     };
     let inner = args.0.first()?.ty()?;
     adt_of(*inner)
+}
+
+/// Compiler spellings of modelled fields, parameters and results.
+/// The IR stores integer width, so `usize` and `u64` look the same there.
+/// Replay needs the declared Rust type, which only the compiler knows.
+fn declared_types(
+    def: AdtDef,
+    flatten: &Flatten,
+    procedures: &[Procedure],
+    module: &str,
+    type_name: &str,
+) -> Result<String, String> {
+    let mut parts = Vec::new();
+    let variant = def
+        .variants()
+        .into_iter()
+        .next()
+        .ok_or("struct has no variant")?;
+    if let Some(inner_name) = &flatten.inner_name {
+        let inner = mutex_inner_ty(
+            variant
+                .fields()
+                .iter()
+                .find(|f| f.name == flatten.mutex.clone().unwrap_or_default())
+                .ok_or("mutex field missing")?
+                .ty(),
+        )
+        .ok_or("mutex payload missing")?;
+        let _ = inner_name;
+        let inner_variant = inner
+            .variants()
+            .into_iter()
+            .next()
+            .ok_or("mutex payload has no variant")?;
+        for f in inner_variant.fields() {
+            if flatten.data.values().any(|name| name == &f.name) {
+                parts.push(format!("field.{}={}", f.name, ty_text(f.ty())));
+            }
+        }
+    }
+    for f in variant.fields() {
+        if flatten.mutex.as_deref() == Some(f.name.as_str()) {
+            continue;
+        }
+        if flatten.outer.values().any(|name| name == &f.name)
+            || flatten.data.values().any(|name| name == &f.name)
+        {
+            parts.push(format!("field.{}={}", f.name, ty_text(f.ty())));
+        }
+    }
+    for proc in procedures {
+        if !proc.supported {
+            continue;
+        }
+        let Some(item) = find_method(module, type_name, &proc.name)? else {
+            continue;
+        };
+        let sig = item.fn_sig().skip_binder();
+        for (i, ty) in sig.inputs().iter().enumerate().skip(1) {
+            parts.push(format!("param.{}.{}={}", proc.name, i - 1, ty_text(*ty)));
+        }
+        let out = sig.output();
+        if !out.kind().is_unit() {
+            parts.push(format!("result.{}={}", proc.name, ty_text(out)));
+        }
+    }
+    // Array spellings contain `;`, so records are separated by newlines.
+    Ok(parts.join("\n"))
 }
 
 fn map_data_ty(ty: Ty) -> Option<Type> {

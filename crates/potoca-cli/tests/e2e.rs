@@ -2976,8 +2976,9 @@ fn main() {
 
     let contract = "version: 1\ntarget: { language: rust, package: ., type: S }\nactions:\n  - name: neg\n    ensures: [{ name: R0, assert: \"out == 5\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
     // Release has no overflow assert, so the decoded -5 is checked directly.
-    // Debug negation of the i64 compares against i64::MIN, which TLC cannot
-    // represent; that run is INCONCLUSIVE, never a pass of the wrong value.
+    // Debug negation compares against i64::MIN. TLC cannot represent that
+    // constant, and a represented value cannot equal it, so the comparison
+    // folds and the debug run must also match the compiled result.
     let dir = rust_project(NEG_LIB, contract);
     set_rust_profile(dir.path(), "release");
     let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
@@ -3006,9 +3007,15 @@ impl S {
 
     let dir = rust_project(NEG_LIB, contract);
     set_rust_profile(dir.path(), "debug");
-    let (_code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
-    assert_eq!(rs[0]["status"], "INCONCLUSIVE", "debug {}", rs[0]);
-    assert_ne!(rs[0]["status"], "BOUNDED_VERIFIED");
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 0, "debug {}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "debug {}", rs[0]);
+    assert_eq!(
+        prop(&rs[0], "R0")["status"],
+        "BOUNDED_VERIFIED",
+        "debug {}",
+        rs[0]
+    );
 
     let wrong = "version: 1\ntarget: { language: rust, package: ., type: S }\nactions:\n  - name: neg\n    ensures: [{ name: Wrong, assert: \"out == -251\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
     let dir = rust_project(NEG_LIB, wrong);
@@ -4917,4 +4924,217 @@ fn rust_release_overflow_checks_are_named_in_the_assumption() {
         !assumptions.contains("release wraps"),
         "assumption must not say this release build wraps:\n{assumptions}"
     );
+}
+
+/// Replay must use the declared Rust type of every integer width, including
+/// `usize` and `isize`, as fields, array elements, parameters and results.
+#[test]
+fn rust_harness_uses_declared_integer_types() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Default)]
+pub struct Widths {
+    pub i8v: i8, pub i16v: i16, pub i32v: i32, pub i64v: i64, pub i128v: i128,
+    pub u8v: u8, pub u16v: u16, pub u32v: u32, pub u64v: u64, pub u128v: u128,
+    pub zv: usize, pub sv: isize,
+    pub ai8: [i8; 2], pub ai16: [i16; 2], pub ai32: [i32; 2], pub ai64: [i64; 2], pub ai128: [i128; 2],
+    pub au8: [u8; 2], pub au16: [u16; 2], pub au32: [u32; 2], pub au64: [u64; 2], pub au128: [u128; 2],
+    pub az: [usize; 2], pub asi: [isize; 2],
+    pub out: i64,
+}
+impl Widths {
+    pub fn fill(&mut self) {
+        self.i8v = -3; self.i16v = -4; self.i32v = -5; self.i64v = -6; self.i128v = -7;
+        self.u8v = 8; self.u16v = 9; self.u32v = 10; self.u64v = 11; self.u128v = 12;
+        self.zv = 2; self.sv = -2;
+        self.ai8 = [-1, 1]; self.ai16 = [-2, 2]; self.ai32 = [-3, 3]; self.ai64 = [-4, 4]; self.ai128 = [-5, 5];
+        self.au8 = [1, 2]; self.au16 = [3, 4]; self.au32 = [5, 6]; self.au64 = [7, 8]; self.au128 = [9, 10];
+        self.az = [1, 2]; self.asi = [-1, 2];
+        self.out = self.zv as i64 + self.sv as i64 + self.az[1] as i64 + self.asi[0] as i64;
+    }
+    pub fn pass_i8(&mut self, v: i8) -> i8 { self.i8v = v; self.i8v }
+    pub fn pass_i16(&mut self, v: i16) -> i16 { self.i16v = v; self.i16v }
+    pub fn pass_i32(&mut self, v: i32) -> i32 { self.i32v = v; self.i32v }
+    pub fn pass_i64(&mut self, v: i64) -> i64 { self.i64v = v; self.i64v }
+    pub fn pass_u8(&mut self, v: u8) -> u8 { self.u8v = v; self.u8v }
+    pub fn pass_u16(&mut self, v: u16) -> u16 { self.u16v = v; self.u16v }
+    pub fn pass_u32(&mut self, v: u32) -> u32 { self.u32v = v; self.u32v }
+    pub fn pass_u64(&mut self, v: u64) -> u64 { self.u64v = v; self.u64v }
+    pub fn pass_usize(&mut self, v: usize) -> usize { self.zv = v; self.az[0] = v; self.zv }
+    pub fn pass_isize(&mut self, v: isize) -> isize { self.sv = v; self.asi[1] = v; self.sv }
+}
+"#;
+    let printed = compiled_rust_out(
+        lib,
+        r#"
+fn main() {
+    let mut s = probe::Widths::default();
+    s.fill();
+    let filled = s.out;
+    let z = s.pass_usize(4);
+    let n = s.pass_isize(-4);
+    println!("{filled} {z} {n} {}", s.zv);
+}
+"#,
+        false,
+    );
+    assert_eq!(printed.trim(), "1 4 -4 4");
+
+    let contract = r#"
+version: 1
+target: { language: rust, package: ., type: Widths }
+actions:
+  - name: fill
+    ensures: [{ name: R, assert: "out == 1" }]
+  - name: pass_i8
+    params: { v: { values: [-3] } }
+  - name: pass_i16
+    params: { v: { values: [-4] } }
+  - name: pass_i32
+    params: { v: { values: [-5] } }
+  - name: pass_i64
+    params: { v: { values: [-6] } }
+  - name: pass_u8
+    params: { v: { values: [8] } }
+  - name: pass_u16
+    params: { v: { values: [9] } }
+  - name: pass_u32
+    params: { v: { values: [10] } }
+  - name: pass_u64
+    params: { v: { values: [11] } }
+  - name: pass_usize
+    params: { v: { values: [4] } }
+  - name: pass_isize
+    params: { v: { values: [-4] } }
+model: { max_calls: 1 }
+checks: { vacuity: false }
+"#;
+    let dir = rust_project(lib, contract);
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec", "--conformance"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "R")["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+    assert_eq!(
+        prop(&rs[0], "Conformance")["status"],
+        "PROPERTY_TESTED",
+        "{}",
+        rs[0]
+    );
+}
+
+/// Debug `/`, `%` and unary `-` on `i32` and `i64` compare against `MIN`.
+/// That constant is outside TLC's integers, but a represented value cannot
+/// equal it. The check must stay exact, and a stored `MIN` must stay
+/// inconclusive.
+#[test]
+fn rust_debug_div_rem_neg_do_not_stop_on_min() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Default)]
+pub struct Acc { pub a: i64, pub b: i64, pub c: i32, pub d: i32, pub out: i64 }
+impl Acc {
+    pub fn quo(&mut self) { self.out = self.a / self.b; }
+    pub fn rem(&mut self) { self.out = self.a % self.b; }
+    pub fn neg(&mut self) { self.out = -self.a; }
+    pub fn quo32(&mut self) { self.out = (self.c / self.d) as i64; }
+    pub fn rem32(&mut self) { self.out = (self.c % self.d) as i64; }
+    pub fn neg32(&mut self) { self.out = (-self.c) as i64; }
+}
+"#;
+    let printed = compiled_rust_out(
+        lib,
+        r#"
+fn main() {
+    let mut s = probe::Acc { a: -7, b: 3, c: -7, d: 3, out: 0 };
+    s.quo();
+    let q = s.out;
+    s.rem();
+    let r = s.out;
+    s.neg();
+    let n = s.out;
+    s.quo32();
+    let q32 = s.out;
+    s.rem32();
+    let r32 = s.out;
+    s.neg32();
+    println!("{q} {r} {n} {q32} {r32} {}", s.out);
+}
+"#,
+        false,
+    );
+    assert_eq!(printed.trim(), "-2 -1 7 -2 -1 7");
+
+    let cases = [
+        ("quo", "out == -2"),
+        ("rem", "out == -1"),
+        ("neg", "out == 7"),
+        ("quo32", "out == -2"),
+        ("rem32", "out == -1"),
+        ("neg32", "out == 7"),
+    ];
+    for (name, assert) in cases {
+        let contract = format!(
+            "version: 1\ntarget: {{ language: rust, package: ., type: Acc }}\ninitial: {{ a: -7, b: 3, c: -7, d: 3 }}\nactions:\n  - name: {name}\n    ensures: [{{ name: R0, assert: \"{assert}\" }}]\nmodel: {{ max_calls: 1 }}\nchecks: {{ vacuity: false }}\n"
+        );
+        let dir = rust_project(lib, &contract);
+        set_rust_profile(dir.path(), "debug");
+        let (code, rs) = json_in(dir.path().into(), &["verify", "--exec", "--conformance"]);
+        assert_eq!(code, 0, "debug {name} {}", rs[0]);
+        assert_eq!(
+            rs[0]["status"], "BOUNDED_VERIFIED",
+            "debug {name} {}",
+            rs[0]
+        );
+        assert_eq!(
+            prop(&rs[0], "R0")["status"],
+            "BOUNDED_VERIFIED",
+            "debug {name} {}",
+            rs[0]
+        );
+        assert_eq!(
+            prop(&rs[0], "Conformance")["status"],
+            "PROPERTY_TESTED",
+            "debug {name} {}",
+            rs[0]
+        );
+    }
+
+    let min_lib = r#"
+#[derive(Default)]
+pub struct Acc { pub out: i64 }
+impl Acc {
+    pub fn store_min(&mut self) { self.out = i64::MIN; }
+}
+"#;
+    let min_contract = "version: 1\ntarget: { language: rust, package: ., type: Acc }\nactions: [store_min]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    let dir = rust_project(min_lib, min_contract);
+    set_rust_profile(dir.path(), "debug");
+    let (code, rs) = json_in(dir.path().into(), &["verify"]);
+    assert_ne!(code, 0, "{}", rs[0]);
+    assert_ne!(rs[0]["status"], "BOUNDED_VERIFIED", "{}", rs[0]);
+    assert_ne!(rs[0]["status"], "MODEL_CHECKED", "{}", rs[0]);
+    let status = rs[0]["status"].as_str().unwrap_or("");
+    assert!(
+        status == "INCONCLUSIVE" || status == "UNSUPPORTED",
+        "a stored MIN must not wrap into a verdict: {}",
+        rs[0]
+    );
+
+    let wide_lib = r#"
+#[derive(Default)]
+pub struct Acc { pub n: u64, pub out: u64 }
+impl Acc {
+    pub fn grow(&mut self) { self.n = 2147483647; self.out = self.n + 1; }
+}
+"#;
+    let wide_contract = "version: 1\ntarget: { language: rust, package: ., type: Acc }\nactions: [grow]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    let dir = rust_project(wide_lib, wide_contract);
+    set_rust_profile(dir.path(), "release");
+    let (code, rs) = json_in(dir.path().into(), &["verify"]);
+    assert_eq!(code, 2, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "INCONCLUSIVE", "{}", rs[0]);
 }

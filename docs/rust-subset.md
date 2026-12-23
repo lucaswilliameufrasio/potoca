@@ -61,9 +61,20 @@ stays diagnosed: the IR multiply wraps, and a 128-bit product does not fit
 in the integers TLC uses.
 
 Debug negation and division of `i32` or `i64` compare against that type's
-`MIN`. TLC integers stop at 32 bits and cannot represent `i32::MIN` or
-`i64::MIN`, so those checks are `INCONCLUSIVE`, never a wrong verdict.
-`i8` and `i16` minima fit and are checked.
+`MIN`. TLC integers are the Java `int`s from -2147483647 to 2147483647, so
+they cannot represent `i32::MIN` (-2147483648) or `i64::MIN`. Every integer
+TLC can evaluate is unequal to either minimum. The generator therefore
+writes `x == MIN` as false and `x != MIN` as true, and still evaluates `x`.
+A value that leaves TLC's range still stops the run as `INCONCLUSIVE`; the
+fold does not wrap it. The same constant used as a stored or returned value
+stays `INCONCLUSIVE`, because that use is not a comparison. The IR keeps the
+original comparison, so the interpreter and conformance still see `MIN`.
+`i8` and `i16` minima fit and are checked as written.
+
+Replay compiles a harness against the analysed crate. The harness uses the
+declared Rust type of every state field, array element, parameter and
+result, including `usize` and `isize`. Those spellings come from the
+compiler, not from the IR width.
 
 Integer `!x` is `-1 - x` for a signed type and `MAX - x` for an unsigned
 type. `bool as` an integer is 0 or 1.
