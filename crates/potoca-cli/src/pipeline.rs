@@ -1056,7 +1056,8 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
         Some(Ok((from, to))) => {
             // Messages written during the run name the private directory.
             let (from, to) = (from.display().to_string(), to.display().to_string());
-            for m in properties.iter_mut().filter_map(|x| x.message.as_mut()) {
+            let messages = properties.iter_mut().filter_map(|x| x.message.as_mut());
+            for m in messages.chain(&mut summary.notes) {
                 *m = m.replace(&from, &to);
             }
         }

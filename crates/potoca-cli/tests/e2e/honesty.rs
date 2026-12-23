@@ -397,3 +397,24 @@ fn a_refused_program_says_what_to_remove() {
     assert_eq!(code, 3);
     assert!(err.contains("remove it"), "{err}");
 }
+
+#[test]
+fn notes_name_the_model_that_was_kept() {
+    if !ready() {
+        return;
+    }
+    let dir = project(COUNTER, COUNTER_CONTRACT);
+    let home = tempfile::tempdir().unwrap();
+    executable(
+        &home.path().join("bin/java"),
+        &format!(
+            "case \"$*\" in *vacuity1*) echo '@!@!@STARTMSG 1000:1 @!@!@'; echo \"failed in $PWD\"; echo '@!@!@ENDMSG 1000 @!@!@'; exit 1;; esac\nexec '{}' \"$@\"",
+            real_java().display()
+        ),
+    );
+    let args = ["verify", "--format", "json"];
+    let (_, out, _) = run_env(dir.path(), &args, &[("JAVA_HOME", home.path())]);
+    assert!(out.contains("Vacuity checks did not finish"), "{out}");
+    assert!(out.contains("models/small/vacuity1"), "{out}");
+    assert!(!out.contains("models/.small."), "{out}");
+}
