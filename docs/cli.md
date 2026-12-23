@@ -41,9 +41,10 @@ or with `./...`, every contract runs.
 | Option | Effect |
 |---|---|
 | `--format human\|json\|sarif` | Output format (default human). JSON is an array of results; SARIF is 2.1.0 with code flows. |
-| `--changed` | Reuse stored results whose inputs did not change (contract text, source hash, `go.mod`, the Go toolchain and frontend, TLC version and settings, Potoca version). It trusts what is in `paths.output`: do not use it with results that come from a repository you do not trust. |
-| `--exec` / `--no-exec` | Allow or forbid running project code for this run, overriding `execution.allow`. |
-| `--conformance` | Differential test: model versus compiled code on random call sequences. Requires execution. |
+| `--changed` | Reuse stored results whose inputs did not change (contract text, source hash, `go.mod`, the Go toolchain and frontend, TLC version and settings, Potoca version). It trusts what is in `paths.output`: do not use it with results that come from a repository you do not trust. With `--exec`, counterexamples are replayed and `--conformance` runs again: only results that need neither are reused. |
+| `--exec` | Run project code in this run, to replay counterexamples and for `--conformance`. Without it, replays are reported as not run. |
+| `--no-exec` | Never run project code. This is the default. |
+| `--conformance` | Differential test: model versus compiled code on random call sequences. Requires `--exec`. |
 | `--no-vacuity` | Skip vacuity checks. |
 | `--timeout <s>` | Override the TLC timeout. |
 | `--backend tlc` | The only backend in V0.1. |
@@ -55,7 +56,7 @@ Results are stored as `.potoca/out/results/<id>.json`, and the latest run as
 
 ### `potoca model-check [contracts…]`
 
-Same as `verify --no-exec`: never runs project code.
+Same as `verify` without `--exec`: never runs project code.
 
 ### `potoca explain [<id>|last] [--property <name>]`
 
@@ -65,8 +66,7 @@ assumptions, the exploration statistics and the notes.
 ### `potoca reproduce [<id>|last]`
 
 Replays the counterexamples of a stored result on the real implementation.
-Running this command is consent to execute the project's code, whatever
-`execution.allow` says. Exit 1 means at least one counterexample reproduced.
+Running this command is consent to execute the project's code. Exit 1 means at least one counterexample reproduced.
 
 ### `potoca report [<id>|last] --format human|json|sarif`
 
@@ -132,8 +132,7 @@ contracts = [".potoca/contracts"]
 output = ".potoca/out"
 
 [execution]
-allow = false              # run project code for replay and conformance
-conformance_samples = 200
+conformance_samples = 200  # limits for --exec
 timeout_seconds = 120
 
 [backends.tlc]
@@ -149,6 +148,10 @@ timeout_seconds = 180
 `paths.output` must be a directory inside the project. Potoca writes and
 deletes only there, does not follow symbolic links on the way, and replaces
 only models it generated itself.
+
+No setting makes Potoca run project code: that takes `--exec` or
+`potoca reproduce`. `execution.allow`, which used to, is ignored; Potoca
+prints a warning when it is `true`.
 
 Schema: [`schemas/potoca.schema.json`](../schemas/potoca.schema.json).
 Environment: `POTOCA_HOME`, `POTOCA_TLC_JAR`, `POTOCA_GO_FRONTEND`,
@@ -167,6 +170,9 @@ potoca tools install tlc        # cache $POTOCA_HOME between runs
 potoca contracts diff --base origin/main
 potoca verify --changed --format sarif > potoca.sarif
 ```
+
+This never runs project code, also for pull requests from forks. Leave out
+`--changed` if they could bring their own `paths.output`. Add `--exec` where the code is trusted, to confirm counterexamples on it.
 
 Upload `potoca.sarif` to your code-scanning tool. Potoca sends nothing
 anywhere itself.

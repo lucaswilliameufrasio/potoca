@@ -8,6 +8,9 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- Only `--exec` or `potoca reproduce` on the command line runs project code
+  (ADR 0016). **Breaking:** `execution.allow = true` in `potoca.toml` is
+  ignored, with a warning: add `--exec` to scripts that relied on it.
 - Programs named in `potoca.toml` (`go.frontend`, `backends.tlc.java`,
   `backends.tlc.jar`) are refused unless `--trust-project-tools` is passed:
   the file belongs to the analysed repository. Use `POTOCA_GO_FRONTEND`,
@@ -33,6 +36,8 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `potoca verify --changed --exec` showed the stored replay or differential
+  test as if it had just run. Both run again.
 - Properties called `WithinBound`, methods called `idle`, `panicked` or `cut`,
   and index checks of addresses that nothing uses were lost.
 - Aliases of `sync` and `sync/atomic` types are modelled as those types.

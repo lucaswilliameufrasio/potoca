@@ -8,8 +8,8 @@ public issue. You should get an answer within a week.
 
 Examples of what matters here:
 
-- running code from an analysed repository without `execution.allow`,
-  `--exec` or `potoca reproduce`;
+- running code from an analysed repository without `--exec` or
+  `potoca reproduce`;
 - writing into an analysed repository;
 - network access outside `potoca tools install`, or a way around the pinned
   TLC digest;
@@ -34,10 +34,10 @@ The repository being analysed is untrusted. Potoca:
 - writes only inside `paths.output`, which must be below the project's root,
   and deletes only models it generated there; symbolic links are refused and
   contract names cannot contain path separators;
-- executes project code only when execution is explicitly allowed, always
-  through `go test -overlay` in temporary directories. `execution.allow = true`
-  in the repository's own `potoca.toml` counts as permission (ADR 0009): pass
-  `--no-exec`, or use `potoca model-check`, on a repository you do not trust;
+- executes project code only when `--exec` or `potoca reproduce` is on the
+  command line, always through `go test -overlay` in temporary directories.
+  Nothing in the repository can allow it: `execution.allow` in `potoca.toml`
+  is ignored, with a warning (ADR 0016);
 - runs every subprocess with a scrubbed environment and a timeout, and runs
   TLC without network access where Linux user namespaces exist
   (`backends.tlc.sandbox = "required"` makes that mandatory);

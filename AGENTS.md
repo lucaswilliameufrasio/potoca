@@ -19,7 +19,7 @@ confidence it does not have. Read [ARCHITECTURE.md](ARCHITECTURE.md) and
   (`cargo insta review`) only after reading the diff, and say why in the
   commit.
 - **Analysed code is untrusted.** Do not add code paths that execute project
-  code without `execution.allow`/`--exec`, write into the analysed
+  code without `--exec` or `potoca reproduce` (ADR 0016), write into the analysed
   repository, or use the network outside `potoca tools install`.
 - Keep the IR protocol, result format, contract format and exit codes
   backwards compatible, or bump their version numbers and document the
