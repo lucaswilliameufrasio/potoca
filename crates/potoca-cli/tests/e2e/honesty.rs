@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use super::*;
 
 /// Runs with extra environment variables.
-fn run_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> (i32, String, String) {
+pub fn run_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> (i32, String, String) {
     let mut cmd = cargo_bin_cmd!("potoca");
     cmd.arg("-C").arg(dir).args(args);
     cmd.envs(env.iter().copied());
@@ -18,14 +18,14 @@ fn run_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> (i32, String, St
     )
 }
 
-fn executable(path: &Path, script: &str) {
+pub fn executable(path: &Path, script: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
     std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
 }
 
-fn real_java() -> PathBuf {
+pub fn real_java() -> PathBuf {
     let home = std::env::var_os("JAVA_HOME").map(|h| PathBuf::from(h).join("bin/java"));
     let path = std::env::var_os("PATH").unwrap();
     home.into_iter()
@@ -473,6 +473,9 @@ fn races_that_were_not_looked_for_are_mentioned() {
     }
 }
 
+/// The default is a few seconds per check: too few on a busy machine.
+const SLOW: [&str; 2] = ["--timeout", "120"];
+
 /// A project with a type in `./in` and one in `./sub/in`.
 fn two_packages() -> tempfile::TempDir {
     let dir = small(LOCKED, "actions: [Inc]");
@@ -493,7 +496,7 @@ fn suggest_is_not_exhaustive_next_to_a_data_race() {
     let dir = two_packages();
     let run = |format: &str| {
         let args = ["suggest", "./in.Shelf", "--callers", "2", "--no-write"];
-        let args = [&args[..], &["--format", format]].concat();
+        let args = [&args[..], &SLOW, &["--format", format]].concat();
         potoca_in(dir.path().into(), &args).1
     };
     let out = run("human");
@@ -514,7 +517,7 @@ fn suggest_shows_what_is_not_modelled() {
         return;
     }
     let dir = two_packages();
-    let args = ["suggest", "./in.Shelf", "--no-write"];
+    let args = [&["suggest", "./in.Shelf", "--no-write"][..], &SLOW].concat();
     let (code, out, err) = potoca_in(dir.path().into(), &args);
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains("note in/in.go:6:2: field Hook"), "{out}");
@@ -554,14 +557,19 @@ fn discover_and_suggest_use_the_given_directory() {
         // Not in the given directory: what `discover` prints works as well.
         (&["./sub/in.Stock"], "./sub/in"),
     ] {
-        let args = [&["suggest", "--no-write", "--format", "json"], target].concat();
+        let args = ["suggest", "--no-write", "--format", "json"];
+        let args = [&args[..], &SLOW, target].concat();
         let (code, out, err) = potoca_in(sub.clone(), &args);
         assert_eq!(code, 0, "{target:?}: {err}");
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["package"], package, "{target:?}");
     }
 
-    let args = ["suggest", "./in.Stock", "-o", "mine.draft.yaml"];
+    let args = [
+        &["suggest", "./in.Stock", "-o", "mine.draft.yaml"][..],
+        &SLOW,
+    ]
+    .concat();
     let (code, out, err) = potoca_in(sub.clone(), &args);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("sub/mine.draft.yaml"), "{out}");

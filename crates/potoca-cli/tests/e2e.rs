@@ -11,6 +11,8 @@ use serde_json::Value;
 
 #[path = "e2e/honesty.rs"]
 mod honesty;
+#[path = "e2e/hostile.rs"]
+mod hostile;
 
 fn examples() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/tickets")
@@ -807,14 +809,14 @@ fn a_contract_name_cannot_lead_out_of_the_output_directory() {
     std::fs::write(&c, named).unwrap();
     let (code, out, _) = potoca_in(p.clone(), &["verify"]);
     assert!(untouched(&bystander), "{out}");
-    assert_eq!(code, 4, "{out}");
+    assert_eq!(code, 3, "{out}");
     assert!(out.contains("must be an identifier"), "{out}");
     // Names taken from file names: this one would be `..`.
     std::fs::rename(&c, c.with_file_name("...proof.yaml")).unwrap();
     std::fs::write(c.with_file_name("...proof.yaml"), COUNTER_CONTRACT).unwrap();
     std::fs::create_dir_all(p.join(".potoca/out/other")).unwrap();
     let (code, out, _) = potoca_in(p.clone(), &["verify"]);
-    assert_eq!(code, 4, "{out}");
+    assert_eq!(code, 3, "{out}");
     assert!(p.join(".potoca/out/other").is_dir());
 }
 
@@ -995,7 +997,7 @@ fn properties_of_a_contract_never_disappear() {
         ),
     ] {
         let (code, r) = verify_small(go, rest, &[]);
-        assert_eq!(code, 4, "{r}");
+        assert_eq!(code, 3, "{r}");
         let message = r["properties"][0]["message"].as_str().unwrap();
         assert!(message.contains(why), "{message}");
     }

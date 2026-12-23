@@ -35,10 +35,14 @@ The repository being analysed is untrusted. Potoca:
   and deletes only models it generated there; symbolic links are refused and
   contract names cannot contain path separators;
 - executes project code only when `--exec` or `potoca reproduce` is on the
-  command line, always through `go test -overlay` in temporary directories.
+  command line, always as a test built with `go test -c -overlay` in a
+  temporary directory.
   Nothing in the repository can allow it: `execution.allow` in `potoca.toml`
   is ignored, with a warning (ADR 0016);
-- runs every subprocess with a scrubbed environment and a timeout, and runs
+- reads contracts and `potoca.toml` only if they are regular files of at most
+  1 MiB, and limits what `potoca.toml` can ask for;
+- runs every subprocess with a scrubbed environment and limits on time and
+  output, kills its process group at the end, and runs
   TLC without network access where Linux user namespaces exist
   (`backends.tlc.sandbox = "required"` makes that mandatory);
 - downloads TLC only over HTTPS from the official release and verifies its

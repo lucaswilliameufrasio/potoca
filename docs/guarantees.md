@@ -113,7 +113,7 @@ evaluates the violated property on the real state:
 - **Confirmed**: the real code reaches the same states and the property is
   false. The bug is real.
 - **Diverged**: the real code behaves differently from the model. That is a
-  Potoca extraction bug; please report it.
+  Potoca extraction bug; please report it. `potoca reproduce` exits with 4.
 - **Not replayable**: the trace needs a specific interleaving of concurrent
   calls, or concerns something a test cannot observe (overflow, which Go
   wraps silently; mutex state).

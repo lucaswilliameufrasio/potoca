@@ -11,6 +11,14 @@ uses [Semantic Versioning](https://semver.org/).
 - Only `--exec` or `potoca reproduce` on the command line runs project code
   (ADR 0016). **Breaking:** `execution.allow = true` in `potoca.toml` is
   ignored, with a warning: add `--exec` to scripts that relied on it.
+- `potoca verify --changed` wrote where the id inside a stored result said,
+  also outside the project. Only the computed id is used, and a stored result
+  with another id is refused.
+- Limits hold for everything a child process starts: its whole process group
+  is killed, output is limited to 64 MiB, and Potoca does not wait for a
+  process that escaped. Ctrl-C ends the group too.
+- Contracts and `potoca.toml` must be regular files of at most 1 MiB, which
+  is checked before they are read.
 - Programs named in `potoca.toml` (`go.frontend`, `backends.tlc.java`,
   `backends.tlc.jar`) are refused unless `--trust-project-tools` is passed:
   the file belongs to the analysed repository. Use `POTOCA_GO_FRONTEND`,
@@ -25,8 +33,13 @@ uses [Semantic Versioning](https://semver.org/).
 - Invalid flags exit with 3, as documented, not with 2 ("no verdict").
 - `potoca doctor` fails outside a project, when `go version` fails, when the
   TLC jar cannot be read and when a required sandbox is missing.
-- `execution.conformance_samples` is at most 10,000 and
-  `execution.timeout_seconds` at most 3,600; more is a configuration error.
+- `potoca.toml` has limits: 10,000 for `execution.conformance_samples`, 3,600
+  for every `timeout_seconds`, 64 for `backends.tlc.workers` and 16,384 for
+  `backends.tlc.heap_mb`. More is a configuration error. `--timeout` has none.
+- An invalid contract exits with 3, as documented, not with 4. JSON results
+  have `invalid_contract: true` then.
+- `potoca reproduce` exits with 4 when the implementation disagrees with the
+  model of the same code, and with 2 when the code or the contract changed.
 - `potoca contracts diff <contract>` ignores the deletion of other contracts,
   and accepts the name or path of a deleted one.
 - `potoca check --format json` lists the notes about the code too.
@@ -62,6 +75,17 @@ uses [Semantic Versioning](https://semver.org/).
   package directory or type exits with 3 and an error of TLC with 4,
   candidates next to a data race are not "confirmed exhaustively", and fields
   that are not modelled are shown.
+- Without a race check that finished and holds, a run with several callers is
+  not called exhaustive.
+- `potoca contracts diff` finds deleted contracts when the old `potoca.toml`
+  has keys that this version does not know, and fails when it cannot be read.
+  It also finds a deleted contract by a relative path, or outside of
+  `paths.contracts`. A failing git is not an unknown revision, and `--strict`
+  does not say that guarantees were lost when it cannot tell.
+- Conformance does not make calls that `requires` rules out, keeps to its time
+  limit in the interpreter, and says when fields were not compared.
+- `NoPanic` without a replay does not say that the implementation panics.
+- Installing TLC twice at the same time, and files on `PATH` that cannot run.
 - Conformance compares panics whose message starts with `sync:`.
 - An overflow with integer literals next to the limit, and a false warning
   about conditions with `old(..)`.

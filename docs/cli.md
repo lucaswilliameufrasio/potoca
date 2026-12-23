@@ -132,7 +132,9 @@ assumptions, the exploration statistics and the notes.
 ### `potoca reproduce [<id>|last]`
 
 Replays the counterexamples of a stored result on the real implementation.
-Running this command is consent to execute the project's code. Exit 1 means at least one counterexample reproduced.
+Running this command is consent to execute the project's code. Exit 1 means at least one counterexample reproduced. If the
+implementation does something else than the model of the same code, that is a
+defect in Potoca: exit 4. If the code or the contract changed since, exit 2.
 
 ### `potoca report [<id>|last] --format human|json|sarif`
 
@@ -143,7 +145,8 @@ scanning after a human-readable run.
 
 Compares contracts with a git revision (default `HEAD`) and lists
 weakening changes, deleted contracts included. With arguments, only the named
-contracts count; a deleted one goes by its old name or path. In CI, pass none. Exit 5 if any contract was weakened, or with `--strict`
+contracts count; a deleted one goes by its old name or path, also outside of
+`paths.contracts`. In CI, pass none. Exit 5 if any contract was weakened, or with `--strict`
 if any change could not be classified. An unknown revision, or git failing,
 is an error (exit 3 or 4), never "no changes".
 
@@ -162,10 +165,10 @@ score then), and 4 if the unmodified code already breaks the contract.
 | Code | Meaning |
 |---|---|
 | 0 | Every property holds (`PROVEN`, `MODEL_CHECKED`, `BOUNDED_VERIFIED`, `PROPERTY_TESTED`), or `discover`/`suggest` completed |
-| 1 | At least one property is `VIOLATED` (or, for `reproduce`, a counterexample reproduced; for `mutate`, the score is too low) |
-| 2 | No verdict for some property: `INCONCLUSIVE`, `UNSUPPORTED` or `TIMEOUT` (including `suggest` on a type outside today's subset) |
-| 3 | Usage or configuration error: bad flags, invalid contract, unknown or ambiguous symbol, package directory of `discover`/`suggest` that does not exist, existing draft file, refusing to verify a draft |
-| 4 | Tool or internal error: Go, Java or TLC missing or failing |
+| 1 | At least one property is `VIOLATED` (or, for `reproduce`, a counterexample reproduced and no replay was worse; for `mutate`, the score is too low) |
+| 2 | No verdict for some property: `INCONCLUSIVE`, `UNSUPPORTED` or `TIMEOUT` (including `suggest` on a type outside today's subset, and `reproduce` when the code changed or a trace cannot be replayed) |
+| 3 | Usage or configuration error: bad flags, invalid or unreadable contract (also in `verify`, `check` and `mutate`), unknown or ambiguous symbol, package directory that does not exist, existing draft file, refusing to verify a draft |
+| 4 | Tool or internal error: Go, Java or TLC missing or failing, code that does not compile, a stored result that was changed, or a replay that disagrees with the model |
 | 5 | A contract was weakened (`contracts diff`) |
 
 With several contracts, the most severe code wins.
@@ -174,20 +177,26 @@ With several contracts, the most severe code wins.
 
 | Limit | Default | Where |
 |---|---|---|
-| TLC timeout per run | 300 s | `backends.tlc.timeout_seconds`, `--timeout` |
-| TLC heap | 1024 MiB | `backends.tlc.heap_mb` |
-| TLC workers | 1 (deterministic) | `backends.tlc.workers` |
-| Go frontend timeout | 180 s | `go.timeout_seconds` |
+| TLC timeout per run | 300 s, at most 3600 s in `potoca.toml` | `backends.tlc.timeout_seconds`, `--timeout` |
+| TLC heap | 1024 MiB, at most 16384 MiB | `backends.tlc.heap_mb` |
+| TLC workers | 1 (deterministic), at most 64 | `backends.tlc.workers` |
+| Go frontend timeout | 180 s, at most 3600 s | `go.timeout_seconds` |
 | Execution (replay, conformance) timeout | 120 s, at most 3600 s | `execution.timeout_seconds` |
 | Conformance samples | 200 sequences, at most 10,000 | `execution.conformance_samples` |
-| Contract file size | 1 MiB | fixed |
+| Building the code for `--exec` | the execution timeout and 30 s more | fixed |
+| Contract file and `potoca.toml` size | 1 MiB | fixed |
+| Output of a child process, stored result | 64 MiB | fixed |
 | Expression length / nesting | 4096 bytes / 64 levels | fixed |
 | Values per parameter domain | 256 | fixed |
 | Concurrent callers | 8 | fixed |
 
 Every child process (Go, the frontend, Java) runs with a scrubbed
 environment (`PATH`, `HOME`, locale, `GO*`, `JAVA_HOME`, temp and cache
-variables only) and is killed when it reaches its timeout.
+variables only) and is killed, with every process it started, when it reaches
+its timeout or writes too much output. A process that moves itself to another
+process group is not killed, but Potoca does not wait for it.
+
+Contracts and `potoca.toml` must be regular files, or links to one.
 
 ## Configuration: `potoca.toml`
 
