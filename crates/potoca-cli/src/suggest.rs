@@ -37,7 +37,7 @@ use crate::config::Project;
 use crate::discover;
 use crate::output;
 use crate::pipeline::{self, Env};
-use crate::render::Style;
+use crate::render::{self, Style, is_unmodelled};
 
 pub const SUGGEST_FORMAT_VERSION: u32 = 1;
 pub const SUGGESTIONS_DIR: &str = ".potoca/suggestions";
@@ -157,6 +157,8 @@ pub struct SuggestOptions {
     pub max_calls: Option<u32>,
     pub max_len: Option<u32>,
     pub no_write: bool,
+    /// Directory that relative packages and `output` start from.
+    pub dir: PathBuf,
     pub explicit_timeout: bool,
 }
 
@@ -183,6 +185,12 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
     if opts.max_calls == Some(0) {
         return Err(SuggestError::Usage("--max-calls must be at least 1".into()));
     }
+    if opts.max_calls.is_some_and(|n| i32::try_from(n).is_err()) {
+        return Err(SuggestError::Usage(format!(
+            "--max-calls must be at most {}: TLC has 32-bit integers",
+            i32::MAX
+        )));
+    }
     if opts.max_len.is_some_and(|n| n == 0 || n > MAX_LEN_LIMIT) {
         return Err(SuggestError::Usage(format!(
             "--max-len must be between 1 and {MAX_LEN_LIMIT}"
@@ -196,6 +204,7 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
     let (package, type_name) = resolve_target(
         frontend,
         &env.project.root,
+        &opts.dir,
         &opts.type_spec,
         opts.package.as_deref(),
     )?;
@@ -205,14 +214,27 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
     let target_path = if opts.no_write {
         None
     } else {
-        let p = resolve_output_path(&env.project, &package, &type_name, opts.output.as_deref())?;
+        let p = resolve_output_path(
+            &env.project,
+            &opts.dir,
+            &package,
+            &type_name,
+            opts.output.as_deref(),
+        )?;
         let resolved = validate_draft_output_path(&env.project, &p, opts.output.is_none())?;
         Some(resolved)
     };
 
     let module = frontend
         .extract(&env.project.root, &package, &type_name, &[], None)
-        .map_err(|e| SuggestError::Tool(e.to_string()))?;
+        .map_err(|e| match e {
+            potoca_go::GoError::Frontend(m)
+                if m.starts_with(&format!("type {type_name} not found in package ")) =>
+            {
+                SuggestError::Usage(m)
+            }
+            e => SuggestError::Tool(e.to_string()),
+        })?;
 
     let mut supported_methods: Vec<String> = Vec::new();
     let mut unsupported_methods: Vec<String> = Vec::new();
@@ -453,7 +475,13 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
         None
     };
 
-    let exit_code = compute_exit_code(&check_res.outcomes);
+    let failed = (check_res.builtin_findings.iter()).any(|b| b.status == Status::Error)
+        || (check_res.outcomes.iter()).any(|c| c.status == Some(Status::Error));
+    let exit_code = if failed {
+        Status::Error.exit_code() as u8
+    } else {
+        compute_exit_code(&check_res.outcomes)
+    };
 
     Ok(SuggestOutput {
         report: SuggestReport {
@@ -525,6 +553,7 @@ fn param_type_supports_domain(ty: &Type) -> bool {
 fn resolve_target(
     frontend: &potoca_go::Frontend,
     root: &Path,
+    dir: &Path,
     type_spec: &str,
     pkg_flag: Option<&str>,
 ) -> Result<(String, String), SuggestError> {
@@ -538,13 +567,16 @@ fn resolve_target(
                 "`{type_spec}` is not a valid Go type name"
             )));
         }
-        return Ok((normalize_package(root, pkg), type_name.to_string()));
+        return Ok((normalize_package(root, dir, pkg)?, type_name.to_string()));
     }
     if let Some((pkg_part, type_part)) = type_spec.rsplit_once('.')
         && !pkg_part.is_empty()
         && potoca_contracts::is_identifier(type_part)
     {
-        return Ok((normalize_package(root, pkg_part), type_part.to_string()));
+        return Ok((
+            normalize_package(root, dir, pkg_part)?,
+            type_part.to_string(),
+        ));
     }
     if !potoca_contracts::is_identifier(type_spec) {
         return Err(SuggestError::Usage(format!(
@@ -573,15 +605,14 @@ fn resolve_target(
     }
 }
 
-fn normalize_package(root: &Path, pkg: &str) -> String {
-    if pkg == "." || pkg.starts_with("./") || pkg.starts_with("../") {
-        return pkg.to_string();
-    }
-    if root.join(pkg).is_dir() {
+fn normalize_package(root: &Path, dir: &Path, pkg: &str) -> Result<String, SuggestError> {
+    let is_path = pkg.starts_with('.') || pkg.starts_with('/');
+    let pattern = if !is_path && (dir.join(pkg).is_dir() || root.join(pkg).is_dir()) {
         format!("./{}", pkg.trim_end_matches('/'))
     } else {
         pkg.to_string()
-    }
+    };
+    discover::from_root(root, dir, &pattern).map_err(SuggestError::Usage)
 }
 
 fn draft_slug(package: &str, type_name: &str) -> String {
@@ -610,6 +641,7 @@ fn draft_slug(package: &str, type_name: &str) -> String {
 
 fn resolve_output_path(
     project: &Project,
+    dir: &Path,
     package: &str,
     type_name: &str,
     explicit: Option<&Path>,
@@ -618,7 +650,7 @@ fn resolve_output_path(
         return Ok(if p.is_absolute() {
             p.to_path_buf()
         } else {
-            project.root.join(p)
+            dir.join(p)
         });
     }
     let slug = draft_slug(package, type_name);
@@ -703,7 +735,7 @@ pub fn validate_draft_output_path(
         )));
     }
     // Check whether the caller's path began inside the project (including
-    // relative `--output` paths joined onto `project.root`). If a symlink or
+    // relative `--output` paths given in a directory of the project). If a symlink or
     // `..` component escapes the project root, refuse it.
     let lexical_in_project = normalize_lexical(path).starts_with(normalize_lexical(&project.root));
     if must_stay_in_project || lexical_in_project {
@@ -2623,6 +2655,14 @@ struct BuiltinFlags {
     bounded_builtins: Vec<String>,
 }
 
+impl BuiltinFlags {
+    /// The code has a data race, or the check for one has no full verdict.
+    fn may_race(&self) -> bool {
+        let open = |names: &[String]| names.iter().any(|n| n == "NoDataRace");
+        self.raced || open(&self.inconclusive_builtins) || open(&self.bounded_builtins)
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 struct VacuityOutcome {
     effective: Vec<String>,
@@ -3151,6 +3191,14 @@ fn check_one_candidate(
                     (
                         format!(
                             "confirmed by TLC up to model.max_len = {ml} ({} distinct states)",
+                            run.stats.distinct.unwrap_or(0)
+                        ),
+                        true,
+                    )
+                } else if flags.may_race() {
+                    (
+                        format!(
+                            "confirmed by TLC in every sequentially consistent interleaving ({} distinct states)",
                             run.stats.distinct.unwrap_or(0)
                         ),
                         true,
@@ -4184,13 +4232,9 @@ pub fn render_human(report: &SuggestReport, st: &Style) -> String {
         for n in &report.notes {
             let _ = writeln!(out, "  {n}");
         }
-        for d in report.diagnostics.iter().filter(|d| d.severity != "note") {
-            let loc = d
-                .location
-                .as_ref()
-                .map(|l| format!("{}:{}: ", l.file, l.line))
-                .unwrap_or_default();
-            let _ = writeln!(out, "  {} {loc}{}", d.severity, d.message);
+        let shown = |d: &&Diagnostic| d.severity != "note" || is_unmodelled(d);
+        for d in report.diagnostics.iter().filter(shown) {
+            let _ = writeln!(out, "{}", render::diagnostic(d));
         }
         return out;
     }
@@ -4258,6 +4302,9 @@ pub fn render_human(report: &SuggestReport, st: &Style) -> String {
 
     for n in &report.notes {
         let _ = writeln!(out, "  note: {n}");
+    }
+    for d in report.diagnostics.iter().filter(|d| is_unmodelled(d)) {
+        let _ = writeln!(out, "{}", render::diagnostic(d));
     }
     let _ = writeln!(
         out,
@@ -4808,8 +4855,15 @@ mod tests {
     fn resolve_target_overrides_package_prefix_when_flag_given() {
         let fe = potoca_go::Frontend::new(PathBuf::from("unused"), Duration::from_secs(1));
         let tmp = tempfile::tempdir().unwrap();
-        let (pkg, ty) =
-            resolve_target(&fe, tmp.path(), "./pkgA.Inventory", Some("./pkgB")).unwrap();
+        std::fs::create_dir(tmp.path().join("pkgB")).unwrap();
+        let (pkg, ty) = resolve_target(
+            &fe,
+            tmp.path(),
+            tmp.path(),
+            "./pkgA.Inventory",
+            Some("./pkgB"),
+        )
+        .unwrap();
         assert_eq!(pkg, "./pkgB");
         assert_eq!(ty, "Inventory");
         assert!(!param_type_supports_domain(&Type::Error));

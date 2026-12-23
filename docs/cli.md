@@ -46,6 +46,10 @@ reason for each match, and whether today's Go subset supports it (`supported`,
 | `--category <name>` | Filter to candidates matching one or more categories (repeatable). |
 | `--supported-only` | Show only `supported` and `partial` candidates. |
 
+Relative patterns start from the directory given with `-C` (or the current
+one), and then from the project's root. Without patterns it is the whole
+project. Reports name packages from the root, as contracts do.
+
 ### `potoca suggest <type> [options]`
 
 Generates an **unreviewed draft contract** with candidate invariants derived
@@ -70,16 +74,19 @@ timed out, or failed), passing candidates are reported as `VACUOUS (ACTIONS)`
 status `INCONCLUSIVE`, are not counted as confirmed, and are kept out of
 `invariants:`. Candidates explored only up to a call/length bound or alongside
 an inconclusive/bounded safety check are reported as `CONFIRMED (BOUND)`
-(`BOUNDED_VERIFIED`), preserving the bound in the draft.
+(`BOUNDED_VERIFIED`), preserving the bound in the draft. So are candidates
+next to a data race, which hold in every sequentially consistent interleaving
+only. Drafts never turn the race check off. Fields that are not modelled are
+listed.
 
 | Option | Effect |
 |---|---|
-| `<type>` | `<package>.<Type>` (e.g. `./correct/inventory.Inventory`) or `<Type>` (auto-resolved when unique across `./...`). |
+| `<type>` | `<package>.<Type>` (e.g. `./correct/inventory.Inventory`) or `<Type>` (auto-resolved when unique in the project). Relative packages work as in `discover`. |
 | `--package <pattern>` | Go package pattern (overrides the package part of `<type>`). |
-| `-o, --output <file>` | Draft output path. Refuses existing files, `*.proof.yaml` names, and configured `paths.contracts` directories. |
+| `-o, --output <file>` | Draft output path, relative to the directory given with `-C` (or the current one). Refuses existing files, `*.proof.yaml` names, and configured `paths.contracts` directories. |
 | `--format human\|text\|json` | Output format (default human). JSON conforms to [`schemas/suggest.schema.json`](../schemas/suggest.schema.json). |
 | `--callers <N>` | Number of concurrent callers in the draft (default 1). |
-| `--max-calls <N>` | Optional call bound for the draft. |
+| `--max-calls <N>` | Optional call bound for the draft, at most 2147483647. |
 | `--max-len <N>` | Optional slice/map length bound (1–32; set automatically to `3` when any action can grow a slice or map). |
 | `--timeout <s>` | Override the TLC timeout per check. |
 | `--no-write` | Print the report without writing a draft file to disk. |
@@ -157,7 +164,7 @@ score then), and 4 if the unmodified code already breaks the contract.
 | 0 | Every property holds (`PROVEN`, `MODEL_CHECKED`, `BOUNDED_VERIFIED`, `PROPERTY_TESTED`), or `discover`/`suggest` completed |
 | 1 | At least one property is `VIOLATED` (or, for `reproduce`, a counterexample reproduced; for `mutate`, the score is too low) |
 | 2 | No verdict for some property: `INCONCLUSIVE`, `UNSUPPORTED` or `TIMEOUT` (including `suggest` on a type outside today's subset) |
-| 3 | Usage or configuration error: bad flags, invalid contract, unknown or ambiguous symbol, existing draft file, refusing to verify a draft |
+| 3 | Usage or configuration error: bad flags, invalid contract, unknown or ambiguous symbol, package directory of `discover`/`suggest` that does not exist, existing draft file, refusing to verify a draft |
 | 4 | Tool or internal error: Go, Java or TLC missing or failing |
 | 5 | A contract was weakened (`contracts diff`) |
 

@@ -304,6 +304,7 @@ fn run(cmd: Command, cwd: &Path, trust: bool) -> Result<u8, Failure> {
                 max_calls,
                 max_len,
                 no_write,
+                dir: canonical(cwd),
                 explicit_timeout: timeout.is_some(),
             },
             format,
@@ -574,11 +575,15 @@ fn make_env(
     })
 }
 
+fn canonical(cwd: &Path) -> PathBuf {
+    cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf())
+}
+
 fn project_or_cwd(cwd: &Path) -> Result<Project, Failure> {
     match config::find_project(cwd) {
         Some(root) => config::load(&root).map_err(usage),
         None => Ok(Project {
-            root: cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf()),
+            root: canonical(cwd),
             config: config::Config::default(),
         }),
     }
@@ -859,9 +864,8 @@ fn check(cwd: &Path, trust: bool, contracts: &[String], format: Format) -> Resul
         };
         if format == Format::Human {
             // Other notes are assumptions, which `verify` lists.
-            let shown = |d: &&potoca_core::Diagnostic| {
-                d.severity != "note" || d.code.ends_with(".unmodelled.field")
-            };
+            let shown =
+                |d: &&potoca_core::Diagnostic| d.severity != "note" || render::is_unmodelled(d);
             for d in diagnostics.iter().filter(shown) {
                 println!("{}", render::diagnostic(d));
             }
@@ -907,7 +911,13 @@ fn run_discover(
     let pkgs = if packages.is_empty() {
         vec!["./...".into()]
     } else {
-        packages.to_vec()
+        let dir = canonical(cwd);
+        let from_root = |x: &String| discover::from_root(&p.root, &dir, x);
+        packages
+            .iter()
+            .map(from_root)
+            .collect::<Result<_, _>>()
+            .map_err(usage)?
     };
     let report = discover::run_go_discover(&frontend, &p.root, &pkgs).map_err(tool)?;
     let report = discover::filter(report, categories, supported_only);
@@ -1122,7 +1132,7 @@ fn contracts_diff(
         }
     } else {
         // A deleted contract can be selected too, by its old name or path.
-        let dir = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+        let dir = canonical(cwd);
         let is = |arg: &String, gone: &String| {
             let path = p.root.join(gone);
             potoca_contracts::default_name(gone) == *arg

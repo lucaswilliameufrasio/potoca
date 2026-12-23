@@ -57,6 +57,11 @@ uses [Semantic Versioning](https://semver.org/).
 - `potoca check --format sarif` writes SARIF, and `check` shows the fields
   that are not modelled.
 - Contract paths are relative to the directory given with `-C`.
+- `potoca discover` and `potoca suggest` follow the same rules: relative
+  packages and `--output` start from the directory given with `-C`, an unknown
+  package directory or type exits with 3 and an error of TLC with 4,
+  candidates next to a data race are not "confirmed exhaustively", and fields
+  that are not modelled are shown.
 - Conformance compares panics whose message starts with `sync:`.
 - An overflow with integer literals next to the limit, and a false warning
   about conditions with `old(..)`.

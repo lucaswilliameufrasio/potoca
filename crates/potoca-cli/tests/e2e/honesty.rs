@@ -472,3 +472,153 @@ fn races_that_were_not_looked_for_are_mentioned() {
         assert!(out.contains(", exhaustive,"), "{out}");
     }
 }
+
+/// A project with a type in `./in` and one in `./sub/in`.
+fn two_packages() -> tempfile::TempDir {
+    let dir = small(LOCKED, "actions: [Inc]");
+    let shelf = "package in\n\ntype Shelf struct {\n\tAvailable int\n\tSold      int\n\tHook      func()\n}\n\nfunc (s *Shelf) Buy() {\n\tif s.Available > 0 {\n\t\ts.Available--\n\t\ts.Sold++\n\t}\n}\n";
+    for (at, name) in [("in", "Shelf"), ("sub/in", "Stock")] {
+        let at = dir.path().join(at);
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("in.go"), shelf.replace("Shelf", name)).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn suggest_is_not_exhaustive_next_to_a_data_race() {
+    if !ready() {
+        return;
+    }
+    let dir = two_packages();
+    let run = |format: &str| {
+        let args = ["suggest", "./in.Shelf", "--callers", "2", "--no-write"];
+        let args = [&args[..], &["--format", format]].concat();
+        potoca_in(dir.path().into(), &args).1
+    };
+    let out = run("human");
+    assert!(out.contains("NoDataRace"), "{out}");
+    assert!(out.contains("CONFIRMED (BOUND)"), "{out}");
+    for out in [out, run("json")] {
+        assert!(!out.contains("exhaustively"), "{out}");
+        assert!(
+            out.contains("every sequentially consistent interleaving"),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn suggest_shows_what_is_not_modelled() {
+    if !ready() {
+        return;
+    }
+    let dir = two_packages();
+    let args = ["suggest", "./in.Shelf", "--no-write"];
+    let (code, out, err) = potoca_in(dir.path().into(), &args);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("note in/in.go:6:2: field Hook"), "{out}");
+    assert!(out.contains("[go.unmodelled.field]"), "{out}");
+}
+
+#[test]
+fn discover_and_suggest_use_the_given_directory() {
+    if !ready() {
+        return;
+    }
+    let dir = two_packages();
+    let sub = dir.path().join("sub");
+    let names = |args: &[&str]| {
+        let args = [&["discover", "--format", "json"], args].concat();
+        let (code, out, err) = potoca_in(sub.clone(), &args);
+        assert_eq!(code, 0, "{args:?}: {err}");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let mut names: Vec<String> = (v["candidates"].as_array().unwrap().iter())
+            .map(|c| format!("{}.{}", c["package"], c["type"]).replace('"', ""))
+            .filter(|n| n.contains("/in."))
+            .collect();
+        names.sort();
+        names
+    };
+    // Packages are named from the project's root, as contracts do.
+    assert_eq!(names(&["./in"]), ["./sub/in.Stock"]);
+    assert_eq!(names(&["./..."]), ["./sub/in.Stock"]);
+    assert_eq!(names(&["../in"]), ["./in.Shelf"]);
+    // Without arguments it is the whole project.
+    assert_eq!(names(&[]), ["./in.Shelf", "./sub/in.Stock"]);
+
+    for (target, package) in [
+        (&["./in.Stock"][..], "./sub/in"),
+        (&["in.Stock"], "./sub/in"),
+        (&["--package", "./in", "Stock"], "./sub/in"),
+        // Not in the given directory: what `discover` prints works as well.
+        (&["./sub/in.Stock"], "./sub/in"),
+    ] {
+        let args = [&["suggest", "--no-write", "--format", "json"], target].concat();
+        let (code, out, err) = potoca_in(sub.clone(), &args);
+        assert_eq!(code, 0, "{target:?}: {err}");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["package"], package, "{target:?}");
+    }
+
+    let args = ["suggest", "./in.Stock", "-o", "mine.draft.yaml"];
+    let (code, out, err) = potoca_in(sub.clone(), &args);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("sub/mine.draft.yaml"), "{out}");
+    assert!(sub.join("mine.draft.yaml").is_file());
+    assert!(!dir.path().join("mine.draft.yaml").exists());
+}
+
+#[test]
+fn discover_and_suggest_tell_usage_from_tool_errors() {
+    if !ready() {
+        return;
+    }
+    let dir = two_packages();
+    for args in [
+        &["discover", "./nope"][..],
+        &["discover", "./nope/..."],
+        &["discover", "--bogus"],
+        &["suggest"],
+        &["suggest", "./nope.T", "--no-write"],
+        &["suggest", "./in.Nope", "--no-write"],
+        &["suggest", "./in.Shelf", "--no-write", "--callers", "9"],
+        // TLC has 32-bit integers.
+        &[
+            "suggest",
+            "./in.Shelf",
+            "--no-write",
+            "--max-calls",
+            "2147483648",
+        ],
+    ] {
+        let (code, out, err) = potoca_in(dir.path().into(), args);
+        assert_eq!(code, 3, "{args:?}: {out}{err}");
+    }
+
+    // The limits of potoca.toml hold for every command.
+    let config = dir.path().join("potoca.toml");
+    let before = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        "version = 1\n[execution]\ntimeout_seconds = 3601\n",
+    )
+    .unwrap();
+    for args in [&["discover"][..], &["suggest", "./in.Shelf", "--no-write"]] {
+        assert_eq!(potoca_in(dir.path().into(), args).0, 3, "{args:?}");
+    }
+    std::fs::write(&config, before).unwrap();
+
+    let home = tempfile::tempdir().unwrap();
+    executable(
+        &home.path().join("bin/java"),
+        &format!(
+            "case \"$*\" in *combined_*|*cand_*|*builtins*) echo '@!@!@STARTMSG 1000:1 @!@!@'; echo broken; echo '@!@!@ENDMSG 1000 @!@!@'; exit 1;; esac\nexec '{}' \"$@\"",
+            real_java().display()
+        ),
+    );
+    let args = ["suggest", "./in.Shelf", "--no-write"];
+    let (code, out, err) = run_env(dir.path(), &args, &[("JAVA_HOME", home.path())]);
+    assert!(out.contains("broken"), "{out}{err}");
+    assert_eq!(code, 4, "{out}{err}");
+}

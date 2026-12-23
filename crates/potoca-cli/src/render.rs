@@ -276,6 +276,11 @@ pub fn property(
     }
 }
 
+/// A note that must not be missed: part of the type is not in the model.
+pub fn is_unmodelled(d: &Diagnostic) -> bool {
+    d.code.ends_with(".unmodelled.field")
+}
+
 pub fn diagnostic(d: &Diagnostic) -> String {
     let loc = d
         .location
