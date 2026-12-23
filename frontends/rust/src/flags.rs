@@ -260,6 +260,7 @@ fn resolved_rustflags(dir: &Path) -> Result<Vec<String>, String> {
     let mut build = Vec::new();
     let mut target = Vec::new();
     let host = host_triple()?;
+    refuse_compile_environment(&host)?;
     refuse_non_host_target(&configs, &host)?;
     let mut seen = std::collections::BTreeSet::new();
     for config in &configs {
@@ -273,28 +274,89 @@ fn resolved_rustflags(dir: &Path) -> Result<Vec<String>, String> {
         )?;
     }
     let chosen = if target.is_empty() { build } else { target };
-    rebuild(&chosen)
+    let rebuilt = rebuild(&chosen)?;
+    refuse_unpaired_debug_assertions(&rebuilt)?;
+    Ok(rebuilt)
 }
 
 fn refuse_non_host_target(configs: &[ConfigFile], host: &str) -> Result<(), String> {
-    let mut configured = None;
     let mut seen = std::collections::BTreeSet::new();
     for config in configs {
-        if let Some(target) = config_build_target(&config.path, &config.dir, &mut seen)? {
-            configured = Some(target);
+        config_build_target(&config.path, &config.dir, host, &mut seen)?;
+    }
+    Ok(())
+}
+
+fn refuse_compile_environment(host: &str) -> Result<(), String> {
+    for key in [
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_BUILD_RUSTFLAGS",
+        "CARGO_BUILD_PROFILE",
+        "RUSTC",
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "CARGO_BUILD_RUSTC",
+        "CARGO_BUILD_RUSTC_WRAPPER",
+        "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+    ] {
+        if std::env::var_os(key).is_some_and(|value| !value.is_empty()) {
+            return Err(format!(
+                "environment variable {key} is set; Potoca does not apply {key}"
+            ));
         }
     }
-    if let Ok(env_target) = std::env::var("CARGO_BUILD_TARGET")
-        && !env_target.is_empty()
-    {
-        configured = Some(env_target);
-    }
-    if let Some(target) = configured
+    if let Ok(target) = std::env::var("CARGO_BUILD_TARGET")
+        && !target.is_empty()
         && target != host
     {
         return Err(format!(
-            "Cargo build target {target} is not the host {host}; Potoca extracts the host program"
+            "environment variable CARGO_BUILD_TARGET is {target}, not the host {host}; Potoca extracts the host program"
         ));
+    }
+    for (key, value) in std::env::vars() {
+        if value.is_empty() {
+            continue;
+        }
+        if key.starts_with("CARGO_PROFILE_") {
+            return Err(format!(
+                "environment variable {key} is set; Potoca does not apply {key}"
+            ));
+        }
+        if key.starts_with("CARGO_TARGET_")
+            && (key.ends_with("_RUSTFLAGS") || key.ends_with("_LINKER") || key.ends_with("_RUNNER"))
+        {
+            return Err(format!(
+                "environment variable {key} is set; Potoca does not apply {key}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn refuse_unpaired_debug_assertions(flags: &[String]) -> Result<(), String> {
+    let mut debug = false;
+    let mut overflow = false;
+    let mut i = 0;
+    while i < flags.len() {
+        if flags[i] == "-C"
+            && let Some(spec) = flags.get(i + 1)
+        {
+            if spec.starts_with("debug-assertions=") {
+                debug = true;
+            }
+            if spec.starts_with("overflow-checks=") {
+                overflow = true;
+            }
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    if debug && !overflow {
+        return Err(
+            "repository rustflag -C debug-assertions is set without -C overflow-checks beside it; Cargo then also changes overflow-checks".into(),
+        );
     }
     Ok(())
 }
@@ -302,8 +364,9 @@ fn refuse_non_host_target(configs: &[ConfigFile], host: &str) -> Result<(), Stri
 fn config_build_target(
     path: &Path,
     dir: &Path,
+    host: &str,
     seen: &mut std::collections::BTreeSet<PathBuf>,
-) -> Result<Option<String>, String> {
+) -> Result<(), String> {
     let canon = path
         .canonicalize()
         .map_err(|e| format!("Cargo configuration {}: {e}", path.display()))?;
@@ -317,22 +380,41 @@ fn config_build_target(
     let value: toml::Value =
         toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let include_dir = path.parent().unwrap_or(dir);
-    let mut found = None;
     if let Some(includes) = value.get("include") {
         for included in include_paths(includes, include_dir)? {
-            if let Some(target) = config_build_target(&included, dir, &mut *seen)? {
-                found = Some(target);
-            }
+            config_build_target(&included, dir, host, seen)?;
         }
     }
-    if let Some(target) = value
-        .get("build")
-        .and_then(|b| b.get("target"))
-        .and_then(|t| t.as_str())
-    {
-        found = Some(target.to_string());
+    if let Some(target) = value.get("build").and_then(|b| b.get("target")) {
+        accept_host_target(target, host, path)?;
     }
-    Ok(found)
+    Ok(())
+}
+
+fn accept_host_target(target: &toml::Value, host: &str, path: &Path) -> Result<(), String> {
+    let rendered = match target {
+        toml::Value::String(name) if name == host => return Ok(()),
+        toml::Value::Array(items) if items.len() == 1 && items[0].as_str() == Some(host) => {
+            return Ok(());
+        }
+        toml::Value::String(name) => name.clone(),
+        toml::Value::Array(items) => {
+            let names: Vec<String> = items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| item.to_string())
+                })
+                .collect();
+            format!("[{}]", names.join(", "))
+        }
+        other => other.to_string(),
+    };
+    Err(format!(
+        "Cargo [build] target {rendered} in {} is not the host {host}; Potoca extracts the host program",
+        path.display()
+    ))
 }
 
 struct ConfigFile {
@@ -413,6 +495,7 @@ fn load_config(
             load_config(&included, dir, host, build, target, seen)?;
         }
     }
+    refuse_unread_config(&value, path)?;
     if let Some(flags) = value.get("build").and_then(|b| b.get("rustflags")) {
         collect_flags(flags, dir, build)?;
     }
@@ -435,6 +518,26 @@ fn load_config(
         if let Some(flags) = table.get("rustflags") {
             collect_flags(flags, dir, target)?;
         }
+    }
+    Ok(())
+}
+
+fn refuse_unread_config(value: &toml::Value, path: &Path) -> Result<(), String> {
+    if value.get("profile").is_some() {
+        return Err(format!(
+            "Cargo [profile] in {} is not modelled; Potoca reads profiles from Cargo.toml",
+            path.display()
+        ));
+    }
+    if value
+        .get("build")
+        .and_then(|build| build.get("profile"))
+        .is_some()
+    {
+        return Err(format!(
+            "Cargo [build] profile in {} is not modelled; Potoca uses the profile in potoca.toml",
+            path.display()
+        ));
     }
     Ok(())
 }

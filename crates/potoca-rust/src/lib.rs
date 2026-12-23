@@ -700,6 +700,7 @@ pub(crate) fn resolve_profile_flags(
     let crate_dir = dir
         .canonicalize()
         .map_err(|e| RustError::Refused(format!("crate directory: {e}")))?;
+    refuse_package_profile(manifest, "Cargo.toml")?;
     if root == crate_dir {
         apply_profile_table(manifest, base, &mut overflow, &mut debug)?;
         return Ok((overflow, debug));
@@ -708,8 +709,26 @@ pub(crate) fn resolve_profile_flags(
     let text = std::fs::read_to_string(&root_manifest)?;
     let table: toml::Table = toml::from_str(&text)
         .map_err(|e| RustError::Refused(format!("{}: {e}", root_manifest.display())))?;
+    refuse_package_profile(&table, &root_manifest.display().to_string())?;
     apply_profile_table(&table, base, &mut overflow, &mut debug)?;
     Ok((overflow, debug))
+}
+
+fn refuse_package_profile(manifest: &toml::Table, origin: &str) -> Result<(), RustError> {
+    let Some(profiles) = manifest
+        .get("profile")
+        .and_then(|profile| profile.as_table())
+    else {
+        return Ok(());
+    };
+    for (name, table) in profiles {
+        if table.get("package").is_some() {
+            return Err(RustError::Refused(format!(
+                "Cargo.toml profile.{name}.package in {origin} is not modelled; Potoca reads overflow-checks and debug-assertions from the profile itself"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Profile flags, then the last repository `-C overflow-checks` and
