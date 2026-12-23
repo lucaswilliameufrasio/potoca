@@ -10,6 +10,7 @@ use potoca_tlaplus::tlc::Outcome;
 use potoca_tlaplus::{PropertyKind, codegen, tlc};
 
 use crate::pipeline::{self, Env, PrepareError, unordered_reads};
+use crate::{Failure, tool};
 
 #[derive(Debug, PartialEq)]
 enum Verdict {
@@ -18,13 +19,16 @@ enum Verdict {
     Invalid(String),
 }
 
-pub fn run(env: &Env, file: &Path, max: Option<usize>, min_score: u32) -> Result<u8, String> {
+pub fn run(env: &Env, file: &Path, max: Option<usize>, min_score: u32) -> Result<u8, Failure> {
     let prep = match pipeline::prepare(env, file) {
         Ok(p) => p,
-        Err(PrepareError::Result(r)) => return Err(format!("{:?}", r.properties[0].message)),
+        Err(PrepareError::Result(r)) => {
+            let why = r.properties[0].message.clone().unwrap_or_default();
+            return Err(Failure(r.exit_code() as u8, why));
+        }
     };
-    let tlc_cfg = env.tlc.as_ref().map_err(|e| e.clone())?;
-    let frontend = env.frontend.as_ref().map_err(|e| e.clone())?;
+    let tlc_cfg = env.tlc.as_ref().map_err(tool)?;
+    let frontend = env.frontend.as_ref().map_err(tool)?;
     let actions: Vec<String> = prep
         .resolved
         .actions
@@ -39,7 +43,7 @@ pub fn run(env: &Env, file: &Path, max: Option<usize>, min_score: u32) -> Result
             &target.type_name,
             &actions,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| tool(e.to_string()))?;
     let mutants: Vec<_> = mutants
         .into_iter()
         .take(max.unwrap_or(usize::MAX))
@@ -51,19 +55,19 @@ pub fn run(env: &Env, file: &Path, max: Option<usize>, min_score: u32) -> Result
         prep.module.package,
         prep.module.state.name
     );
-    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let tmp = tempfile::tempdir().map_err(|e| tool(e.to_string()))?;
     // Properties that already fail would "kill" every mutant.
     let original = codegen::generate(&prep.module, &prep.resolved, codegen::Options::default())
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| tool(e.to_string()))?;
     match judge(tlc_cfg, &tmp.path().join("tlc-original"), &original) {
         Verdict::Survived => {}
         Verdict::Killed(by) => {
-            return Err(format!(
+            return Err(tool(format!(
                 "the unmodified code already violates {by}: fix that before testing mutants"
-            ));
+            )));
         }
         Verdict::Invalid(why) => {
-            return Err(format!("no verdict for the unmodified code: {why}"));
+            return Err(tool(format!("no verdict for the unmodified code: {why}")));
         }
     }
     let (mut killed, mut survived, mut invalid) = (0usize, 0usize, 0usize);

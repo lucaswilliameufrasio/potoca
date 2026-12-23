@@ -89,6 +89,10 @@ pub fn unordered_reads(m: &Module, actions: &[String]) -> Vec<Diagnostic> {
         .collect()
 }
 
+pub fn contract_hash(text: &str) -> String {
+    format!("sha256:{}", hex::encode(Sha256::digest(text.as_bytes())))
+}
+
 /// Two files with the same text are two contracts.
 pub fn result_id(rel: &str, text: &str, source_hash: &str, tlc_fp: &str) -> String {
     let mut h = Sha256::new();
@@ -142,7 +146,14 @@ fn bare_result(
         assumptions: vec![],
         diagnostics: diags,
         inputs: BTreeMap::new(),
+        invalid_contract: false,
     }
+}
+
+/// The text of a contract, which belongs to the analysed repository.
+pub fn read_contract(file: &Path) -> Result<String, String> {
+    potoca_core::files::read_text(file, potoca_contracts::MAX_FILE)
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))
 }
 
 /// Load a contract, extract its target and resolve every reference.
@@ -151,15 +162,20 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
     let fail =
         |status: Status, name: &str, target: &str, message: String, diags: Vec<Diagnostic>| {
             let id = result_id(&rel, &message, "", &env.tlc_fingerprint);
-            PrepareError::Result(Box::new(bare_result(
-                &rel, name, target, id, status, message, diags,
-            )))
+            Box::new(bare_result(&rel, name, target, id, status, message, diags))
         };
+    let invalid = |name: &str, target: &str, message: String, diags: Vec<Diagnostic>| {
+        let mut r = fail(Status::Error, name, target, message, diags);
+        r.invalid_contract = true;
+        PrepareError::Result(r)
+    };
+    let fail = |status: Status, name: &str, target: &str, message: String| {
+        PrepareError::Result(fail(status, name, target, message, vec![]))
+    };
     let default_name = potoca_contracts::default_name(&rel);
-    let text = std::fs::read_to_string(file)
-        .map_err(|e| fail(Status::Error, &default_name, "", e.to_string(), vec![]))?;
+    let text = read_contract(file).map_err(|e| invalid(&default_name, "", e, vec![]))?;
     let parsed = potoca_contracts::parse(&rel, &text)
-        .map_err(|e| fail(Status::Error, &default_name, "", e.to_string(), vec![]))?;
+        .map_err(|e| invalid(&default_name, "", e.to_string(), vec![]))?;
     let name = parsed.name.clone().unwrap_or(default_name);
     let target = format!(
         "{}.{} ({})",
@@ -174,13 +190,15 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
                 "language `{}` has no frontend yet (V0.1 supports go)",
                 parsed.target.language
             ),
-            vec![],
         ));
     }
     let frontend = env
         .frontend
         .as_ref()
-        .map_err(|e| fail(Status::Error, &name, &target, e.clone(), vec![]))?;
+        .map_err(|e| fail(Status::Error, &name, &target, e.clone()))?;
+    let root = &env.project.root;
+    crate::discover::from_root(root, root, &parsed.target.package)
+        .map_err(|e| invalid(&name, &target, e, vec![]))?;
     let actions: Vec<String> = parsed
         .actions
         .iter()
@@ -194,7 +212,10 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
             &actions,
             None,
         )
-        .map_err(|e| fail(Status::Error, &name, &target, e.to_string(), vec![]))?;
+        .map_err(|e| match e {
+            potoca_go::GoError::Target(why) => invalid(&name, &target, why, vec![]),
+            e => fail(Status::Error, &name, &target, e.to_string()),
+        })?;
     let diags = module_diagnostics(&module, &actions);
     let unsupported: Vec<String> = module
         .procedures
@@ -232,7 +253,7 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
             ),
             _ => e.to_string(),
         };
-        fail(Status::Error, &name, &target, msg, diags.clone())
+        invalid(&name, &target, msg, diags.clone())
     })?;
     if resolved.callers > 1 {
         let unordered = unordered_reads(&module, &actions);
@@ -707,7 +728,7 @@ fn builtin_message(name: &str, cx: &Counterexample) -> String {
     match name {
         "NoPanic" => match last.and_then(|s| s.returned.as_ref()).and_then(|r| r.first()) {
             Some(m) => {
-                let mut msg = format!("the implementation can {m}");
+                let mut msg = format!("a call can {m}");
                 for f in last.map(|s| s.call_stack.as_slice()).unwrap_or_default() {
                     msg.push_str(&format!(
                         "\n  in {}, {} at {}:{}",
@@ -719,7 +740,7 @@ fn builtin_message(name: &str, cx: &Counterexample) -> String {
                 }
                 msg
             }
-            None => "the implementation can panic".into(),
+            None => "a call can panic".into(),
         },
         "NoOverflow" => "an integer operation overflows (Go wraps silently)".into(),
         "NoDeadlock" => "every running call is blocked on a mutex or a wait group".into(),
@@ -950,10 +971,7 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
     let mut diagnostics = module_diagnostics(&p.module, &actions);
     diagnostics.extend(trivial_invariants(r, &p.module));
     let mut inputs = BTreeMap::new();
-    inputs.insert(
-        "contract".into(),
-        format!("sha256:{}", hex::encode(Sha256::digest(p.text.as_bytes()))),
-    );
+    inputs.insert("contract".into(), contract_hash(&p.text));
     inputs.insert("source".into(), p.module.source_hash.clone());
     inputs.insert("tlc".into(), env.tlc_fingerprint.clone());
     inputs.insert("potoca".into(), env!("CARGO_PKG_VERSION").into());
@@ -1110,6 +1128,7 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
         assumptions,
         diagnostics,
         inputs,
+        invalid_contract: false,
     };
     if result.may_race() {
         for a in &mut result.assumptions {

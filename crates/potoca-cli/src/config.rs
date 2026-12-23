@@ -51,7 +51,35 @@ impl Default for Paths {
 
 /// Most that potoca.toml may ask for: it belongs to the analysed repository.
 const MAX_SAMPLES: u64 = 10_000;
-const MAX_EXEC_SECONDS: u64 = 3_600;
+const MAX_SECONDS: u64 = 3_600;
+const MAX_WORKERS: u32 = 64;
+const MAX_HEAP_MB: u32 = 16_384;
+/// Largest potoca.toml, in bytes.
+const MAX_FILE: u64 = 1 << 20;
+
+/// The contract directories of a potoca.toml that another version may have
+/// written: everything else in it is ignored.
+pub fn contract_dirs(text: &str) -> Result<Vec<String>, String> {
+    #[derive(Deserialize, Default)]
+    struct Old {
+        #[serde(default)]
+        paths: OldPaths,
+    }
+    #[derive(Deserialize)]
+    struct OldPaths {
+        #[serde(default = "default_contracts")]
+        contracts: Vec<String>,
+    }
+    impl Default for OldPaths {
+        fn default() -> Self {
+            OldPaths {
+                contracts: default_contracts(),
+            }
+        }
+    }
+    let old: Old = toml::from_str(text).map_err(|e| e.to_string())?;
+    Ok(old.paths.contracts)
+}
 
 /// Limits for running the analysed code (counterexample replay and
 /// differential conformance testing). Whether it runs is not a setting: this
@@ -271,7 +299,8 @@ pub fn find_project(start: &Path) -> Option<PathBuf> {
 
 pub fn load(root: &Path) -> Result<Project, String> {
     let path = root.join(CONFIG_FILE);
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = potoca_core::files::read_text(&path, MAX_FILE)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let config: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     if config.version != CONFIG_VERSION {
         return Err(format!(
@@ -282,14 +311,44 @@ pub fn load(root: &Path) -> Result<Project, String> {
     }
     crate::output::check_setting(&config.paths.output)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    let e = &config.execution;
-    for (key, value, most) in [
-        ("conformance_samples", e.conformance_samples, MAX_SAMPLES),
-        ("timeout_seconds", e.timeout_seconds, MAX_EXEC_SECONDS),
+    let (e, t, g) = (&config.execution, &config.backends.tlc, &config.go);
+    let wait = "; `--timeout` has no limit";
+    for (key, value, most, hint) in [
+        (
+            "execution.conformance_samples",
+            e.conformance_samples,
+            MAX_SAMPLES,
+            "",
+        ),
+        (
+            "execution.timeout_seconds",
+            e.timeout_seconds,
+            MAX_SECONDS,
+            "",
+        ),
+        (
+            "backends.tlc.timeout_seconds",
+            t.timeout_seconds,
+            MAX_SECONDS,
+            wait,
+        ),
+        (
+            "backends.tlc.workers",
+            t.workers.into(),
+            MAX_WORKERS.into(),
+            "",
+        ),
+        (
+            "backends.tlc.heap_mb",
+            t.heap_mb.into(),
+            MAX_HEAP_MB.into(),
+            "",
+        ),
+        ("go.timeout_seconds", g.timeout_seconds, MAX_SECONDS, ""),
     ] {
         if value > most {
             return Err(format!(
-                "{}: execution.{key} = {value} is too high: at most {most}",
+                "{}: {key} = {value} is too high: at most {most}{hint}",
                 path.display()
             ));
         }
