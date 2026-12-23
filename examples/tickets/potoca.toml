@@ -6,9 +6,6 @@ contracts = [".potoca/contracts"]
 output = ".potoca/out"
 
 [execution]
-# These examples are part of the Potoca repository, so replaying
-# counterexamples on them is safe.
-allow = true
 conformance_samples = 200
 timeout_seconds = 120
 

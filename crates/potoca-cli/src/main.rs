@@ -61,14 +61,15 @@ struct RunArgs {
     /// Only verify contracts whose inputs changed since their last result.
     #[arg(long)]
     changed: bool,
-    /// Allow executing the project's code (replay, conformance) for this run.
+    /// Run the project's code (replay, conformance). Nothing in potoca.toml
+    /// can do this.
     #[arg(long, conflicts_with = "no_exec")]
     exec: bool,
-    /// Never execute the project's code, whatever potoca.toml says.
+    /// Never run the project's code (the default).
     #[arg(long)]
     no_exec: bool,
     /// Compare the extracted model with the implementation on random call
-    /// sequences (requires execution).
+    /// sequences (requires --exec).
     #[arg(long)]
     conformance: bool,
     /// Skip vacuity checks (actions that never change state).
@@ -579,11 +580,13 @@ fn verify(cwd: &Path, trust: bool, args: RunArgs, model_only: bool) -> Result<u8
         )));
     }
     let p = project(cwd)?;
-    let allow = !model_only && !args.no_exec && (args.exec || p.config.execution.allow);
+    let allow = !model_only && args.exec;
     if args.conformance && !allow {
-        return Err(usage(
-            "--conformance executes project code: pass --exec or set execution.allow = true",
-        ));
+        return Err(usage(if model_only {
+            "model-check never runs project code: use `potoca verify --conformance --exec`"
+        } else {
+            "--conformance runs project code: pass --exec to allow it"
+        }));
     }
     let env = make_env(
         &p,
@@ -613,6 +616,12 @@ fn verify(cwd: &Path, trust: bool, args: RunArgs, model_only: bool) -> Result<u8
                     std::fs::read_to_string(&cached)
                         .ok()
                         .and_then(|t| serde_json::from_str::<ContractResult>(&t).ok())
+                        // A replay or a differential test is something this
+                        // run was asked to do, not something to remember.
+                        .filter(|r| {
+                            let replayed = r.properties.iter().any(|x| x.replay.is_some());
+                            !allow || !(args.conformance || replayed)
+                        })
                 } else {
                     None
                 };

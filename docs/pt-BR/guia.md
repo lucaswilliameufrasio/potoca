@@ -96,8 +96,8 @@ Se algo quebrar, o Potoca mostra:
 - o estado inicial;
 - cada chamada, com argumentos, retorno, linhas do código e campos alterados;
 - os valores no estado que viola a propriedade;
-- se o contraexemplo foi **confirmado no código real** (exige
-  `execution.allow = true` no `potoca.toml`, `--exec` ou `potoca reproduce`);
+- se o contraexemplo foi **confirmado no código real** (exige `--exec` ou
+  `potoca reproduce`);
 - o comando para reproduzir: `potoca reproduce <id>`.
 
 ## 6. Ler o resultado com cuidado
@@ -123,8 +123,11 @@ potoca contracts diff --base origin/main    # contrato enfraquecido? código 5
 potoca verify --changed --format sarif > potoca.sarif
 ```
 
-Em repositórios de terceiros, ou em pull requests de forks, deixe
-`execution.allow = false`. O Potoca então nunca executa o código analisado.
+Sem `--exec`, o Potoca nunca executa o código analisado, diga o que disser o
+`potoca.toml` (`execution.allow` é ignorado, com um aviso). Isso vale
+também para repositórios de terceiros e pull requests de forks; neles, tire o
+`--changed`, que confia nos resultados já gravados. Use `--exec` só onde o
+código é confiável.
 
 ## 8. A verificação está pegando bugs?
 

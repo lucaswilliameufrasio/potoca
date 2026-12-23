@@ -39,7 +39,7 @@ make install                     # potoca + potoca-go-frontend em ~/.cargo/bin
 potoca tools install tlc         # baixa o tla2tools.jar 1.8.0 e confere o SHA-256
 cd examples/tickets
 potoca doctor
-potoca verify inventory-buggy
+potoca verify --exec inventory-buggy   # --exec: repete no código real
 ```
 
 `examples/tickets/buggy/inventory/inventory.go` é Go comum, sem nenhuma
@@ -89,7 +89,7 @@ as defeituosas e as com condição de corrida saem `VIOLATED`.
 | `potoca doctor` | Confere Go, Java, TLC, frontend e sandbox |
 | `potoca tools install tlc` | Baixa o TLC 1.8.0 e verifica o digest |
 | `potoca check` | Valida contratos contra o código, sem model checking |
-| `potoca verify` | Extrai, verifica e repete contraexemplos; `--format json\|sarif`, `--changed`, `--conformance` |
+| `potoca verify` | Extrai, verifica e repete contraexemplos; `--format json\|sarif`, `--changed`, `--exec`, `--conformance` |
 | `potoca model-check` | Igual ao `verify`, mas nunca executa o código do projeto |
 | `potoca explain` | Mostra um resultado salvo por completo, com premissas |
 | `potoca reproduce last` | Repete os contraexemplos no código real |

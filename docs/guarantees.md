@@ -98,8 +98,8 @@ properties (`NoPanic`, `NoOverflow`, `NoDeadlock`, `NoLockLeak`,
 
 ## Replay: model versus implementation
 
-A counterexample is first found on the model. When execution is allowed
-(`execution.allow = true`, `--exec`, or `potoca reproduce`), Potoca generates
+A counterexample is first found on the model. When you ask for it
+(`potoca verify --exec` or `potoca reproduce`), Potoca generates
 a temporary Go test in an overlay, never written to your tree, that makes the
 same calls on the real type. It compares the state after every call and
 evaluates the violated property on the real state:

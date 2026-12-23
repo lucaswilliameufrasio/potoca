@@ -14,9 +14,10 @@ record that supersedes the old one.
 | [0006](0006-atomicity-and-interleavings.md) | One shared access per atomic step; race detection | Accepted |
 | [0007](0007-integer-semantics.md) | Exact Go integers, INCONCLUSIVE outside TLC's range | Accepted |
 | [0008](0008-contract-format.md) | YAML contracts with a typed expression language, serde-saphyr | Accepted |
-| [0009](0009-execution-off-by-default.md) | Running project code is opt-in; replay through overlays | Accepted |
+| [0009](0009-execution-off-by-default.md) | Running project code is opt-in; replay through overlays | Accepted, partly superseded by 0016 |
 | [0010](0010-honest-statuses.md) | Status vocabulary, conditional results, vacuity | Accepted |
 | [0011](0011-static-calls-are-inlined.md) | Static calls are inlined by the frontend, with call stacks | Accepted |
 | [0012](0012-bounded-collections.md) | Slices and maps are references into a bounded heap | Accepted |
 | [0013](0013-strings-structs-and-errors.md) | Strings, structs and wrapped errors as values | Accepted |
 | [0014](0014-action-contracts.md) | Preconditions and postconditions of actions, with vacuity checks | Accepted |
+| [0016](0016-only-the-command-line-runs-project-code.md) | Only the command line runs project code | Accepted |

@@ -38,7 +38,7 @@ make install                     # potoca + potoca-go-frontend into ~/.cargo/bin
 potoca tools install tlc         # downloads tla2tools.jar 1.8.0, checks SHA-256
 cd examples/tickets
 potoca doctor
-potoca verify inventory-buggy
+potoca verify --exec inventory-buggy   # --exec: replay on the real code
 ```
 
 `examples/tickets/buggy/inventory/inventory.go` is ordinary Go code with no
@@ -111,7 +111,7 @@ Go source ──go/packages+SSA──▶ IR (typed, versioned JSON) ──▶ TL
    as unrepresentable.
 3. **TLC** explores the model and writes a JSON trace if it finds a violation.
 4. Potoca maps the trace back to Go calls, lines and state changes. With
-   permission, it **replays** the calls on the real code, and it can run
+   `--exec`, it **replays** the calls on the real code, and it can run
    **differential tests** between the model and the compiled code
    (`--conformance`).
 
@@ -128,7 +128,7 @@ invariants that are true for every value.
 | `potoca doctor` | Check Go, Java, TLC, the frontend and the sandbox |
 | `potoca tools install tlc` | Download TLC 1.8.0 and verify its digest |
 | `potoca check` | Validate contracts against the code (no model checking) |
-| `potoca verify [contracts…]` | Extract, model check, replay; `--format json\|sarif`, `--changed`, `--conformance` |
+| `potoca verify [contracts…]` | Extract, model check, replay; `--format json\|sarif`, `--changed`, `--exec`, `--conformance` |
 | `potoca model-check` | Like `verify` but never executes project code |
 | `potoca explain <id\|last>` | Show a stored result in full, including assumptions |
 | `potoca reproduce <id\|last>` | Replay counterexamples on the real implementation |

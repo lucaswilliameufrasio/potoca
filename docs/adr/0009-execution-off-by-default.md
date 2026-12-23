@@ -1,6 +1,6 @@
 # 0009. Running project code is opt-in; replay through overlays
 
-Date: 2026-12-21 · Status: Accepted
+Date: 2026-12-21 · Status: Accepted; `execution.allow` superseded by [0016](0016-only-the-command-line-runs-project-code.md)
 
 ## Context
 

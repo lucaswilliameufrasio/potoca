@@ -60,7 +60,7 @@ further. ADR 0003 explains why.
 7. **Map back** (`potoca-tlaplus::trace`): the trace's `last` record names
    the caller, event, action, arguments, return values and source line of
    every step.
-8. **Replay** (`potoca-go::harness`) when execution is allowed: a generated
+8. **Replay** (`potoca-go::harness`), only with `--exec`: a generated
    `potoca_harness_test.go`, added through `go test -overlay`, makes the same
    calls on the real type and prints the observed state after each call.
 9. **Report** (`potoca-core`): aggregate statuses, store the result as JSON
@@ -133,9 +133,10 @@ The analysed repository is untrusted input ([SECURITY.md](SECURITY.md)):
   code, except that `go/packages` may invoke `go list`, which honours the
   module's toolchain settings: `GOTOOLCHAIN=local` blocks toolchain
   downloads, and `CGO_ENABLED=0` blocks cgo.
-- Running project code (replay, conformance, mutation replay) is **off by
-  default** (`execution.allow = false`) and always goes through `go test` in
-  a temporary overlay. Nothing is written into the repository.
+- Running project code (replay, conformance) takes `--exec` or
+  `potoca reproduce` on the command line; nothing in the analysed repository
+  can turn it on (ADR 0016). It always goes through `go test` in a temporary
+  overlay. Nothing is written into the repository.
 - Every subprocess gets a scrubbed environment and a timeout. TLC runs
   without network access when user namespaces are available
   (`sandbox = "required"` makes that mandatory).

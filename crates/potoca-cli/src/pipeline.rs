@@ -1040,7 +1040,9 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
         for prop in properties.iter_mut() {
             if prop.status == Status::Violated {
                 prop.replay = Some(Replay::NotRun {
-                    reason: "executing project code is disabled (execution.allow = false); run `potoca reproduce` to replay".into(),
+                    reason:
+                        "project code runs only on request: pass --exec, or run `potoca reproduce`"
+                            .into(),
                 });
             }
         }
