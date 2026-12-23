@@ -524,7 +524,7 @@ fn make_env(
     // of the cache key used by `--changed`.
     let t = &project.config.backends.tlc;
     let fp = format!(
-        "{}|workers={}|heap={}|timeout={}|sandbox={:?}|exec={allow_exec}|exec-timeout={}|conformance={conformance}|samples={}|vacuity={vacuity}|frontend={}|go={}",
+        "{}|workers={}|heap={}|timeout={}|sandbox={:?}|exec={allow_exec}|exec-timeout={}|conformance={conformance}|samples={}|vacuity={vacuity}|frontend={}|go={}|java={}",
         fingerprint(jar.as_deref()),
         t.workers,
         t.heap_mb,
@@ -534,6 +534,8 @@ fn make_env(
         project.config.execution.conformance_samples,
         fingerprint(frontend.as_ref().ok().map(|f| f.binary.as_path())),
         go_fingerprint(&project.root),
+        java.as_deref()
+            .map_or_else(|| "none".into(), tools::java_fingerprint),
     );
     let tlc = match (jar, java) {
         (Some(j), Some(java)) => Ok(pipeline::tlc_config(&project, j, java)),
@@ -752,6 +754,11 @@ fn verify(cwd: &Path, trust: bool, args: RunArgs, model_only: bool) -> Result<u8
                     std::fs::read_to_string(&cached)
                         .ok()
                         .and_then(|t| serde_json::from_str::<ContractResult>(&t).ok())
+                        // A tool that failed may work now.
+                        .filter(|r| {
+                            let failed = |s: Status| s == Status::Error;
+                            !failed(r.status) && !r.properties.iter().any(|x| failed(x.status))
+                        })
                         // A replay or a differential test is something this
                         // run was asked to do, not something to remember.
                         .filter(|r| {

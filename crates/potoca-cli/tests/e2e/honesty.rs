@@ -1,7 +1,38 @@
 //! What Potoca says about its own runs: statuses, bounds, stored results,
 //! exit codes and prerequisites.
 
+use std::path::{Path, PathBuf};
+
 use super::*;
+
+/// Runs with extra environment variables.
+fn run_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> (i32, String, String) {
+    let mut cmd = cargo_bin_cmd!("potoca");
+    cmd.arg("-C").arg(dir).args(args);
+    cmd.envs(env.iter().copied());
+    let out = cmd.output().unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn executable(path: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+fn real_java() -> PathBuf {
+    let home = std::env::var_os("JAVA_HOME").map(|h| PathBuf::from(h).join("bin/java"));
+    let path = std::env::var_os("PATH").unwrap();
+    home.into_iter()
+        .chain(std::env::split_paths(&path).map(|d| d.join("java")))
+        .find(|p| p.is_file())
+        .unwrap()
+}
 
 const LOCKED: &str = "import \"sync\"\n\ntype S struct {\n\tmu sync.Mutex\n\tN  int\n}\n\nfunc (s *S) Inc() {\n\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n\tif s.N < 3 {\n\t\ts.N++\n\t}\n}";
 
@@ -64,4 +95,50 @@ fn a_bound_that_potoca_added_is_not_exhaustive() {
     let (_, out, _) = potoca_in(dir.path().into(), &["report"]);
     assert!(out.contains(&format!("bounded to {bound} calls,")), "{out}");
     assert!(!out.contains(", exhaustive,"), "{out}");
+}
+
+#[test]
+fn a_tool_error_is_never_reused() {
+    if !ready() {
+        return;
+    }
+    let dir = project(COUNTER, COUNTER_CONTRACT);
+    let home = tempfile::tempdir().unwrap();
+    let broken = home.path().join("broken");
+    // The same program every time: only a file says whether it works.
+    executable(
+        &home.path().join("bin/java"),
+        &format!(
+            "if [ -e '{}' ]; then echo no; exit 1; fi\nexec '{}' \"$@\"",
+            broken.display(),
+            real_java().display()
+        ),
+    );
+    let verify = |home: Option<&Path>| {
+        let env: Vec<_> = home.iter().map(|h| ("JAVA_HOME", *h)).collect();
+        let args = ["verify", "--changed", "--format", "json"];
+        let (_, out, err) = run_env(dir.path(), &args, &env);
+        let v: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {err}"));
+        v[0].clone()
+    };
+    std::fs::write(&broken, "").unwrap();
+    assert_eq!(verify(Some(home.path()))["status"], "ERROR");
+    std::fs::remove_file(&broken).unwrap();
+    let works = verify(Some(home.path()));
+    assert_eq!(works["status"], "MODEL_CHECKED", "{works}");
+    assert_eq!(verify(Some(home.path())), works, "a verdict is reused");
+    // Another Java is another input.
+    let real = verify(None);
+    assert_eq!(real["status"], "MODEL_CHECKED");
+    assert_ne!(real["id"], works["id"]);
+
+    // The key does not notice everything a tool depends on. An error stored
+    // under the same key is not an answer either.
+    let id = real["id"].as_str().unwrap();
+    let stored = dir.path().join(format!(".potoca/out/results/{id}.json"));
+    let mut error = real.clone();
+    error["status"] = "ERROR".into();
+    error["properties"][0]["status"] = "ERROR".into();
+    std::fs::write(&stored, error.to_string()).unwrap();
+    assert_eq!(verify(None)["status"], "MODEL_CHECKED");
 }

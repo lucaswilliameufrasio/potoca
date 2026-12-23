@@ -76,6 +76,18 @@ pub fn java_major(java: &Path) -> Option<u32> {
     }
 }
 
+/// What identifies a Java for the cache: the launcher and what it says about
+/// itself.
+pub fn java_fingerprint(java: &Path) -> String {
+    let mut cmd = process::command(java);
+    cmd.arg("-version");
+    let version = process::run(cmd, Duration::from_secs(20), None)
+        .map(|o| format!("{:?}{}{}", o.status, o.stdout, o.stderr))
+        .unwrap_or_default();
+    let launcher = sha256_file(java).unwrap_or_default();
+    sha256(format!("{launcher}{version}").as_bytes())
+}
+
 /// Download the pinned TLC release and verify its SHA-256 digest.
 pub fn install_tlc() -> Result<PathBuf, String> {
     let dest = default_jar_path();
