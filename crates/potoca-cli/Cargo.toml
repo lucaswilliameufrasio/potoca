@@ -18,6 +18,7 @@ hex = "0.4.3"
 potoca-contracts = { version = "0.1.0", path = "../potoca-contracts" }
 potoca-core = { version = "0.1.0", path = "../potoca-core" }
 potoca-go = { version = "0.1.0", path = "../potoca-go" }
+potoca-rust = { version = "0.1.0", path = "../potoca-rust" }
 potoca-ir = { version = "0.1.0", path = "../potoca-ir" }
 potoca-tlaplus = { version = "0.1.0", path = "../potoca-tlaplus" }
 serde = { version = "1.0.230", features = ["derive"] }

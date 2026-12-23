@@ -1,0 +1,3 @@
+[toolchain]
+channel = "nightly-2026-12-02"
+components = ["clippy", "llvm-tools", "rustc-dev", "rust-src", "rustfmt"]

@@ -4,15 +4,27 @@ PREFIX ?= $(or $(CARGO_HOME),$(HOME)/.cargo)
 BINDIR := $(PREFIX)/bin
 GO_ENV := CGO_ENABLED=0 GOTOOLCHAIN=local
 
-.PHONY: all build frontend install check fmt fmt-check lint test test-unit test-e2e go-check rust-examples examples examples-tickets examples-subset third-party-notices third-party-notices-check dist smoke-dist
+.PHONY: all build frontend rust-frontend install check fmt fmt-check lint test test-unit test-e2e go-check rust-examples examples examples-tickets examples-subset third-party-notices third-party-notices-check dist smoke-dist
 
-all: build frontend
+all: build frontend rust-frontend
 
 build:
 	cargo build --release --locked
 
 frontend:
 	cd frontends/go && $(GO_ENV) go build -trimpath -o ../../target/release/potoca-go-frontend ./cmd/potoca-go-frontend
+
+# Nightly stays in frontends/rust/rust-toolchain.toml. The workspace build
+# above does not need it.
+RUST_TOOLCHAIN := frontends/rust/rust-toolchain.toml
+RUST_NIGHTLY := $(shell sed -n 's/^channel = "\(.*\)"/\1/p' $(RUST_TOOLCHAIN))
+
+rust-frontend:
+	test -n "$(RUST_NIGHTLY)"
+	cd frontends/rust && cargo +$(RUST_NIGHTLY) build --locked
+	mkdir -p target/release target/debug
+	cp frontends/rust/target/debug/potoca-rust-frontend target/release/potoca-rust-frontend
+	cp frontends/rust/target/debug/potoca-rust-frontend target/debug/potoca-rust-frontend
 
 # Installs `potoca` and `potoca-go-frontend` side by side (the CLI looks for
 # the frontend next to its own executable).
@@ -22,14 +34,18 @@ install:
 
 fmt:
 	cargo fmt --all
+	cargo fmt --manifest-path frontends/rust/Cargo.toml
 	gofmt -w frontends/go examples
 
 fmt-check:
 	cargo fmt --all --check
+	cargo fmt --manifest-path frontends/rust/Cargo.toml --check
 	test -z "$$(gofmt -l frontends/go examples)"
 
 lint:
 	cargo clippy --all-targets --locked -- -D warnings
+	test -n "$(RUST_NIGHTLY)"
+	cd frontends/rust && cargo +$(RUST_NIGHTLY) clippy --locked --all-targets -- -D warnings
 
 go-check:
 	cd frontends/go && $(GO_ENV) go vet ./... && $(GO_ENV) go test ./...
@@ -55,10 +71,13 @@ test: test-unit test-e2e
 # summary line, not the exit code. `make -j2 examples` runs both at once.
 examples: examples-tickets examples-subset
 
-examples-tickets: build frontend
+examples-tickets: build frontend rust-frontend
 	-./target/release/potoca -C examples/tickets verify --exec --conformance > target/examples.txt
 	cat target/examples.txt
 	grep -q '10 contract(s): 5 MODEL_CHECKED, 5 VIOLATED' target/examples.txt
+	-./target/release/potoca -C examples/tickets-rust verify --exec --conformance > target/examples-rust.txt
+	cat target/examples-rust.txt
+	grep -q '4 contract(s): 2 MODEL_CHECKED, 2 VIOLATED' target/examples-rust.txt
 
 examples-subset: build frontend
 	-./target/release/potoca -C examples/subset verify --exec --conformance > target/examples-subset.txt

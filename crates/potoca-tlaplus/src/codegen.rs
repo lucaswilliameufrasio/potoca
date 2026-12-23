@@ -55,10 +55,13 @@ bit-precise backends (see ROADMAP.md)"
     NoLengthBound(String),
 }
 
-/// TLC integers are Java `int`s. `-2^31` is excluded because TLA+ writes it
-/// as the negation of a numeral that does not fit.
+/// TLC integers are Java `int`s. A numeral cannot be `2^31`, so TLA+ cannot
+/// write `-2^31`. TLC still holds that value: subtracting 1 from `-2^31+1`
+/// yields `-2147483648`, and subtracting again overflows.
 pub const TLC_INT_MIN: i128 = -(i32::MAX as i128);
 pub const TLC_INT_MAX: i128 = i32::MAX as i128;
+/// The one integer TLC holds that TLA+ cannot write.
+pub const TLC_HELD_MIN: i128 = i32::MIN as i128;
 
 fn check_value(v: &Value, origin: &dyn Fn() -> String) -> Result<(), GenError> {
     match v {
@@ -80,6 +83,12 @@ fn check_value(v: &Value, origin: &dyn Fn() -> String) -> Result<(), GenError> {
 fn check_ir_expr(e: &Expr, origin: &dyn Fn() -> String) -> Result<(), GenError> {
     match e {
         Expr::Const { value, .. } => check_value(value, origin),
+        Expr::Binary {
+            op: BinOp::Eq | BinOp::Ne,
+            lhs,
+            rhs,
+            ..
+        } => check_eq_operands(lhs, rhs, origin),
         Expr::Binary { lhs, rhs, .. } => {
             check_ir_expr(lhs, origin)?;
             check_ir_expr(rhs, origin)
@@ -108,6 +117,45 @@ fn check_ir_expr(e: &Expr, origin: &dyn Fn() -> String) -> Result<(), GenError> 
             es.iter().try_for_each(|x| check_ir_expr(x, origin))
         }
         Expr::Reg { .. } | Expr::Param { .. } => Ok(()),
+    }
+}
+
+fn int_const(e: &Expr) -> Option<i128> {
+    match e {
+        Expr::Const {
+            value: Value::Int(i),
+            ..
+        } => Some(*i),
+        _ => None,
+    }
+}
+
+fn outside_tlc(v: i128) -> bool {
+    !(TLC_INT_MIN..=TLC_INT_MAX).contains(&v)
+}
+
+fn unheld_by_tlc(v: i128) -> bool {
+    !(TLC_HELD_MIN..=TLC_INT_MAX).contains(&v)
+}
+
+/// `==` and `!=` against a constant TLC cannot write.
+///
+/// TLC holds every integer from `-2^31` to `2^31-1`. TLA+ cannot write
+/// `-2^31`, so `x == -2^31` is `x < -2^31+1` and `x != -2^31` is
+/// `x >= -2^31+1`. A constant outside the held interval is unequal to every
+/// integer TLC can evaluate, so that comparison folds exactly. The other
+/// operand is still checked, and later emitted, so a value that leaves the
+/// range still stops the run. The constant is not folded when it is used as
+/// a value.
+fn check_eq_operands(lhs: &Expr, rhs: &Expr, origin: &dyn Fn() -> String) -> Result<(), GenError> {
+    match (int_const(lhs), int_const(rhs)) {
+        (Some(a), Some(b)) if outside_tlc(a) || outside_tlc(b) => Ok(()),
+        (Some(a), _) if outside_tlc(a) => check_ir_expr(rhs, origin),
+        (_, Some(b)) if outside_tlc(b) => check_ir_expr(lhs, origin),
+        _ => {
+            check_ir_expr(lhs, origin)?;
+            check_ir_expr(rhs, origin)
+        }
     }
 }
 
@@ -2071,6 +2119,10 @@ impl<'a> Gen<'a> {
         let Type::Int { bits, signed, .. } = ty else {
             return raw;
         };
+        // Plain `+`, `-` and `*` wrap to the type. When NoOverflow is on, a
+        // result outside the type is a violation in every language, including
+        // Rust release builds. Explicit `wrapping_*` is lowered as Convert,
+        // which wraps without this check.
         let check = self.c.checks.no_overflow;
         if *bits <= 16 {
             let (lo, hi) = ty.int_range().expect("int");
@@ -2189,6 +2241,12 @@ impl<'a> Gen<'a> {
                 }
             }
             Expr::Binary { op, ty, lhs, rhs } => {
+                if matches!(op, BinOp::Eq | BinOp::Ne)
+                    && let Some(folded) =
+                        self.fold_unrepresentable_eq(*op, lhs, rhs, regs, ovf, span)
+                {
+                    return folded;
+                }
                 let a = self.ir_expr(lhs, regs, ovf, span);
                 let b = self.ir_expr(rhs, regs, ovf, span);
                 match op {
@@ -2207,6 +2265,60 @@ impl<'a> Gen<'a> {
                     BinOp::Or => format!("({a} \\/ {b})"),
                 }
             }
+        }
+    }
+
+    fn fold_unrepresentable_eq(
+        &self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        regs: &str,
+        ovf: &mut Vec<(String, Span)>,
+        span: &Span,
+    ) -> Option<String> {
+        let left = int_const(lhs);
+        let right = int_const(rhs);
+        let left_out = left.is_some_and(outside_tlc);
+        let right_out = right.is_some_and(outside_tlc);
+        if !left_out && !right_out {
+            return None;
+        }
+        if let (Some(a), Some(b)) = (left, right) {
+            let equal = a == b;
+            let holds = match op {
+                BinOp::Eq => equal,
+                BinOp::Ne => !equal,
+                _ => return None,
+            };
+            if holds {
+                return Some("TRUE".into());
+            }
+            return Some("FALSE".into());
+        }
+        let (constant, other) = if left_out {
+            (left?, rhs)
+        } else {
+            (right?, lhs)
+        };
+        let x = self.ir_expr(other, regs, ovf, span);
+        // `-2^31` is held by TLC and is the only held integer below `-2^31+1`.
+        if constant == TLC_HELD_MIN {
+            return match op {
+                BinOp::Eq => Some(format!("({x} < {})", int_lit(TLC_INT_MIN))),
+                BinOp::Ne => Some(format!("({x} >= {})", int_lit(TLC_INT_MIN))),
+                _ => None,
+            };
+        }
+        if !unheld_by_tlc(constant) {
+            return None;
+        }
+        // Evaluate the other operand. A held integer equals itself, and a
+        // value outside TLC's range stops the run instead of wrapping.
+        match op {
+            BinOp::Eq => Some(format!("(({x} = {x}) /\\ FALSE)")),
+            BinOp::Ne => Some(format!("({x} = {x})")),
+            _ => None,
         }
     }
 

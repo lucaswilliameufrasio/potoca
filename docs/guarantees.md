@@ -7,11 +7,13 @@ is the contract between Potoca and you.
 
 A verdict is about three things in sequence:
 
-1. **The Go code** in the package the contract targets, as type-checked by
-   `go/packages` with the Go toolchain on your machine.
+1. **The source** the contract targets: Go type-checked by `go/packages`, or
+   Rust type-checked by the pinned nightly `rustc` used only by the Rust
+   frontend. The analysed crate does not need that nightly to build.
 2. **The extracted model**: Potoca's IR, translated to TLA+. Extraction is
-   meant to be exact for the [supported subset](go-subset.md). Anything
-   outside it is reported, never approximated in silence.
+   meant to be exact for the supported subset
+   ([Go](go-subset.md), [Rust](rust-subset.md)). Anything outside it is
+   reported, never approximated in silence.
 3. **The contract**: which methods can be called, with which arguments, by
    how many concurrent callers, from which initial state, and which
    properties must hold.
@@ -52,12 +54,11 @@ property's message:
   space forever. Remaining properties are then "checked on every behaviour up
   to the point where it first violates X". For concurrent models, those
   re-runs are also bounded in calls, and the bound is stated.
-- **After a data race.** A Go program with a data race has no
-  sequentially-consistent semantics (Go memory model). Potoca explores
-  sequentially consistent interleavings only. So when `NoDataRace` is
-  violated, every other passing property is marked as covering those
-  interleavings only, and its status is `BOUNDED_VERIFIED`, never
-  `MODEL_CHECKED`.
+- **After a data race.** A program with a data race has no
+  sequentially consistent semantics. Potoca explores sequentially consistent
+  interleavings only. So when `NoDataRace` is violated, every other passing
+  property is marked as covering those interleavings only, and its status is
+  `BOUNDED_VERIFIED`, never `MODEL_CHECKED`.
 - **Without the race check.** With several callers and
   `checks.no_data_race: false`, Potoca does not know whether the code has a
   data race. Passing properties are `BOUNDED_VERIFIED` for the same reason,
@@ -82,6 +83,16 @@ property's message:
 - A **panic** stops the program, as an unrecovered panic does: no caller takes
   another step, and calls that were deferred do not run in the model.
   `NoPanic` reports it. `recover` is not supported.
+- For Rust, the assumed profile and the Cargo `overflow-checks` flag are
+  part of the verdict. When overflow checks are on, plain `+`, `-` and `*`
+  panic on overflow; that panic is `NoPanic`, and the overflow is also
+  `NoOverflow`. When overflow checks are off, those operators wrap, and
+  that overflow is a `NoOverflow` violation: a property named `NoOverflow`
+  cannot hold when an overflow happens. Only explicit `wrapping_*` is
+  exempt. A wrapped unsigned value that TLC cannot represent is
+  `INCONCLUSIVE`. `wrapping_*` always wraps and is not reported as
+  `NoOverflow`. Division by zero and out-of-range indexes panic either way.
+  See [rust-subset.md](rust-subset.md).
 - Integer arithmetic follows Go: types of 16 bits or fewer wrap exactly.
   32- and 64-bit values are represented exactly as long as they fit TLC's
   32-bit integers. If a computation leaves that range, TLC stops with an
@@ -106,8 +117,8 @@ properties (`NoPanic`, `NoOverflow`, `NoDeadlock`, `NoLockLeak`,
 
 A counterexample is first found on the model. When you ask for it
 (`potoca verify --exec` or `potoca reproduce`), Potoca generates
-a temporary Go test in an overlay, never written to your tree, that makes the
-same calls on the real type. It compares the state after every call and
+a temporary test (a Go overlay, or a copy of the Rust crate) that makes the
+same calls on the real type. The analysed tree is never written. It compares the state after every call and
 evaluates the violated property on the real state:
 
 - **Confirmed**: the real code reaches the same states and the property is

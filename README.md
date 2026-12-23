@@ -4,10 +4,11 @@
 
 *(Teu código tá funcionando mesmo ou é só potoca? — [leia em português](README.pt-BR.md))*
 
-Potoca is an open-source formal verification tool for everyday Go code. You
-write the properties your code promises (*stock never goes negative*, *a
-duplicated webhook never charges twice*) in a small YAML contract that lives
-outside your code. Potoca extracts a model from the unmodified Go source,
+Potoca is an open-source formal verification tool for everyday Go and Rust
+code. You write the properties your code promises (*stock never goes
+negative*, *a duplicated webhook never charges twice*) in a small YAML
+contract that lives outside your code. Potoca extracts a model from the
+unmodified source,
 explores every reachable state with the official TLA+ model checker, TLC,
 and shows a concrete sequence of calls when a promise breaks. It then replays
 that sequence on the real code to confirm it.
@@ -23,9 +24,9 @@ that sequence on the real code to confirm it.
   stated model. Anything Potoca can't model is reported as `UNSUPPORTED` or
   `INCONCLUSIVE`, never as passing.
 
-> Status: **V0.1**, experimental. Go only, and only a subset of it
-> ([docs/go-subset.md](docs/go-subset.md)). Read [what a verdict
-> means](docs/guarantees.md) before trusting one.
+> Status: **V0.2 in progress**, experimental. Go and a first Rust subset
+> ([docs/go-subset.md](docs/go-subset.md), [docs/rust-subset.md](docs/rust-subset.md)).
+> Read [what a verdict means](docs/guarantees.md) before trusting one.
 
 ## A two-minute demo
 

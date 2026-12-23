@@ -19,10 +19,14 @@ uses [Semantic Versioning](https://semver.org/).
   process that escaped. Ctrl-C ends the group too.
 - Contracts and `potoca.toml` must be regular files of at most 1 MiB, which
   is checked before they are read.
-- Programs named in `potoca.toml` (`go.frontend`, `backends.tlc.java`,
-  `backends.tlc.jar`) are refused unless `--trust-project-tools` is passed:
-  the file belongs to the analysed repository. Use `POTOCA_GO_FRONTEND`,
-  `JAVA_HOME` and `POTOCA_TLC_JAR`. Relative entries of `PATH` are skipped.
+- Programs named in `potoca.toml` (`go.frontend`, `rust.frontend`,
+  `backends.tlc.java`, `backends.tlc.jar`) are refused unless
+  `--trust-project-tools` is passed: the file belongs to the analysed
+  repository. Use `POTOCA_GO_FRONTEND`, `POTOCA_RUST_FRONTEND`, `JAVA_HOME`
+  and `POTOCA_TLC_JAR`. Relative entries of `PATH` are skipped.
+- A Rust crate's `rust-toolchain.toml`, `rust-toolchain`, and Cargo
+  configuration that names `rustc`, a wrapper, a runner or a linker are
+  refused on the same terms. Symbolic links in the crate are not followed.
 - Contract names and `paths.output` are checked before anything is written
   or deleted: names must be identifiers (or plain file names, when derived),
   the output directory must be inside the project, symbolic links are not
@@ -57,8 +61,9 @@ uses [Semantic Versioning](https://semver.org/).
   the unmodified code breaks the contract. Reaching a bound kills nothing.
 - Conformance is `INCONCLUSIVE` when no sequence could be compared.
 - The cache key of `--changed` covers `go.mod`, other modules, the Go
-  toolchain, the frontend, the sandbox and the contract's path. Result ids
-  change once.
+  toolchain, the frontend, the sandbox and the contract's path. For Rust it
+  also covers the Rust frontend binary, the pinned nightly, `Cargo.lock`
+  and the build profile. Result ids change once.
 
 ### Fixed
 
@@ -134,6 +139,12 @@ uses [Semantic Versioning](https://semver.org/).
   `docs/ir.md`. Result steps gain an optional `call_stack`.
 - The source fingerprint covers the main-module packages the target imports,
   so `--changed` notices edits there.
+- Rust frontend (`target.language: rust`) that emits IR protocol v2 from
+  unmodified crates, with the ticket-platform Rust contracts, replay and
+  conformance on a temporary copy, and an explicit debug/release overflow
+  profile. See [docs/rust-subset.md](docs/rust-subset.md) and
+  [ADR 0015](docs/adr/0015-rust-frontend-extraction.md).
+
 - First version of Potoca: Rust CLI, Go frontend, typed IR, TLA+ generation,
   official TLC backend, YAML contracts with JSON Schemas, counterexamples in
   text, JSON and SARIF, replay on the real implementation, differential and

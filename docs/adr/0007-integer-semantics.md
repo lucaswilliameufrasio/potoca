@@ -22,6 +22,21 @@ while Go truncates.
   frontend emits the division-by-zero and bounds-check panics before the
   operation.
 - The contract language uses unbounded integers with checked evaluation.
+- `==` and `!=` against an integer constant that TLA+ cannot write are exact.
+  TLC holds every Java `int`, from -2147483648 to 2147483647. Measured on
+  this checker: subtracting 1 from -2147483647 yields -2147483648, and
+  subtracting 1 again overflows. TLA+ cannot write -2147483648, because the
+  numeral 2147483648 does not fit. So `x == -2147483648` is written
+  `x < -2147483647`, and `x != -2147483648` is written `x >= -2147483647`.
+  That rewrite is exact because -2147483648 is the only held integer below
+  -2147483647. A constant outside the held interval, such as `i64::MIN`, is
+  unequal to every integer TLC can evaluate, so `==` folds to false and `!=`
+  folds to true. The other operand is still evaluated, so a value that leaves
+  the range stops the run as `INCONCLUSIVE` rather than wrapping. The
+  constant is not written into the model. The same constant used as a value,
+  not as one side of `==` or `!=`, stays `INCONCLUSIVE`. The IR keeps the
+  comparison, so the reference interpreter still compares the constant
+  exactly.
 
 ## Consequences
 

@@ -462,9 +462,21 @@ pub fn default_name(file: &str) -> String {
         .to_string()
 }
 
-fn literal_value(lit: &Literal, ty: &Type, what: &str) -> Result<Value, String> {
+fn literal_value(
+    lit: &Literal,
+    ty: &Type,
+    what: &str,
+    constants: &[potoca_ir::Constant],
+) -> Result<Value, String> {
     match (lit, ty) {
         (Literal::Bool(b), Type::Bool) => Ok(Value::Bool(*b)),
+        (
+            Literal::Str(name),
+            Type::Int {
+                name: Some(enum_name),
+                ..
+            },
+        ) => enum_literal(constants, enum_name, name, what),
         (Literal::Int(_) | Literal::UInt(_), Type::Int { .. }) => {
             let v: i128 = match lit {
                 Literal::Int(i) => i128::from(*i),
@@ -487,7 +499,7 @@ fn literal_value(lit: &Literal, ty: &Type, what: &str) -> Result<Value, String> 
             let vals = items
                 .iter()
                 .enumerate()
-                .map(|(i, it)| literal_value(it, elem, &format!("{what}[{i}]")))
+                .map(|(i, it)| literal_value(it, elem, &format!("{what}[{i}]"), constants))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(Value::Array(vals))
         }
@@ -503,7 +515,9 @@ fn literal_value(lit: &Literal, ty: &Type, what: &str) -> Result<Value, String> 
                 .iter()
                 .map(|f| {
                     let v = match items.get(&f.name) {
-                        Some(lit) => literal_value(lit, &f.ty, &format!("{what}.{}", f.name))?,
+                        Some(lit) => {
+                            literal_value(lit, &f.ty, &format!("{what}.{}", f.name), constants)?
+                        }
                         None => Value::zero(&f.ty),
                     };
                     Ok((f.name.clone(), v))
@@ -514,7 +528,7 @@ fn literal_value(lit: &Literal, ty: &Type, what: &str) -> Result<Value, String> 
         (Literal::List(items), Type::Slice { elem }) => items
             .iter()
             .enumerate()
-            .map(|(i, x)| literal_value(x, elem, &format!("{what}[{i}]")))
+            .map(|(i, x)| literal_value(x, elem, &format!("{what}[{i}]"), constants))
             .collect::<Result<_, _>>()
             .map(|v| Value::List(Some(v))),
         (Literal::Map(items), Type::Map { key, elem }) => items
@@ -534,7 +548,7 @@ fn literal_value(lit: &Literal, ty: &Type, what: &str) -> Result<Value, String> 
                     _ => true,
                 })
                 .ok_or_else(|| format!("{at}: the key is not a {}", key.describe()))?;
-                Ok((key, literal_value(x, elem, &at)?))
+                Ok((key, literal_value(x, elem, &at, constants)?))
             })
             .collect::<Result<Vec<_>, String>>()
             .map(Value::dict),
@@ -542,10 +556,42 @@ fn literal_value(lit: &Literal, ty: &Type, what: &str) -> Result<Value, String> 
             "{what}: error values cannot be set from a contract"
         )),
         _ => Err(format!(
-            "{what}: expected a value of type {}",
-            ty.describe()
+            "{what}: expected a value of type {}{}",
+            ty.describe(),
+            variant_hint(ty)
         )),
     }
+}
+
+fn variant_hint(ty: &Type) -> String {
+    match ty {
+        Type::Int {
+            name: Some(enum_name),
+            ..
+        } => format!(", a discriminant, or a variant name such as {enum_name}::Variant"),
+        _ => String::new(),
+    }
+}
+
+fn enum_literal(
+    constants: &[potoca_ir::Constant],
+    enum_name: &str,
+    text: &str,
+    what: &str,
+) -> Result<Value, String> {
+    let belongs = |c: &potoca_ir::Constant| matches!(&c.ty, Type::Int { name: Some(n), .. } if n == enum_name);
+    if let Some(c) = constants.iter().find(|c| belongs(c) && c.name == text) {
+        return Ok(c.value.clone());
+    }
+    let qualified = format!("{enum_name}::{text}");
+    if !text.contains("::") && constants.iter().any(|c| belongs(c) && c.name == qualified) {
+        return Err(format!(
+            "{what}: variant `{text}` is ambiguous; write `{qualified}`"
+        ));
+    }
+    Err(format!(
+        "{what}: `{text}` is not a variant of {enum_name}; write a discriminant or `{enum_name}::Variant`"
+    ))
 }
 
 /// Check a contract against the IR of its target and resolve every name.
@@ -554,9 +600,9 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
         file: file.into(),
         message,
     };
-    if c.target.language != "go" {
+    if c.target.language != "go" && c.target.language != "rust" {
         return Err(invalid(format!(
-            "target language `{}` is not supported yet (supported: go)",
+            "target language `{}` is not supported yet (supported: go, rust)",
             c.target.language
         )));
     }
@@ -586,7 +632,8 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
                 "initial: `{name}` is a mutex or wait group, which starts unlocked or at zero"
             )));
         };
-        let v = literal_value(lit, ty, &format!("initial.{name}")).map_err(invalid)?;
+        let v =
+            literal_value(lit, ty, &format!("initial.{name}"), &m.constants).map_err(invalid)?;
         initial.insert(name.clone(), v);
     }
 
@@ -639,7 +686,7 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
                         )));
                     }
                     (*lo..=*hi)
-                        .map(|v| literal_value(&Literal::Int(v), &p.ty, &what))
+                        .map(|v| literal_value(&Literal::Int(v), &p.ty, &what, &m.constants))
                         .collect::<Result<_, _>>()
                         .map_err(invalid)?
                 }
@@ -653,7 +700,7 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
                         return Err(invalid(format!("{what}: more than {MAX_DOMAIN} values")));
                     }
                     vals.iter()
-                        .map(|v| literal_value(v, &p.ty, &what))
+                        .map(|v| literal_value(v, &p.ty, &what, &m.constants))
                         .collect::<Result<_, _>>()
                         .map_err(invalid)?
                 }

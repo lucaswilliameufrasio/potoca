@@ -15,9 +15,9 @@
       "additionalProperties": false,
       "required": ["language", "package", "type"],
       "properties": {
-        "language": { "enum": ["go"] },
-        "package": { "type": "string", "minLength": 1, "description": "One Go package pattern, relative to potoca.toml." },
-        "type": { "$ref": "#/$defs/identifier", "description": "Struct type whose methods are verified." }
+        "language": { "enum": ["go", "rust"] },
+        "package": { "type": "string", "minLength": 1, "description": "Go package pattern or Rust module path, relative to potoca.toml." },
+        "type": { "$ref": "#/$defs/identifier", "description": "Struct type whose receiver methods are verified." }
       }
     },
     "initial": {

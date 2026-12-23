@@ -47,8 +47,45 @@ fn seed_for(name: &str) -> u64 {
 fn canon_state(s: &State, p: &Prepared) -> BTreeMap<String, String> {
     s.fields
         .iter()
-        .map(|(k, v)| (k.clone(), harness::canon(&s.deep(v), &p.module)))
+        .map(|(k, v)| (k.clone(), canon_value(&s.deep(v), p)))
         .collect()
+}
+
+fn canon_value(v: &Value, p: &Prepared) -> String {
+    if p.parsed.target.language == "rust" {
+        potoca_rust::harness::canon(v, &p.module)
+    } else {
+        harness::canon(v, &p.module)
+    }
+}
+
+fn values_agree(p: &Prepared, model: &str, observed: &str) -> bool {
+    if p.parsed.target.language == "rust" {
+        model == observed
+    } else {
+        harness::matches(model, observed)
+    }
+}
+
+/// Whether a model panic and an implementation panic describe the same failure.
+pub fn panics_agree(language: &str, model: &str, observed: &str) -> bool {
+    if language == "rust" {
+        rust_panic_kind(model) == rust_panic_kind(observed)
+    } else {
+        normalize_panic(model) == normalize_panic(observed)
+    }
+}
+
+/// Rustc adds the index and length to a bounds panic, and reports
+/// `unreachable!` as an internal error. The model records the kind.
+fn rust_panic_kind(msg: &str) -> String {
+    if msg == "index out of bounds" || msg.starts_with("index out of bounds:") {
+        return "index out of bounds".into();
+    }
+    if msg == "unreachable" || msg == "internal error: entered unreachable code" {
+        return "unreachable".into();
+    }
+    msg.to_string()
 }
 
 /// Strip variable parts of Go runtime panic messages ("[5] ").
@@ -297,13 +334,7 @@ pub fn run(
             ),
         );
     }
-    let runs = match harness::run(
-        &p.module,
-        &env.project.root,
-        &p.resolved.initial,
-        &seqs,
-        timeout,
-    ) {
+    let runs = match run_implementation(env, p, &seqs, timeout) {
         Ok(r) => r,
         Err(e) => {
             return mk(
@@ -476,12 +507,12 @@ fn differs(
     call: &Call,
     after: &State,
     outcome: &Outcome,
-    obs: &harness::Observation,
+    obs: &ImplObs,
     data_fields: &[&str],
 ) -> Option<String> {
     match (outcome, &obs.panic) {
         (Outcome::Panicked { message, .. }, Some(b)) => {
-            if normalize_panic(message) != normalize_panic(b) {
+            if !panics_agree(&p.parsed.target.language, message, b) {
                 return Some(format!(
                     "model panics with {message:?}, implementation with {b:?}"
                 ));
@@ -500,12 +531,9 @@ fn differs(
             return Some(format!("implementation panics ({b}), model returns"));
         }
         (Outcome::Returned(vals), None) => {
-            let ret: Vec<String> = vals.iter().map(|v| harness::canon(v, &p.module)).collect();
+            let ret: Vec<String> = vals.iter().map(|v| canon_value(v, p)).collect();
             let agree = ret.len() == obs.ret.len()
-                && ret
-                    .iter()
-                    .zip(&obs.ret)
-                    .all(|(a, b)| harness::matches(a, b));
+                && ret.iter().zip(&obs.ret).all(|(a, b)| values_agree(p, a, b));
             if !agree {
                 return Some(format!(
                     "model returns {ret:?}, implementation {:?}",
@@ -523,9 +551,90 @@ fn differs(
     let state = canon_state(after, p);
     data_fields.iter().find_map(|f| {
         let (a, b) = (state.get(*f), obs.state.get(*f));
-        let same = matches!((a, b), (Some(a), Some(b)) if harness::matches(a, b));
+        let same = matches!((a, b), (Some(a), Some(b)) if values_agree(p, a, b));
         (!same).then(|| format!("{f} is {a:?} in the model but {b:?} in the implementation"))
     })
+}
+
+struct ImplRun {
+    calls: Vec<ImplObs>,
+}
+
+struct ImplObs {
+    ret: Vec<String>,
+    panic: Option<String>,
+    state: BTreeMap<String, String>,
+}
+
+fn run_implementation(
+    env: &Env,
+    p: &Prepared,
+    seqs: &[Vec<Call>],
+    timeout: std::time::Duration,
+) -> Result<Vec<ImplRun>, String> {
+    if p.parsed.target.language == "rust" {
+        let rust_seqs: Vec<Vec<potoca_rust::harness::Call>> = seqs
+            .iter()
+            .map(|seq| {
+                seq.iter()
+                    .map(|c| potoca_rust::harness::Call {
+                        method: c.method.clone(),
+                        args: c.args.clone(),
+                    })
+                    .collect()
+            })
+            .collect();
+        let runs = potoca_rust::harness::run(
+            &p.module,
+            &env.project.root,
+            &p.resolved.initial,
+            &rust_seqs,
+            timeout,
+            &env.project.config.rust.profile,
+            potoca_rust::Permission {
+                allow_exec: env.allow_exec,
+                trust_project_tools: env.trust_project_tools,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(runs
+            .into_iter()
+            .map(|r| ImplRun {
+                calls: r
+                    .calls
+                    .into_iter()
+                    .map(|o| ImplObs {
+                        ret: o.ret,
+                        panic: o.panic,
+                        state: o.state,
+                    })
+                    .collect(),
+            })
+            .collect())
+    } else {
+        let runs = harness::run(
+            &p.module,
+            &env.project.root,
+            &p.resolved.initial,
+            seqs,
+            timeout,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(runs
+            .into_iter()
+            .map(|r| ImplRun {
+                calls: r
+                    .calls
+                    .into_iter()
+                    .map(|o| ImplObs {
+                        ret: o.ret,
+                        panic: o.panic,
+                        state: o.state,
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
 }
 
 #[cfg(test)]
@@ -539,6 +648,26 @@ mod tests {
             normalize_panic("runtime error: index out of range [-1]")
         );
         assert_ne!(normalize_panic("bad [a]"), normalize_panic("bad [b]"));
+    }
+
+    #[test]
+    fn rust_bounds_and_unreachable_panics_agree_with_the_model() {
+        assert!(panics_agree(
+            "rust",
+            "index out of bounds",
+            "index out of bounds: the len is 2 but the index is 2"
+        ));
+        assert!(panics_agree(
+            "rust",
+            "unreachable",
+            "internal error: entered unreachable code"
+        ));
+        assert!(!panics_agree("rust", "index out of bounds", "boom"));
+        assert!(!panics_agree(
+            "go",
+            "index out of bounds",
+            "index out of bounds: the len is 2 but the index is 2"
+        ));
     }
 
     #[test]

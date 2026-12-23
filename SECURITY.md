@@ -28,6 +28,13 @@ The repository being analysed is untrusted. Potoca:
 - type-checks Go code with the local toolchain (`CGO_ENABLED=0`,
   `GOTOOLCHAIN=local`, scrubbed environment). `go list` reads `go.mod`, but no
   toolchain is downloaded and no cgo runs;
+- type-checks Rust code with a pinned nightly used only by
+  `potoca-rust-frontend`. A crate `rust-toolchain` file, Cargo keys that
+  name a compiler, wrapper, runner or linker, `build.rs`, proc-macros and
+  dependencies are refused unless the matching permission is given
+  (`--trust-project-tools` or `--exec`). Const
+  evaluation inside `rustc` can run a `const fn` and can panic or loop; it
+  cannot perform I/O or start a program;
 - takes the programs it runs (the Go frontend, Java, the TLC jar) from the
   user's environment, never from the repository's `potoca.toml`, unless
   `--trust-project-tools` is passed;

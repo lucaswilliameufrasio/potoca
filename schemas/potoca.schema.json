@@ -50,6 +50,15 @@
         "frontend": { "type": "string", "description": "Used only with --trust-project-tools; prefer POTOCA_GO_FRONTEND." },
         "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 180 }
       }
+    },
+    "rust": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "frontend": { "type": "string", "description": "Used only with --trust-project-tools; prefer POTOCA_RUST_FRONTEND." },
+        "timeout_seconds": { "type": "integer", "minimum": 1, "default": 180 },
+        "profile": { "enum": ["debug", "release"], "default": "debug" }
+      }
     }
   }
 }

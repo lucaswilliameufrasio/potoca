@@ -1,0 +1,27 @@
+version: 1
+description: "Ticket stock of one event (correct Rust implementation)."
+target:
+  language: rust
+  package: correct::inventory
+  type: Inventory
+initial:
+  capacity: 3
+  available: 3
+actions:
+  - name: reserve
+    params: { qty: { range: [0, 2] } }
+  - name: confirm
+    params: { qty: { range: [0, 2] } }
+  - name: expire
+    params: { qty: { range: [0, 2] } }
+  - name: refund
+    params: { qty: { range: [0, 2] } }
+invariants:
+  - name: NoOverselling
+    description: Never sell more tickets than the event has.
+    assert: sold <= capacity
+  - name: StockConsistency
+    description: Every ticket is available, reserved, sold or refunded; refunds do not return stock.
+    assert: available + reserved + sold + refunded == capacity
+  - name: NonNegativeStock
+    assert: available >= 0 && reserved >= 0 && sold >= 0 && refunded >= 0

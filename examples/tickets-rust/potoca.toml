@@ -1,0 +1,23 @@
+# Potoca configuration for the ticket-platform Rust case study.
+version = 1
+
+[paths]
+contracts = [".potoca/contracts"]
+output = ".potoca/out"
+
+[execution]
+# Replay needs `--exec` on the command line (ADR 0016). Extraction of this
+# crate does not run project code: it has no build.rs, proc-macros or
+# dependencies.
+conformance_samples = 200
+timeout_seconds = 120
+
+[backends.tlc]
+timeout_seconds = 300
+workers = 1
+heap_mb = 1024
+sandbox = "auto"
+
+[rust]
+timeout_seconds = 180
+profile = "debug"
