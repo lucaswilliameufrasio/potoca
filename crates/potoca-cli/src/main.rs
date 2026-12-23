@@ -329,7 +329,7 @@ fn run(cmd: Command, cwd: &Path, trust: bool) -> Result<u8, Failure> {
         } => {
             let p = project(cwd)?;
             let env = make_env(&p, trust, false, false, false, None)?;
-            let file = select(&p, &[contract])?
+            let file = select(&p, cwd, &[contract])?
                 .into_iter()
                 .next()
                 .ok_or_else(|| usage("no such contract"))?;
@@ -604,8 +604,9 @@ fn is_unreviewed_draft(p: &Project, path: &Path) -> bool {
     false
 }
 
-/// Resolve contract arguments: files, names, or `./...` for all.
-fn select(p: &Project, args: &[String]) -> Result<Vec<PathBuf>, Failure> {
+/// Resolve contract arguments: files (relative to `cwd`, then to the
+/// project), names, or `./...` for all.
+fn select(p: &Project, cwd: &Path, args: &[String]) -> Result<Vec<PathBuf>, Failure> {
     let all = p.contract_files().map_err(|e| tool(e.to_string()))?;
     let selected = if args.is_empty() || args.iter().any(|a| a == "./..." || a == "...") {
         if all.is_empty() {
@@ -617,16 +618,8 @@ fn select(p: &Project, args: &[String]) -> Result<Vec<PathBuf>, Failure> {
     } else {
         let mut out = Vec::new();
         for a in args {
-            let as_path = p.root.join(a);
-            if as_path.is_file() {
-                out.push(as_path);
-                continue;
-            }
-            let cwd_path = std::env::current_dir()
-                .map(|d| d.join(a))
-                .unwrap_or_default();
-            if cwd_path.is_file() {
-                out.push(cwd_path);
+            if let Some(f) = [cwd, &p.root].iter().find_map(|d| contract_at(d, a)) {
+                out.push(f);
                 continue;
             }
             match all
@@ -648,6 +641,17 @@ fn select(p: &Project, args: &[String]) -> Result<Vec<PathBuf>, Failure> {
         }
     }
     Ok(selected)
+}
+
+/// The file `path` in `dir`, without `..` or links on the way, so that it
+/// compares with the project's root.
+fn contract_at(dir: &Path, path: &str) -> Option<PathBuf> {
+    let file = dir.join(path);
+    if !file.is_file() {
+        return None;
+    }
+    let parent = file.parent()?.canonicalize().ok()?;
+    Some(parent.join(file.file_name()?))
 }
 
 fn results_dir(p: &Project) -> PathBuf {
@@ -742,7 +746,7 @@ fn verify(cwd: &Path, trust: bool, args: RunArgs, model_only: bool) -> Result<u8
         !args.no_vacuity,
         args.timeout,
     )?;
-    let files = select(&p, &args.contracts)?;
+    let files = select(&p, cwd, &args.contracts)?;
     let mut results = Vec::new();
     for f in &files {
         if args.format == Format::Human {
@@ -797,7 +801,7 @@ fn verify(cwd: &Path, trust: bool, args: RunArgs, model_only: bool) -> Result<u8
 fn check(cwd: &Path, trust: bool, contracts: &[String], format: Format) -> Result<u8, Failure> {
     let p = project(cwd)?;
     let env = make_env(&p, trust, false, false, false, None)?;
-    let files = select(&p, contracts)?;
+    let files = select(&p, cwd, contracts)?;
     let mut worst = 0u8;
     let mut report = Vec::new();
     let mut failed = Vec::new();
@@ -1095,7 +1099,7 @@ fn contracts_diff(
     let removed = contracts_removed(&p, commit)?;
     // Every contract may have been deleted: that is not a usage error.
     let none = contracts.is_empty() && !removed.is_empty();
-    let files = match select(&p, contracts) {
+    let files = match select(&p, cwd, contracts) {
         Err(_) if none && p.contract_files().is_ok_and(|f| f.is_empty()) => Vec::new(),
         other => other?,
     };
@@ -1197,13 +1201,13 @@ mod tests {
             config: config::Config::default(),
         };
         // Approved contract inside an ancestor folder named `suggestions` must be allowed.
-        assert_eq!(select(&p, &[]).unwrap(), vec![approved.clone()]);
+        assert_eq!(select(&p, &repo, &[]).unwrap(), vec![approved.clone()]);
         assert_eq!(
-            select(&p, &["stock".into()]).unwrap(),
+            select(&p, &repo, &["stock".into()]).unwrap(),
             vec![approved.clone()]
         );
         assert_eq!(
-            select(&p, &[".potoca/contracts/stock.proof.yaml".into()]).unwrap(),
+            select(&p, &repo, &[".potoca/contracts/stock.proof.yaml".into()]).unwrap(),
             vec![approved]
         );
 
@@ -1215,8 +1219,8 @@ mod tests {
             "draft: true # unreviewed\nversion: 1\ntarget: {language: go, package: ./x, type: T}\nactions: [A]\n",
         )
         .unwrap();
-        assert!(select(&p, &[]).is_err());
-        assert!(select(&p, &["leaked".into()]).is_err());
-        assert!(select(&p, &[".potoca/contracts/leaked.proof.yaml".into()]).is_err());
+        assert!(select(&p, &repo, &[]).is_err());
+        assert!(select(&p, &repo, &["leaked".into()]).is_err());
+        assert!(select(&p, &repo, &[".potoca/contracts/leaked.proof.yaml".into()]).is_err());
     }
 }

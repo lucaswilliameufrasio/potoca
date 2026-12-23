@@ -221,6 +221,36 @@ fn check_writes_sarif() {
 }
 
 #[test]
+fn contract_paths_are_relative_to_the_given_directory() {
+    if !ready() {
+        return;
+    }
+    let dir = project(COUNTER, COUNTER_CONTRACT);
+    let sub = dir.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("local.proof.yaml"), COUNTER_CONTRACT).unwrap();
+    for (from, arg, rel) in [
+        (&sub, "local.proof.yaml", "sub/local.proof.yaml"),
+        (&sub, "./local.proof.yaml", "sub/local.proof.yaml"),
+        (
+            &sub,
+            "../.potoca/contracts/small.proof.yaml",
+            ".potoca/contracts/small.proof.yaml",
+        ),
+        (&sub, "small", ".potoca/contracts/small.proof.yaml"),
+        (
+            &sub,
+            ".potoca/contracts/small.proof.yaml",
+            ".potoca/contracts/small.proof.yaml",
+        ),
+    ] {
+        let (code, rs) = json_in(from.clone(), &["check", arg]);
+        assert_eq!(code, 0, "{arg}: {rs:?}");
+        assert_eq!(rs[0]["contract"], rel, "{arg}");
+    }
+}
+
+#[test]
 fn a_repository_cannot_ask_for_unlimited_execution() {
     let dir = project(COUNTER, COUNTER_CONTRACT);
     let load = |setting: &str| {
