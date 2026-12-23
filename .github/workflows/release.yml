@@ -84,7 +84,7 @@ jobs:
         with:
           subject-name: ${{ steps.archive.outputs.name }}
           subject-path: ${{ steps.archive.outputs.path }}
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024b # v7.0.0
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: potoca-${{ matrix.platform }}
           path: |

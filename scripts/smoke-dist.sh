@@ -70,4 +70,37 @@ for bin in potoca potoca-go-frontend; do
 done
 
 potoca --version
-potoca doctor
+
+# `doctor` needs a project. The second check runs a real verification with
+# only the binaries of the archive.
+project="$extract_root/project"
+mkdir -p "$project"
+printf 'module smoke\n\ngo 1.27\n' >"$project/go.mod"
+cat >"$project/counter.go" <<'GO'
+package smoke
+
+type Counter struct{ N int }
+
+func (c *Counter) Add() {
+	if c.N < 3 {
+		c.N++
+	}
+}
+GO
+potoca -C "$project" init
+rm -f "$project"/.potoca/contracts/*.yaml
+contract() {
+  printf 'version: 1\ntarget: { language: go, package: ., type: Counter }\nactions: [Add]\ninvariants:\n  - name: Limit\n    assert: N <= %s\n' "$1" \
+    >"$project/.potoca/contracts/counter.proof.yaml"
+}
+potoca -C "$project" doctor
+contract 3
+potoca -C "$project" verify
+contract 2
+status=0
+potoca -C "$project" verify || status=$?
+if [[ "$status" -ne 1 ]]; then
+  echo "smoke-dist: a broken contract must exit with 1, got $status" >&2
+  exit 1
+fi
+echo "smoke-dist: ok"

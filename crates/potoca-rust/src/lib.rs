@@ -54,12 +54,21 @@ pub enum RustError {
     Io(#[from] std::io::Error),
 }
 
+/// Source directory of the frontend in a development checkout.
+#[cfg(debug_assertions)]
 fn dev_source_dir() -> Option<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/rust");
     dir.join("Cargo.toml")
         .is_file()
         .then(|| dir.canonicalize().ok())
         .flatten()
+}
+
+/// A release build never builds the frontend from source, and does not embed
+/// the path of the machine that built it.
+#[cfg(not(debug_assertions))]
+fn dev_source_dir() -> Option<PathBuf> {
+    None
 }
 
 fn cache_dir() -> PathBuf {
