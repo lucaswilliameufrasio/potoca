@@ -85,8 +85,12 @@ property's message:
   another step, and calls that were deferred do not run in the model.
   `NoPanic` reports it. `recover` is not supported.
 - For Rust, the assumed profile is part of the verdict. Debug panics on
-  overflow; release wraps. Division by zero and out-of-range indexes panic
-  in both profiles. `wrapping_*` always wraps. See [rust-subset.md](rust-subset.md).
+  overflow of plain `+`, `-` and `*`; that panic is `NoPanic`. Release
+  wraps those operators; the wrap is defined by the profile and is not
+  reported as `NoOverflow`. A wrapped unsigned value that TLC cannot
+  represent is `INCONCLUSIVE`. `wrapping_*` always wraps and is not reported
+  as `NoOverflow`. Division by zero and out-of-range indexes panic in both
+  profiles. See [rust-subset.md](rust-subset.md).
 - Integer arithmetic follows Go: types of 16 bits or fewer wrap exactly.
   32- and 64-bit values are represented exactly as long as they fit TLC's
   32-bit integers. If a computation leaves that range, TLC stops with an

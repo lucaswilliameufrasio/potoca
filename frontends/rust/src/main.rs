@@ -126,6 +126,11 @@ fn rustc_args_for(req: &ExtractRequest) -> Vec<String> {
     } else {
         "overflow-checks=on"
     };
+    let debug_assertions = if req.profile == "release" {
+        "debug-assertions=off"
+    } else {
+        "debug-assertions=on"
+    };
     let mut args = vec![
         "rustc".into(),
         "--crate-name".into(),
@@ -137,6 +142,8 @@ fn rustc_args_for(req: &ExtractRequest) -> Vec<String> {
         "lib".into(),
         "-C".into(),
         overflow.into(),
+        "-C".into(),
+        debug_assertions.into(),
         "--out-dir".into(),
         req.dir.join("target/potoca-extract").display().to_string(),
     ];

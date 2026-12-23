@@ -130,9 +130,11 @@ spans are dropped or `RUSTC_BOOTSTRAP` is used.
 - `build.rs` and proc-macro crates execute project code. Extraction refuses
   them unless `execution.allow` / `--exec` is set. A crate
   `rust-toolchain` file and Cargo configuration that names a compiler,
-  wrapper, runner or linker are refused unless `--trust-project-tools` is
-  set. Const evaluation inside `rustc` can run a `const fn`; it cannot
-  perform I/O (docs/rust-subset.md).
+  wrapper, runner or linker — including `[env] RUSTC_WRAPPER`, linker
+  `rustflags` and `include` — are refused unless `--trust-project-tools`
+  is set. Const evaluation inside `rustc` can run a `const fn`. `env!` and
+  `include_str!` read environment variables and files during type-check
+  (docs/rust-subset.md).
 - The frontend emits IR protocol v2. Version 1 modules remain accepted by
   the core. Rust fields use `atomic: false`; procedures leave
   `unordered_reads` empty, because Rust specifies evaluation order.

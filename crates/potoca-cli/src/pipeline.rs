@@ -10,7 +10,7 @@ use potoca_core::{
     Replay, SourceLocation, Status, Subject,
 };
 use potoca_go::Frontend;
-use potoca_ir::{Module, Severity};
+use potoca_ir::{FieldKind, Module, Severity, Type, Value};
 use potoca_tlaplus::codegen::Witness;
 use potoca_tlaplus::tlc::{self, Outcome, TlcConfig};
 use potoca_tlaplus::{PropertyKind, codegen};
@@ -248,7 +248,7 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
             diags,
         ))));
     }
-    let resolved = potoca_contracts::resolve(&rel, &parsed, &module).map_err(|e| {
+    let mut resolved = potoca_contracts::resolve(&rel, &parsed, &module).map_err(|e| {
         let msg = match &e {
             potoca_contracts::ContractError::Expression {
                 source_text,
@@ -264,6 +264,9 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
         };
         invalid(&name, &target, msg, diags.clone())
     })?;
+    if parsed.target.language == "rust" {
+        apply_rust_enum_defaults(&parsed, &module, &mut resolved);
+    }
     if resolved.callers > 1 {
         let unordered = unordered_reads(&module, &actions);
         if !unordered.is_empty() {
@@ -306,6 +309,32 @@ fn describe_domain(d: &potoca_contracts::Domain) -> String {
         s.push_str(&format!(" on monotonic clock `{c}`"));
     }
     s
+}
+
+fn apply_rust_enum_defaults(parsed: &ContractFile, module: &Module, resolved: &mut Resolved) {
+    for field in &module.state.fields {
+        if parsed.initial.contains_key(&field.name) {
+            continue;
+        }
+        let FieldKind::Data {
+            ty: Type::Int {
+                name: Some(enum_name),
+                ..
+            },
+        } = &field.kind
+        else {
+            continue;
+        };
+        let key = format!("default::{enum_name}");
+        let Some(constant) = module.constants.iter().find(|c| c.name == key) else {
+            continue;
+        };
+        if let Value::Int(_) = constant.value {
+            resolved
+                .initial
+                .insert(field.name.clone(), constant.value.clone());
+        }
+    }
 }
 
 fn extract_rust(env: &Env, parsed: &ContractFile, actions: &[String]) -> Result<Module, String> {

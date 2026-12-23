@@ -249,9 +249,10 @@ run while one of them is set. Remove it and set the environment variable, or
 pass `--trust-project-tools` for a repository you trust.
 
 A Rust crate's `rust-toolchain.toml`, `rust-toolchain`, and Cargo
-configuration keys that name a compiler, wrapper, runner or linker are
-treated the same way: they are not used unless `--trust-project-tools` is
-passed. See [rust-subset.md](rust-subset.md).
+configuration that names a compiler, wrapper, runner or linker — including
+`[env] RUSTC_WRAPPER`, linker `rustflags` and `include` — is treated the
+same way: it is not used unless `--trust-project-tools` is passed. See
+[rust-subset.md](rust-subset.md).
 
 ## CI usage
 

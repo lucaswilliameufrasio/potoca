@@ -8,15 +8,17 @@ use potoca_ir::{
     Module, PROTOCOL_VERSION, Param, Place as IrPlace, Procedure, Register, Severity, Span,
     StateType, Target, Terminator, Type, UnOp, Value,
 };
+use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{
     AggregateKind, AssertMessage, BinOp as MirBinOp, Body, ConstOperand, Local as MirLocal,
     Operand, Place as MirPlace, ProjectionElem, Rvalue, StatementKind, TerminatorKind,
     UnOp as MirUnOp,
 };
 use rustc_public::ty::{
-    AdtDef, AdtKind, ConstantKind, FnDef, IntTy, RigidTy, Span as MirSpan, Ty, TyConstKind, UintTy,
+    AdtDef, AdtKind, Allocation, ConstantKind, FnDef, IntTy, RigidTy, Span as MirSpan, Ty,
+    TyConstKind, UintTy, UnevaluatedConst, VariantIdx,
 };
-use rustc_public::{CrateDef, CrateDefType, local_crate};
+use rustc_public::{CrateDef, CrateDefType, ItemKind, all_local_items, local_crate};
 
 pub struct ExtractRequest {
     pub dir: PathBuf,
@@ -277,7 +279,9 @@ struct Translator<'a> {
     blocks: Vec<Block>,
     aliases: HashMap<MirLocal, Alias>,
     const_refs: HashMap<MirLocal, Expr>,
+    panic_msgs: HashMap<MirLocal, String>,
     next_reg: u32,
+    synth: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -312,7 +316,9 @@ impl<'a> Translator<'a> {
             blocks: Vec::new(),
             aliases: HashMap::new(),
             const_refs: HashMap::new(),
+            panic_msgs: HashMap::new(),
             next_reg: 0,
+            synth: 10_000,
         }
     }
 
@@ -322,12 +328,17 @@ impl<'a> Translator<'a> {
         self.aliases.insert(1, Alias::SelfRef);
         for (i, bb) in self.body.blocks.iter().enumerate() {
             let mut instrs = Vec::new();
+            let mut current_id = i as u32;
             for st in &bb.statements {
+                if let Some(next) = self.try_split_bool_cast(st, current_id, &mut instrs)? {
+                    current_id = next;
+                    continue;
+                }
                 self.stmt(st, &mut instrs)?;
             }
             let term = self.term(&bb.terminator, &mut instrs)?;
             self.blocks.push(Block {
-                id: i as u32,
+                id: current_id,
                 instrs,
                 term,
             });
@@ -543,7 +554,7 @@ impl<'a> Translator<'a> {
             | StatementKind::AscribeUserType { .. } => Ok(()),
             StatementKind::SetDiscriminant { .. } => Err("SetDiscriminant is not supported".into()),
             StatementKind::Intrinsic(_) | StatementKind::Coverage(_) => {
-                Err(format!("unsupported statement {:?}", st.kind))
+                Err("unsupported statement".into())
             }
         }
     }
@@ -555,6 +566,23 @@ impl<'a> Translator<'a> {
         span: Span,
         instrs: &mut Vec<Instr>,
     ) -> Result<(), String> {
+        if place.projection.is_empty()
+            && let Rvalue::Aggregate(AggregateKind::Tuple, ops) = rv
+            && is_tuple_ty(self.body.locals()[place.local].ty)
+        {
+            for (idx, op) in ops.iter().enumerate() {
+                let value = self.operand_expr(op, instrs, &span)?;
+                instrs.push(Instr {
+                    kind: InstrKind::StoreLocal {
+                        local: tuple_id(place.local, idx),
+                        path: vec![],
+                        value,
+                    },
+                    span: span.clone(),
+                });
+            }
+            return Ok(());
+        }
         if place.projection.is_empty() {
             if let Rvalue::Ref(_, _, src) = rv
                 && let Some(alias) = self.alias_of_place(src)?
@@ -614,17 +642,24 @@ impl<'a> Translator<'a> {
                     rhs: Box::new(r.clone()),
                 };
                 let overflow = overflow_cond(*op, &ty, l, r)?;
+                // Panic before the wrapped value is stored. An unsigned
+                // subtraction that overflows is negative, and the TLA+
+                // backend treats that temporary as unrepresentable, which
+                // would hide the debug panic.
+                instrs.push(Instr {
+                    kind: InstrKind::PanicIf {
+                        cond: overflow.clone(),
+                        message: overflow_panic(*op),
+                    },
+                    span: span.clone(),
+                });
                 self.write_tuple(place, wrapped, overflow, span, instrs)
             }
             Rvalue::UnaryOp(op, arg) => {
                 let v = self.operand_expr(arg, instrs, &span)?;
                 let ty = self.operand_ir_ty(arg)?;
                 let value = match op {
-                    MirUnOp::Not => Expr::Unary {
-                        op: UnOp::Not,
-                        ty,
-                        operand: Box::new(v),
-                    },
+                    MirUnOp::Not => integer_not(ty, v)?,
                     MirUnOp::Neg => Expr::Unary {
                         op: UnOp::Neg,
                         ty,
@@ -649,9 +684,15 @@ impl<'a> Translator<'a> {
                 self.write_place(place, value, span, instrs)
             }
             Rvalue::Cast(_, op, dest_ty) => {
+                let from = op
+                    .ty(self.body.locals())
+                    .map_err(|e| format!("operand type: {e}"))?;
                 let v = self.operand_expr(op, instrs, &span)?;
                 let to = map_value_ty(*dest_ty)
-                    .ok_or_else(|| "cast to an unsupported type".to_string())?;
+                    .ok_or_else(|| format!("cast to {} is not supported", ty_text(*dest_ty)))?;
+                if matches!(from.kind().rigid(), Some(RigidTy::Bool)) {
+                    return Err("bool-to-integer cast must be split into a branch".into());
+                }
                 self.write_place(
                     place,
                     Expr::Convert {
@@ -662,7 +703,15 @@ impl<'a> Translator<'a> {
                     instrs,
                 )
             }
-            other => Err(format!("unsupported rvalue {other:?}")),
+            Rvalue::Repeat(op, count) => {
+                let elem = self.operand_expr(op, instrs, &span)?;
+                let n = count
+                    .eval_target_usize()
+                    .map_err(|_| "array repeat length is not a constant".to_string())?;
+                let elems = vec![elem; n as usize];
+                self.write_place(place, Expr::ArrayLit { elems }, span, instrs)
+            }
+            other => Err(format!("unsupported rvalue {}", rvalue_text(other))),
         }
     }
 
@@ -840,6 +889,47 @@ impl<'a> Translator<'a> {
         if let Some(kind) = wrapping_kind(&name) {
             return self.int_method(kind, args, dest, span, instrs);
         }
+        if name.ends_with("Arguments::<'_>::from_str")
+            || name.ends_with("Arguments::from_str")
+            || name.contains("Arguments") && name.ends_with("from_str")
+        {
+            let msg = args
+                .first()
+                .and_then(const_str)
+                .ok_or_else(|| "panic message is not a constant string".to_string())?;
+            if dest.projection.is_empty() {
+                self.panic_msgs.insert(dest.local, msg);
+            }
+            return Ok(());
+        }
+        if is_panic_call(&name) {
+            let msg = self.panic_message(args);
+            instrs.push(Instr {
+                kind: InstrKind::PanicIf {
+                    cond: Expr::Const {
+                        value: Value::Bool(true),
+                        ty: Type::Bool,
+                    },
+                    message: msg,
+                },
+                span,
+            });
+            return Ok(());
+        }
+        if name.ends_with("mem::drop") {
+            if let Some(arg) = args.first()
+                && let Some(p) = operand_place(arg)
+                && let Some(Alias::Guard(mutex)) = self.aliases.get(&p.local).cloned()
+            {
+                instrs.push(Instr {
+                    kind: InstrKind::Unlock { mutex },
+                    span,
+                });
+                self.aliases.remove(&p.local);
+                return Ok(());
+            }
+            return Ok(());
+        }
         Err(format!("call to {name} is outside the supported subset"))
     }
 
@@ -859,12 +949,7 @@ impl<'a> Translator<'a> {
         let ty = self.operand_ir_ty(&args[0])?;
         match kind {
             IntMethod::Wrapping(op) => {
-                let value = Expr::Binary {
-                    op,
-                    ty,
-                    lhs: Box::new(l),
-                    rhs: Box::new(r),
-                };
+                let value = wrapping_expr(op, ty, l, r);
                 self.write_place(dest, value, span, instrs)
             }
             IntMethod::Saturating(op) => {
@@ -920,7 +1005,7 @@ impl<'a> Translator<'a> {
                 op: BinOp::Eq,
                 ty: ty.clone(),
                 lhs: Box::new(value),
-                rhs: Box::new(const_int(&ty, val as i128)),
+                rhs: Box::new(const_int(&ty, switch_value(&ty, val)?)),
             };
             return Ok(Terminator::Branch {
                 cond,
@@ -959,7 +1044,8 @@ impl<'a> Translator<'a> {
         // We cannot know the final MIR block count here easily after we already
         // started filling self.blocks. Use a high base that cannot collide:
         // synthetic ids start at 10_000 and are remapped at the end.
-        let mut next_synth = 10_000 + self.blocks.len() as u32;
+        let mut next_synth = self.synth;
+        let _ = &mut next_synth;
         let mut current_term = None;
         let mut prev_synth: Option<u32> = None;
         for (i, (val, dest)) in branches.iter().enumerate() {
@@ -967,7 +1053,7 @@ impl<'a> Translator<'a> {
                 op: BinOp::Eq,
                 ty: ty.clone(),
                 lhs: Box::new(Expr::Reg { id: reg.clone() }),
-                rhs: Box::new(const_int(&ty, *val as i128)),
+                rhs: Box::new(const_int(&ty, switch_value(&ty, *val)?)),
             };
             let else_target = if i + 1 == branches.len() {
                 jump(otherwise)
@@ -998,7 +1084,102 @@ impl<'a> Translator<'a> {
                 prev_synth = Some(next_synth - 1);
             }
         }
+        self.synth = next_synth;
         current_term.ok_or_else(|| "empty switch".into())
+    }
+
+    fn fresh_synth(&mut self) -> u32 {
+        let id = self.synth;
+        self.synth += 1;
+        id
+    }
+
+    fn try_split_bool_cast(
+        &mut self,
+        st: &rustc_public::mir::Statement,
+        current_id: u32,
+        instrs: &mut Vec<Instr>,
+    ) -> Result<Option<u32>, String> {
+        let StatementKind::Assign(place, Rvalue::Cast(_, op, dest_ty)) = &st.kind else {
+            return Ok(None);
+        };
+        let from = op
+            .ty(self.body.locals())
+            .map_err(|e| format!("operand type: {e}"))?;
+        if !matches!(from.kind().rigid(), Some(RigidTy::Bool)) {
+            return Ok(None);
+        }
+        let to = map_value_ty(*dest_ty)
+            .ok_or_else(|| format!("cast to {} is not supported", ty_text(*dest_ty)))?;
+        let Type::Int { .. } = to else {
+            return Err("cast from bool is only modelled for integers".into());
+        };
+        let span = span_or(
+            st.source_info.span,
+            &self.req.dir,
+            &span_of(self.body.span, &self.req.dir),
+        );
+        let cond = self.operand_expr(op, instrs, &span)?;
+        let then_id = self.fresh_synth();
+        let else_id = self.fresh_synth();
+        let cont_id = self.fresh_synth();
+        self.blocks.push(Block {
+            id: current_id,
+            instrs: std::mem::take(instrs),
+            term: Terminator::Branch {
+                cond,
+                then_target: Target {
+                    block: then_id,
+                    moves: vec![],
+                },
+                else_target: Target {
+                    block: else_id,
+                    moves: vec![],
+                },
+                span: span.clone(),
+            },
+        });
+        let mut then_instrs = Vec::new();
+        self.write_place(place, const_int(&to, 1), span.clone(), &mut then_instrs)?;
+        self.blocks.push(Block {
+            id: then_id,
+            instrs: then_instrs,
+            term: Terminator::Jump {
+                target: Target {
+                    block: cont_id,
+                    moves: vec![],
+                },
+                span: span.clone(),
+            },
+        });
+        let mut else_instrs = Vec::new();
+        self.write_place(place, const_int(&to, 0), span.clone(), &mut else_instrs)?;
+        self.blocks.push(Block {
+            id: else_id,
+            instrs: else_instrs,
+            term: Terminator::Jump {
+                target: Target {
+                    block: cont_id,
+                    moves: vec![],
+                },
+                span,
+            },
+        });
+        Ok(Some(cont_id))
+    }
+
+    fn panic_message(&self, args: &[Operand]) -> String {
+        for arg in args {
+            if let Some(p) = operand_place(arg)
+                && let Some(msg) = self.panic_msgs.get(&p.local)
+            {
+                return msg.clone();
+            }
+            if let Some(msg) = const_str(arg) {
+                return msg;
+            }
+        }
+        "panic".into()
     }
 
     fn return_values(&mut self, instrs: &mut Vec<Instr>, span: &Span) -> Result<Vec<Expr>, String> {
@@ -1064,7 +1245,7 @@ impl<'a> Translator<'a> {
                             ty: Type::Error,
                         });
                     }
-                    let discr = def.discriminant_for_variant(*variant).val as i128;
+                    let discr = discr_of(*def, *variant)?;
                     let name = short_name(&def.name());
                     return Ok(Expr::Const {
                         value: Value::Int(discr),
@@ -1088,6 +1269,13 @@ impl<'a> Translator<'a> {
                     }
                 }
                 Err(format!("aggregate {} is not supported", def.name()))
+            }
+            AggregateKind::Array(_) => {
+                let mut elems = Vec::new();
+                for op in ops {
+                    elems.push(self.operand_expr(op, instrs, span)?);
+                }
+                Ok(Expr::ArrayLit { elems })
             }
             AggregateKind::Tuple => Err("tuple aggregates are not supported as values".into()),
             _ => Err("unsupported aggregate".into()),
@@ -1198,7 +1386,7 @@ impl<'a> Translator<'a> {
             });
             return Ok(());
         }
-        Err(format!("cannot write place {place:?}"))
+        Err("cannot write this place".into())
     }
 
     fn read_place(
@@ -1236,7 +1424,10 @@ impl<'a> Translator<'a> {
             let ty = match self.field_ty(&field)? {
                 Type::Array { elem, .. } => *elem,
                 other => {
-                    return Err(format!("index of a non-array field {field}: {other:?}"));
+                    return Err(format!(
+                        "index of a non-array field {field}: {}",
+                        other.describe()
+                    ));
                 }
             };
             let dst = self.fresh_reg(ty);
@@ -1272,7 +1463,7 @@ impl<'a> Translator<'a> {
             });
             return Ok(Expr::Reg { id: dst });
         }
-        Err(format!("cannot read place {place:?}"))
+        Err("cannot read this place".into())
     }
 
     fn operand_expr(
@@ -1341,7 +1532,7 @@ impl<'a> Translator<'a> {
     fn deref_operand_ty(&self, op: &Operand) -> Result<Type, String> {
         let ty = op
             .ty(self.body.locals())
-            .map_err(|e| format!("operand type: {e:?}"))?;
+            .map_err(|e| format!("operand type: {e}"))?;
         let peeled = peel_refs(ty);
         map_value_ty(peeled).ok_or_else(|| "comparison of an unsupported type".into())
     }
@@ -1362,19 +1553,14 @@ impl<'a> Translator<'a> {
             match c.const_.kind() {
                 ConstantKind::Allocated(alloc) => {
                     let value = match &ir {
-                        Type::Bool => Value::Bool(alloc.read_bool().map_err(|e| format!("{e:?}"))?),
-                        Type::Int { signed: true, .. } => {
-                            Value::Int(alloc.read_int().map_err(|e| format!("{e:?}"))?)
-                        }
-                        Type::Int { signed: false, .. } => {
-                            Value::Int(alloc.read_uint().map_err(|e| format!("{e:?}"))? as i128)
+                        Type::Bool => Value::Bool(alloc.read_bool().map_err(|e| format!("{e}"))?),
+                        Type::Int { bits, signed, .. } => {
+                            Value::Int(decode_alloc(alloc, *bits, *signed)?)
                         }
                         Type::Error => {
                             return Err("allocated error constants are not modelled".into());
                         }
-                        Type::Array { .. } => {
-                            return Err("array constants are not modelled".into());
-                        }
+                        Type::Array { len, elem } => decode_array(alloc, *len, elem)?,
                         Type::String { .. }
                         | Type::Struct { .. }
                         | Type::Slice { .. }
@@ -1389,15 +1575,32 @@ impl<'a> Translator<'a> {
                     if let Some(def) = adt_of(ty)
                         && def.kind() == AdtKind::Enum
                     {
-                        let discr =
-                            def.discriminant_for_variant(def.variants()[0].idx()).val as i128;
+                        let discr = discr_of(def, def.variants()[0].idx())?;
                         return Ok(Expr::Const {
                             value: Value::Int(discr),
                             ty: ir,
                         });
                     }
                 }
-                ConstantKind::Unevaluated(_) => {
+                ConstantKind::Unevaluated(u) => {
+                    if let Ok(alloc) = eval_unevaluated(u, ty) {
+                        let value = match &ir {
+                            Type::Bool => {
+                                Value::Bool(alloc.read_bool().map_err(|e| format!("{e}"))?)
+                            }
+                            Type::Int { bits, signed, .. } => {
+                                Value::Int(decode_alloc(&alloc, *bits, *signed)?)
+                            }
+                            Type::Array { len, elem } => decode_array(&alloc, *len, elem)?,
+                            _ => {
+                                return Err(format!(
+                                    "unsupported constant of type {}",
+                                    ty_text(ty)
+                                ));
+                            }
+                        };
+                        return Ok(Expr::Const { value, ty: ir });
+                    }
                     if let Some(v) = self.const_from_source(c.span, ty) {
                         return Ok(v);
                     }
@@ -1417,7 +1620,7 @@ impl<'a> Translator<'a> {
         {
             return Ok(v);
         }
-        Err(format!("unsupported constant of type {ty:?}"))
+        Err(format!("unsupported constant of type {}", ty_text(ty)))
     }
 
     fn const_from_source(&self, span: MirSpan, ty: Ty) -> Option<Expr> {
@@ -1439,7 +1642,7 @@ impl<'a> Translator<'a> {
             let variant = snippet.rsplit("::").next()?.trim();
             for v in def.variants() {
                 if v.name() == variant {
-                    let discr = def.discriminant_for_variant(v.idx()).val as i128;
+                    let discr = discr_of(def, v.idx()).ok()?;
                     return Some(Expr::Const {
                         value: Value::Int(discr),
                         ty: map_value_ty(ty)?,
@@ -1648,8 +1851,8 @@ impl<'a> Translator<'a> {
     fn operand_ir_ty(&self, op: &Operand) -> Result<Type, String> {
         let ty = op
             .ty(self.body.locals())
-            .map_err(|e| format!("operand type: {e:?}"))?;
-        map_value_ty(ty).ok_or_else(|| format!("operand type {ty:?} is not modelled"))
+            .map_err(|e| format!("operand type: {e}"))?;
+        map_value_ty(ty).ok_or_else(|| format!("operand type {} is not modelled", ty_text(ty)))
     }
 
     fn field_ty(&self, name: &str) -> Result<Type, String> {
@@ -1859,7 +2062,7 @@ fn collect_enums_and_errors_in(
             continue;
         }
         for v in def.variants() {
-            let discr = def.discriminant_for_variant(v.idx()).val as i128;
+            let discr = discr_of(def, v.idx()).unwrap_or(0);
             if constants.iter().any(|c| c.name == v.name()) {
                 continue;
             }
@@ -1873,6 +2076,21 @@ fn collect_enums_and_errors_in(
                 value: Value::Int(discr),
                 span: span_of(def.span(), dir),
             });
+        }
+        if let Some(discr) = default_discriminant(def, dir) {
+            let key = format!("default::{name}");
+            if !constants.iter().any(|c| c.name == key) {
+                constants.push(Constant {
+                    name: key,
+                    ty: Type::Int {
+                        bits: 64,
+                        signed: true,
+                        name: Some(name),
+                    },
+                    value: Value::Int(discr),
+                    span: span_of(def.span(), dir),
+                });
+            }
         }
     }
 }
@@ -1967,11 +2185,10 @@ fn int_const_from_mir(c: &ConstOperand, ir: &Type) -> Option<Expr> {
             });
         }
         if let TyConstKind::Value(_, alloc) = ty_const.kind() {
-            let value = if *signed {
-                Value::Int(alloc.read_int().ok()?)
-            } else {
-                Value::Int(alloc.read_uint().ok()? as i128)
+            let Type::Int { bits, signed, .. } = ir else {
+                return None;
             };
+            let value = Value::Int(decode_alloc(alloc, *bits, *signed).ok()?);
             return Some(Expr::Const {
                 value,
                 ty: ir.clone(),
@@ -2078,7 +2295,7 @@ fn callee_name(func: &Operand) -> Result<String, String> {
     };
     match ty.kind().rigid() {
         Some(RigidTy::FnDef(def, _)) => Ok(def.name()),
-        _ => Err(format!("call target {ty:?} is not a function")),
+        _ => Err(format!("call target {} is not a function", ty_text(ty))),
     }
 }
 
@@ -2105,10 +2322,7 @@ fn short_name(full: &str) -> String {
 fn span_of(span: MirSpan, dir: &Path) -> Span {
     let file = span.get_filename();
     let lines = span.get_lines();
-    let rel = Path::new(&file)
-        .strip_prefix(dir)
-        .map(|p| p.display().to_string())
-        .unwrap_or(file);
+    let rel = crate_relative(&file, dir);
     let line = lines.start_line as u32;
     let column = lines.start_col as u32;
     Span {
@@ -2170,6 +2384,15 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), S
         }
     }
     Ok(())
+}
+
+fn overflow_panic(op: MirBinOp) -> String {
+    match op {
+        MirBinOp::Add => "attempt to add with overflow".into(),
+        MirBinOp::Sub => "attempt to subtract with overflow".into(),
+        MirBinOp::Mul => "attempt to multiply with overflow".into(),
+        _ => "attempt to compute with overflow".into(),
+    }
 }
 
 fn map_arith(op: MirBinOp) -> Result<BinOp, String> {
@@ -2251,6 +2474,62 @@ fn overflow_cond(op: MirBinOp, ty: &Type, l: Expr, r: Expr) -> Result<Expr, Stri
                 rhs: Box::new(changed),
             })
         }
+        (MirBinOp::Mul, Type::Int { bits, signed, .. }) if *bits <= 32 => {
+            let wide = Type::Int {
+                bits: 64,
+                signed: true,
+                name: None,
+            };
+            let prod = Expr::Binary {
+                op: BinOp::Mul,
+                ty: wide.clone(),
+                lhs: Box::new(Expr::Convert {
+                    to: wide.clone(),
+                    operand: Box::new(l),
+                }),
+                rhs: Box::new(Expr::Convert {
+                    to: wide.clone(),
+                    operand: Box::new(r),
+                }),
+            };
+            let (lo, hi) = ty.int_range().ok_or("integer type has no range")?;
+            let below = Expr::Binary {
+                op: BinOp::Lt,
+                ty: wide.clone(),
+                lhs: Box::new(prod.clone()),
+                rhs: Box::new(const_int(&wide, lo)),
+            };
+            let above = Expr::Binary {
+                op: BinOp::Gt,
+                ty: wide,
+                lhs: Box::new(prod),
+                rhs: Box::new(const_int(
+                    &Type::Int {
+                        bits: 64,
+                        signed: true,
+                        name: None,
+                    },
+                    hi,
+                )),
+            };
+            let _ = signed;
+            Ok(Expr::Binary {
+                op: BinOp::Or,
+                ty: Type::Bool,
+                lhs: Box::new(below),
+                rhs: Box::new(above),
+            })
+        }
+        (MirBinOp::Mul, Type::Int { bits: 64, .. }) => {
+            // Any operand TLC can represent is within 32 bits, and the product
+            // of two such values fits in 64 bits. Overflow is impossible in
+            // every state the checker explores.
+            let _ = (l, r);
+            Ok(Expr::Const {
+                value: Value::Bool(false),
+                ty: Type::Bool,
+            })
+        }
         (MirBinOp::Sub, Type::Int { signed: true, .. }) => {
             let zero = const_int(ty, 0);
             let ls = Expr::Binary {
@@ -2304,7 +2583,7 @@ fn const_int(ty: &Type, v: i128) -> Expr {
 fn assert_message(msg: &AssertMessage) -> String {
     msg.description()
         .map(|s| s.to_string())
-        .unwrap_or_else(|_| format!("{msg:?}"))
+        .unwrap_or_else(|_| "assertion failed".into())
 }
 
 enum IntMethod {
@@ -2337,4 +2616,276 @@ fn saturating_expr(op: BinOp, ty: Type, l: Expr, r: Expr) -> Result<Expr, String
     // study; reject rather than approximate.
     let _ = (op, ty, l, r);
     Err("saturating_* needs a select operator the IR does not have".into())
+}
+
+fn wrapping_expr(op: BinOp, ty: Type, l: Expr, r: Expr) -> Expr {
+    Expr::Binary {
+        op,
+        ty,
+        lhs: Box::new(l),
+        rhs: Box::new(r),
+    }
+}
+
+fn integer_not(ty: Type, v: Expr) -> Result<Expr, String> {
+    match &ty {
+        Type::Bool => Ok(Expr::Unary {
+            op: UnOp::Not,
+            ty,
+            operand: Box::new(v),
+        }),
+        Type::Int { signed: true, .. } => Ok(Expr::Binary {
+            op: BinOp::Sub,
+            ty: ty.clone(),
+            lhs: Box::new(const_int(&ty, -1)),
+            rhs: Box::new(v),
+        }),
+        Type::Int { signed: false, .. } => {
+            let (_, hi) = ty.int_range().ok_or("integer type has no range")?;
+            Ok(Expr::Binary {
+                op: BinOp::Sub,
+                ty: ty.clone(),
+                lhs: Box::new(const_int(&ty, hi)),
+                rhs: Box::new(v),
+            })
+        }
+        _ => Err("bitwise not is only modelled for integers and bool".into()),
+    }
+}
+
+fn decode_alloc(alloc: &Allocation, bits: u8, signed: bool) -> Result<i128, String> {
+    let raw = alloc.read_uint().map_err(|e| format!("{e}"))?;
+    decode_bits(raw, bits, signed)
+}
+
+fn decode_bits(raw: u128, bits: u8, signed: bool) -> Result<i128, String> {
+    if bits == 0 || bits > 128 {
+        return Err(format!("integer width {bits} is not modelled"));
+    }
+    let mask = if bits == 128 {
+        u128::MAX
+    } else {
+        (1u128 << bits) - 1
+    };
+    let bits_val = raw & mask;
+    if signed {
+        if bits == 128 {
+            return Ok(bits_val as i128);
+        }
+        let sign = 1u128 << (bits - 1);
+        if bits_val & sign != 0 {
+            Ok((bits_val | !mask) as i128)
+        } else {
+            Ok(bits_val as i128)
+        }
+    } else if bits_val > i128::MAX as u128 {
+        Err("unsigned constant does not fit in the modelled integer".into())
+    } else {
+        Ok(bits_val as i128)
+    }
+}
+
+fn decode_array(alloc: &Allocation, len: u32, elem: &Type) -> Result<Value, String> {
+    let Type::Int { bits, signed, .. } = elem else {
+        if matches!(elem, Type::Bool) {
+            let raw = alloc.raw_bytes().map_err(|e| format!("{e}"))?;
+            if raw.len() < len as usize {
+                return Err("array constant is shorter than its type".into());
+            }
+            let mut items = Vec::new();
+            for byte in raw.iter().take(len as usize) {
+                items.push(Value::Bool(*byte != 0));
+            }
+            return Ok(Value::Array(items));
+        }
+        return Err("array constant element type is not modelled".into());
+    };
+    let width = usize::from(*bits / 8);
+    if width == 0 {
+        return Err("array element width is not modelled".into());
+    }
+    let raw = alloc.raw_bytes().map_err(|e| format!("{e}"))?;
+    let need = width * len as usize;
+    if raw.len() < need {
+        return Err("array constant is shorter than its type".into());
+    }
+    let mut items = Vec::new();
+    for chunk in raw[..need].chunks_exact(width) {
+        let mut buf = [0u8; 16];
+        buf[..width].copy_from_slice(chunk);
+        let bits_val = u128::from_le_bytes(buf);
+        items.push(Value::Int(decode_bits(bits_val, *bits, *signed)?));
+    }
+    Ok(Value::Array(items))
+}
+
+fn switch_value(ty: &Type, val: u128) -> Result<i128, String> {
+    match ty {
+        Type::Bool => decode_bits(val, 8, false),
+        Type::Int { bits, signed, .. } => decode_bits(val, *bits, *signed),
+        _ => Err("switch value is not an integer".into()),
+    }
+}
+
+fn discr_of(def: AdtDef, idx: VariantIdx) -> Result<i128, String> {
+    let d = def.discriminant_for_variant(idx);
+    match d.ty.kind().rigid() {
+        Some(RigidTy::Int(i)) => decode_bits(d.val, int_bits(*i), true),
+        Some(RigidTy::Uint(u)) => decode_bits(d.val, uint_bits(*u), false),
+        _ => Err(format!(
+            "discriminant type {} is not an integer",
+            ty_text(d.ty)
+        )),
+    }
+}
+
+fn eval_unevaluated(u: &UnevaluatedConst, ty: Ty) -> Result<Allocation, String> {
+    if u.promoted.is_some() {
+        return Err("promoted constant is not a named const item".into());
+    }
+    let want = u.def.def_id();
+    for item in all_local_items() {
+        if item.kind() != ItemKind::Const {
+            continue;
+        }
+        if item.def_id() != want {
+            continue;
+        }
+        let inst = Instance::try_from(item).map_err(|e| format!("{e}"))?;
+        return inst.try_const_eval(ty).map_err(|e| format!("{e}"));
+    }
+    Err("const item was not found in the crate".into())
+}
+
+fn const_str(op: &Operand) -> Option<String> {
+    let Operand::Constant(c) = op else {
+        return None;
+    };
+    match c.const_.kind() {
+        ConstantKind::Allocated(alloc) => {
+            let bytes = alloc.raw_bytes().ok()?;
+            std::str::from_utf8(&bytes).ok().map(str::to_string)
+        }
+        _ => None,
+    }
+}
+
+fn is_panic_call(name: &str) -> bool {
+    name.ends_with("panicking::panic")
+        || name.ends_with("panic_fmt")
+        || name.ends_with("panicking::panic_display")
+        || name.ends_with("begin_panic")
+        || name.contains("unreachable")
+        || name.contains("panic_nounwind")
+}
+
+fn ty_text(ty: Ty) -> String {
+    format!("{ty}")
+}
+
+fn crate_relative(file: &str, dir: &Path) -> String {
+    let path = Path::new(file);
+    if let Ok(rel) = path.strip_prefix(dir) {
+        return rel.display().to_string();
+    }
+    if let (Ok(canon_file), Ok(canon_dir)) = (path.canonicalize(), dir.canonicalize())
+        && let Ok(rel) = canon_file.strip_prefix(&canon_dir)
+    {
+        return rel.display().to_string();
+    }
+    if let Some(idx) = file.find("/library/") {
+        return file[idx + 1..].to_string();
+    }
+    if let Some(idx) = file.rfind("/src/") {
+        return file[idx + 1..].to_string();
+    }
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file.to_string())
+}
+
+fn rvalue_text(rv: &Rvalue) -> String {
+    match rv {
+        Rvalue::Use(_, _) => "use".into(),
+        Rvalue::Repeat(_, _) => "repeat".into(),
+        Rvalue::Ref(_, _, _) => "reference".into(),
+        Rvalue::ThreadLocalRef(_) => "thread-local reference".into(),
+        Rvalue::AddressOf(_, _) => "address-of".into(),
+        Rvalue::Len(_) => "len".into(),
+        Rvalue::Cast(_, _, ty) => format!("cast to {}", ty_text(*ty)),
+        Rvalue::BinaryOp(_, _, _) => "binary operation".into(),
+        Rvalue::CheckedBinaryOp(_, _, _) => "checked binary operation".into(),
+        Rvalue::UnaryOp(_, _) => "unary operation".into(),
+        Rvalue::Discriminant(_) => "discriminant".into(),
+        Rvalue::Aggregate(_, _) => "aggregate".into(),
+        Rvalue::CopyForDeref(_) => "copy for deref".into(),
+        Rvalue::Reborrow(_, _, _) => "reborrow".into(),
+    }
+}
+
+fn default_discriminant(def: AdtDef, dir: &Path) -> Option<i128> {
+    let name = short_name(&def.name());
+    let mut files = Vec::new();
+    collect_files(dir, dir, &mut files).ok()?;
+    for rel in files {
+        if !rel.ends_with(".rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(dir.join(&rel)).ok()?;
+        let Some(body) = enum_body(&text, &name) else {
+            continue;
+        };
+        let mut pending_default = false;
+        for line in body.lines() {
+            let trimmed = line.trim();
+            if trimmed.contains("#[default]") {
+                pending_default = true;
+                if let Some(variant) = variant_name(trimmed) {
+                    return variant_discr(def, &variant);
+                }
+                continue;
+            }
+            if pending_default && let Some(variant) = variant_name(trimmed) {
+                return variant_discr(def, &variant);
+            }
+            if !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with("//") {
+                pending_default = false;
+            }
+        }
+    }
+    None
+}
+
+fn enum_body<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let needle = format!("enum {name}");
+    let start = text.find(&needle)?;
+    let after = &text[start + needle.len()..];
+    let open = after.find('{')?;
+    let rest = &after[open + 1..];
+    let close = rest.find('}')?;
+    Some(&rest[..close])
+}
+
+fn variant_name(line: &str) -> Option<String> {
+    let trimmed = line.trim().trim_start_matches("#[default]").trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+        return None;
+    }
+    let name = trimmed
+        .split(|c: char| c == '=' || c == ',' || c == '(' || c == '{' || c.is_whitespace())
+        .next()?;
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+fn variant_discr(def: AdtDef, variant: &str) -> Option<i128> {
+    for v in def.variants() {
+        if v.name() == variant {
+            return discr_of(def, v.idx()).ok();
+        }
+    }
+    None
 }

@@ -317,6 +317,11 @@ pub fn gate_execution(
         ));
     }
     let manifest = std::fs::read_to_string(dir.join("Cargo.toml"))?;
+    if let Some(path) = custom_build_script(&manifest) {
+        return Err(RustError::Refused(format!(
+            "this crate sets package.build = {path}, which executes project code when Cargo builds it; set execution.allow or pass --exec"
+        )));
+    }
     if manifest.contains("proc-macro") || manifest.contains("proc_macro") {
         return Err(RustError::Refused(
             "this crate declares a proc-macro, which executes project code during extraction; set execution.allow or pass --exec".into(),
@@ -352,9 +357,22 @@ fn find_program_key(value: &toml::Value) -> Option<String> {
             for (key, child) in table {
                 if matches!(
                     key.as_str(),
-                    "rustc-wrapper" | "rustc-workspace-wrapper" | "runner" | "linker" | "rustc"
+                    "rustc-wrapper"
+                        | "rustc-workspace-wrapper"
+                        | "runner"
+                        | "linker"
+                        | "rustc"
+                        | "include"
                 ) {
                     return Some(key.clone());
+                }
+                if key.eq_ignore_ascii_case("RUSTC_WRAPPER")
+                    || key.eq_ignore_ascii_case("RUSTC_WORKSPACE_WRAPPER")
+                {
+                    return Some(key.clone());
+                }
+                if key == "rustflags" && rustflags_name_linker(child) {
+                    return Some("linker".into());
                 }
                 if let Some(found) = find_program_key(child) {
                     return Some(found);
@@ -363,6 +381,23 @@ fn find_program_key(value: &toml::Value) -> Option<String> {
             None
         }
         toml::Value::Array(items) => items.iter().find_map(find_program_key),
+        _ => None,
+    }
+}
+
+fn rustflags_name_linker(value: &toml::Value) -> bool {
+    match value {
+        toml::Value::String(s) => s.contains("linker"),
+        toml::Value::Array(items) => items.iter().any(rustflags_name_linker),
+        _ => false,
+    }
+}
+
+fn custom_build_script(manifest: &str) -> Option<String> {
+    let v: toml::Table = toml::from_str(manifest).ok()?;
+    let build = v.get("package")?.as_table()?.get("build")?;
+    match build {
+        toml::Value::String(path) => Some(path.clone()),
         _ => None,
     }
 }
@@ -399,6 +434,20 @@ fn has_dependencies(manifest: &str) -> bool {
             && !t.is_empty()
         {
             return true;
+        }
+    }
+    if let Some(toml::Value::Table(targets)) = v.get("target") {
+        for child in targets.values() {
+            let Some(table) = child.as_table() else {
+                continue;
+            };
+            for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                if let Some(toml::Value::Table(t)) = table.get(key)
+                    && !t.is_empty()
+                {
+                    return true;
+                }
+            }
         }
     }
     false
@@ -553,6 +602,43 @@ mod tests {
             assert!(err.to_string().contains(key), "{err}");
             gate_execution(dir.path(), true, true).unwrap();
         }
+    }
+
+    #[test]
+    fn refuses_cargo_inputs_the_docs_say_are_refused() {
+        let trusted: &[(&str, &str)] = &[
+            ("RUSTC_WRAPPER", "[env]\nRUSTC_WRAPPER = \"./wrap\"\n"),
+            ("linker", "[build]\nrustflags = [\"-Clinker=./ld\"]\n"),
+            ("include", "include = [\"other.toml\"]\n"),
+        ];
+        for (key, body) in trusted {
+            let dir = empty_crate();
+            std::fs::create_dir(dir.path().join(".cargo")).unwrap();
+            std::fs::write(dir.path().join(".cargo/config.toml"), body).unwrap();
+            let err = gate_execution(dir.path(), true, false).unwrap_err();
+            assert!(err.to_string().contains(key), "{key}: {err}");
+            gate_execution(dir.path(), true, true).unwrap();
+        }
+
+        let dir = empty_crate();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nedition = \"2021\"\nbuild = \"x/b.rs\"\n[dependencies]\n",
+        )
+        .unwrap();
+        let err = gate_execution(dir.path(), false, true).unwrap_err();
+        assert!(err.to_string().contains("build"), "{err}");
+        gate_execution(dir.path(), true, true).unwrap();
+
+        let dir = empty_crate();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nedition = \"2021\"\n[dependencies]\n[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n",
+        )
+        .unwrap();
+        let err = gate_execution(dir.path(), false, true).unwrap_err();
+        assert!(err.to_string().contains("dependencies"), "{err}");
+        gate_execution(dir.path(), true, true).unwrap();
     }
 
     #[test]

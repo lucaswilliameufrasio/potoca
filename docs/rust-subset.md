@@ -17,13 +17,15 @@ with the stable toolchain it already uses. See
 |---|---|
 | State | Fields of the target struct: signed and unsigned integers of every width, `bool`, fixed-size arrays of integers or booleans, fieldless enums stored as integers, and one `std::sync::Mutex<T>` whose inner struct has the field types above. The mutex is flattened: contracts read the inner fields, not the lock. |
 | Methods | `&self` and `&mut self`; parameters of the types above; `()` or `Result<(), E>` where `E` is a fieldless error enum |
-| Constants | Fieldless enum variants of enums stored in the state (usable in contracts) |
+| Constants | Fieldless enum variants of enums stored in the state (usable in contracts); named integer `const` items |
 | Errors | Fieldless error enums; returning `Ok(())` or `Err(E::Variant)` |
-| Control flow | `if`/`else`, `match` on fieldless enums and integers, `loop`/`while`, early `return` |
-| Arithmetic | `+` and `-` with the profile below; `*` in the release profile (wrapping MIR); `/` and `%` with a division-by-zero panic; `wrapping_add`/`wrapping_sub`/`wrapping_mul`; comparisons; `&&`, `\|\|` |
+| Control flow | `if`/`else`, `match` on fieldless enums and integers without guards, `loop`/`while`, early `return` |
+| Arithmetic | `+`, `-` and `*` with the profile below; `/` and `%` with a division-by-zero panic; `wrapping_add`/`wrapping_sub`/`wrapping_mul`; comparisons; `&&`, `\|\|`; integer `!x`; `bool as` integer |
+| Casts | Integer-to-integer `as`; `bool as` integer (false is 0, true is 1) |
+| Arrays and tuples | Array literals and repeats assigned to a modelled array field; tuple locals and tuple assignment such as `(self.n, self.m) = (self.m, self.n)` |
 | Indexing | Array index with a bounds-check panic |
-| Concurrency | `mutex.lock().unwrap()` on the modelled mutex field; the guard unlocks on every return and on unwind. Concurrent callers use `model.callers`. |
-| Panics | `panic!`, overflow in debug, division by zero, index out of bounds, `unwrap` of a poisoned mutex lock |
+| Concurrency | `mutex.lock().unwrap()` on the modelled mutex field; the guard unlocks on every return, on unwind, and on `drop(guard)`. Concurrent callers use `model.callers`. |
+| Panics | `panic!`, `assert!`, `unreachable!` and `debug_assert!` with a constant message; overflow in debug; division by zero; index out of bounds; `unwrap` of a poisoned mutex lock |
 
 ## Integer profile
 
@@ -33,11 +35,35 @@ Rust verdict records the assumed profile (`debug` by default, or
 overflow asserts from MIR. Release extraction compiles with
 `overflow-checks=off`, so the same `+` wraps.
 
-`wrapping_*` always wraps. `checked_*` returns `Option`, which this subset
-does not model, and is diagnosed. `saturating_*` needs a select operator
-that the IR does not have; it is diagnosed rather than approximated.
-Debug `*` uses a checked multiply whose overflow flag cannot be recovered
-from the IR without a widen operator, so that case is diagnosed.
+`wrapping_*` always wraps, in both profiles, and is not reported as
+`NoOverflow`. The programmer asked for wrapping.
+
+Plain `+`, `-` and `*` follow the profile. In debug they panic on overflow,
+and that panic is `NoPanic`, including an unsigned subtraction whose
+mathematical result is negative. In release they wrap; that wrap is defined
+by the profile and is not reported as `NoOverflow`. A wrapped `u32` or `u64`
+value above TLC's 32-bit integers is `INCONCLUSIVE`, never a wrong verdict.
+A contract that must reject overflow should use the debug profile.
+
+`checked_*` returns `Option`, which this subset does not model, and is
+diagnosed. `saturating_*` needs a select operator that the IR does not
+have; it is diagnosed rather than approximated.
+
+Debug `*` is checked against the exact mathematical product. For widths of
+32 bits or fewer, both operands are widened to 64 bits, multiplied, and
+compared with the original type's range. For 64-bit types, every operand
+TLC can represent fits in 32 bits, so the product fits in 64 bits and
+cannot overflow in any state the checker explores. 128-bit debug multiply
+stays diagnosed: the IR multiply wraps, and a 128-bit product does not fit
+in the integers TLC uses.
+
+Debug negation and division of `i32` or `i64` compare against that type's
+`MIN`. TLC integers stop at 32 bits and cannot represent `i32::MIN` or
+`i64::MIN`, so those checks are `INCONCLUSIVE`, never a wrong verdict.
+`i8` and `i16` minima fit and are checked.
+
+Integer `!x` is `-1 - x` for a signed type and `MAX - x` for an unsigned
+type. `bool as` an integer is 0 or 1.
 
 ## Execution during extraction
 
@@ -52,15 +78,24 @@ These inputs name a program or a toolchain and are refused unless
 - `rust-toolchain.toml` or `rust-toolchain` in the crate;
 - `.cargo/config.toml` or `.cargo/config` keys `build.rustc-wrapper`,
   `build.rustc-workspace-wrapper`, `build.rustc`, `target.*.runner` and
-  `target.*.linker`.
+  `target.*.linker`;
+- `[env] RUSTC_WRAPPER` or `RUSTC_WORKSPACE_WRAPPER`;
+- `rustflags` that contain a linker (`-C linker` or `-Clinker`);
+- `include`, which can pull in another Cargo configuration.
 
 These inputs execute crate code and are refused unless `execution.allow`
 or `--exec` is set:
 
-- `build.rs`;
+- `build.rs`, or a `package.build = "…"` path;
 - a crate that declares a proc-macro;
 - a non-empty `[dependencies]`, `[dev-dependencies]` or
-  `[build-dependencies]` table.
+  `[build-dependencies]` table, including the same tables under
+  `[target.'cfg(…)'.…]`.
+
+Extraction itself does not invoke Cargo, so these inputs do not run a
+program during type-check. Replay and conformance do invoke Cargo, on a
+temporary copy. They are refused so that later Cargo invocation cannot
+run them without permission.
 
 Symbolic links in the crate are refused and are not followed. Replay and
 conformance always need execution permission.
@@ -82,25 +117,32 @@ What cannot happen, on the pinned nightly used here:
 
 - a `const fn` cannot call `std::fs::write` or any other non-`const`
   function: `rustc` rejects the crate (`E0015`);
-- it cannot spawn a process, open a network connection, or read the
-  environment, because those APIs are not const;
+- it cannot spawn a process or open a network connection;
 - a marker file written only from a `const fn` is not created: the write
   does not compile, and a runtime `fn` that writes a file is not executed
   by type-checking.
 
-Const evaluation is therefore not a way to run I/O or to start a program.
-A crate that panics or loops in const evaluation can still deny a verdict.
+`env!` and `include_str!` are different: during type-check, `rustc` reads
+environment variables and files, including paths outside the crate. The
+consequence is that extraction can observe those values and place them in
+the model, and a missing variable or file fails extraction. That read is
+done by the compiler, not by running the crate.
+
+Const evaluation is therefore not a way to start a program. A crate that
+panics or loops in const evaluation can still deny a verdict.
 
 ## Not supported in V0.2 (explicit diagnostics)
 
 | Construct | Diagnostic |
 |---|---|
-| Calls to other functions or methods, except the modelled mutex lock/unlock, `wrapping_*`, and fieldless `PartialEq` | `rust.unsupported.construct` |
+| Calls to other functions or methods, except the modelled mutex lock/unlock, `wrapping_*`, `drop` of a modelled guard, and fieldless `PartialEq` | `rust.unsupported.construct` |
+| `match` with a guard, range patterns, labelled loops, `loop` that yields a value, `for` over a range, bitwise `&` `\|` `^` `<<`, `min`/`max`/`abs` | `rust.unsupported.construct` |
+| Whole local-array indexing, references other than the modelled receiver and mutex guard | `rust.unsupported.construct` |
 | `Option`, `checked_*`, `saturating_*`, slices, `Vec`, `String`, maps, nested structs other than the flattened mutex payload | `rust.unsupported.construct`, `rust.unmodelled.field` |
 | More than one mutex field | `rust.unmodelled.field` |
 | `async`, traits other than the modelled comparisons, closures, macros that remain after type check | `rust.unsupported.construct` |
-| `build.rs`, proc-macros, dependencies | refused unless execution is allowed |
-| `rust-toolchain.toml`, Cargo `rustc-wrapper` / `runner` / `linker` / `build.rustc` | refused unless `--trust-project-tools` |
+| `build.rs`, `package.build`, proc-macros, dependencies | refused unless execution is allowed |
+| `rust-toolchain.toml`, Cargo `rustc-wrapper` / `runner` / `linker` / `build.rustc` / `[env] RUSTC_WRAPPER` / linker `rustflags` / `include` | refused unless `--trust-project-tools` |
 
 A field of an unsupported type is reported, and a method that touches it is
 `UNSUPPORTED`.

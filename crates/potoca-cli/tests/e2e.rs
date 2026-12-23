@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
 
 use assert_cmd::cargo::cargo_bin_cmd;
 use serde_json::Value;
@@ -45,8 +46,55 @@ fn ready() -> bool {
 }
 
 fn rust_frontend_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../frontends/rust/target/debug/potoca-rust-frontend")
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(locate_or_build_rust_frontend).clone()
+}
+
+/// `make check` does not build the Rust frontend. A clean checkout has no
+/// `frontends/rust/target/debug/potoca-rust-frontend`, so the tests that copy
+/// that binary have to find or build it themselves.
+fn locate_or_build_rust_frontend() -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if let Some(configured) = std::env::var_os("POTOCA_RUST_FRONTEND") {
+        let configured = PathBuf::from(configured);
+        if configured.is_file() {
+            return configured;
+        }
+    }
+    let built = root.join("frontends/rust/target/debug/potoca-rust-frontend");
+    if built.is_file() {
+        return built;
+    }
+    for candidate in [
+        root.join("target/debug/potoca-rust-frontend"),
+        root.join("target/release/potoca-rust-frontend"),
+    ] {
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    let frontend = root.join("frontends/rust");
+    let toolchain = std::fs::read_to_string(frontend.join("rust-toolchain.toml"))
+        .expect("frontends/rust/rust-toolchain.toml");
+    let nightly = toolchain
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("channel = \"")
+                .and_then(|rest| rest.strip_suffix('"'))
+        })
+        .expect("nightly channel in frontends/rust/rust-toolchain.toml");
+    let status = Command::new("cargo")
+        .arg(format!("+{nightly}"))
+        .args(["build", "--locked"])
+        .current_dir(&frontend)
+        .status()
+        .expect("build potoca-rust-frontend");
+    assert!(
+        status.success() && built.is_file(),
+        "could not build {}",
+        built.display()
+    );
+    built
 }
 
 fn ready_rust() -> bool {
@@ -2861,4 +2909,431 @@ fn rust_changed_notices_lockfile_profile_and_frontend() {
         )
     });
     assert_ne!(rs[0]["id"], third, "Rust frontend identity");
+}
+
+fn set_rust_profile(dir: &std::path::Path, profile: &str) {
+    let cfg = std::fs::read_to_string(dir.join("potoca.toml")).unwrap();
+    std::fs::write(
+        dir.join("potoca.toml"),
+        format!("{cfg}\n[rust]\nprofile = \"{profile}\"\n"),
+    )
+    .unwrap();
+}
+
+fn compiled_rust_out(lib: &str, main: &str, release: bool) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), lib).unwrap();
+    std::fs::write(dir.path().join("src/main.rs"), main).unwrap();
+    let mut cmd = Command::new("cargo");
+    cmd.args(["run", "--offline", "--quiet"]);
+    if release {
+        cmd.arg("--release");
+    }
+    let out = cmd.current_dir(dir.path()).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+const NEG_LIB: &str = r#"
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum E { #[default] A = 5, B = 2, C = 9 }
+#[derive(Default)]
+pub struct S { pub i8_: i8, pub out: i64, pub e: E }
+impl S {
+    pub fn neg(&mut self) { self.i8_ = -5; self.out = -(self.i8_ as i64); }
+}
+"#;
+
+/// Release `i8 = -5; out = -(i8 as i64)` is 5 in the compiled program, not -251.
+#[test]
+fn rust_negative_constants_match_the_compiled_program() {
+    if !ready_rust() {
+        return;
+    }
+    let printed = compiled_rust_out(
+        NEG_LIB,
+        r#"
+fn main() {
+    let mut s = probe::S::default();
+    s.neg();
+    println!("{}", s.out);
+}
+"#,
+        true,
+    );
+    assert_eq!(printed.trim(), "5");
+
+    let contract = "version: 1\ntarget: { language: rust, package: ., type: S }\nactions:\n  - name: neg\n    ensures: [{ name: R0, assert: \"out == 5\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    // Release has no overflow assert, so the decoded -5 is checked directly.
+    // Debug negation of the i64 compares against i64::MIN, which TLC cannot
+    // represent; that run is INCONCLUSIVE, never a pass of the wrong value.
+    let dir = rust_project(NEG_LIB, contract);
+    set_rust_profile(dir.path(), "release");
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 0, "release {}", rs[0]);
+    assert_eq!(prop(&rs[0], "R0")["status"], "BOUNDED_VERIFIED");
+
+    let cast_lib = r#"
+#[derive(Default)]
+pub struct S { pub i8_: i8, pub out: i64 }
+impl S {
+    pub fn neg(&mut self) { self.i8_ = -5; self.out = self.i8_ as i64; }
+}
+"#;
+    let cast = "version: 1\ntarget: { language: rust, package: ., type: S }\nactions:\n  - name: neg\n    ensures: [{ name: R0, assert: \"out == -5\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    for profile in ["debug", "release"] {
+        let dir = rust_project(cast_lib, cast);
+        set_rust_profile(dir.path(), profile);
+        let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+        assert_eq!(code, 0, "{profile} cast {}", rs[0]);
+        assert_eq!(
+            prop(&rs[0], "R0")["status"],
+            "BOUNDED_VERIFIED",
+            "{profile}"
+        );
+    }
+
+    let dir = rust_project(NEG_LIB, contract);
+    set_rust_profile(dir.path(), "debug");
+    let (_code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(rs[0]["status"], "INCONCLUSIVE", "debug {}", rs[0]);
+    assert_ne!(rs[0]["status"], "BOUNDED_VERIFIED");
+
+    let wrong = "version: 1\ntarget: { language: rust, package: ., type: S }\nactions:\n  - name: neg\n    ensures: [{ name: Wrong, assert: \"out == -251\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n";
+    let dir = rust_project(NEG_LIB, wrong);
+    set_rust_profile(dir.path(), "release");
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 1, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "Wrong")["status"], "VIOLATED");
+    assert_eq!(prop(&rs[0], "Wrong")["replay"]["outcome"], "confirmed");
+}
+
+/// Compiled `!5i64` is -6, and `true as i64` is 1, including after `&&` / `||`.
+#[test]
+fn rust_integer_not_and_bool_cast_match_the_compiled_program() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Default)]
+pub struct S { pub n: i64, pub b: bool, pub out: i64 }
+impl S {
+    pub fn not_int(&mut self) { self.n = 5; self.out = !self.n; }
+    pub fn cast_bool(&mut self) { self.b = true; self.out = self.b as i64 + (!self.b) as i64 * 5; }
+    pub fn short(&mut self) { self.n = 0; self.b = self.n > 0 && { self.n = 9; true } || { self.n += 1; self.n == 1 }; self.out = self.n * 10 + self.b as i64; }
+}
+"#;
+    let printed = compiled_rust_out(
+        lib,
+        r#"
+fn main() {
+    let mut s = probe::S::default();
+    s.not_int();
+    println!("{}", s.out);
+    let mut s = probe::S::default();
+    s.cast_bool();
+    println!("{}", s.out);
+    let mut s = probe::S::default();
+    s.short();
+    println!("{}", s.out);
+}
+"#,
+        false,
+    );
+    let mut lines = printed.lines();
+    assert_eq!(lines.next().unwrap(), "-6");
+    assert_eq!(lines.next().unwrap(), "1");
+    assert_eq!(lines.next().unwrap(), "11");
+
+    for (method, want) in [("not_int", -6), ("cast_bool", 1), ("short", 11)] {
+        let contract = format!(
+            "version: 1\ntarget: {{ language: rust, package: ., type: S }}\nactions:\n  - name: {method}\n    ensures: [{{ name: R0, assert: \"out == {want}\" }}]\nmodel: {{ max_calls: 1 }}\nchecks: {{ vacuity: false }}\n"
+        );
+        let dir = rust_project(lib, &contract);
+        let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+        assert_eq!(code, 0, "{method} {}", rs[0]);
+        assert_ne!(rs[0]["status"], "ERROR", "{method}");
+        assert_eq!(prop(&rs[0], "R0")["status"], "BOUNDED_VERIFIED", "{method}");
+    }
+}
+
+/// `wrapping_add` of 127i8 and 1 is -128, and that wrap is not a NoOverflow violation.
+#[test]
+fn rust_wrapping_methods_are_not_overflow_violations() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Default)]
+pub struct S { pub i8_: i8, pub out: i64 }
+impl S {
+    pub fn wrap_i8(&mut self) { self.i8_ = 127; self.i8_ = self.i8_.wrapping_add(1); self.out = self.i8_ as i64; }
+}
+"#;
+    let printed = compiled_rust_out(
+        lib,
+        r#"
+fn main() {
+    let mut s = probe::S::default();
+    s.wrap_i8();
+    println!("{}", s.out);
+}
+"#,
+        false,
+    );
+    assert_eq!(printed.trim(), "-128");
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: S }\nactions:\n  - name: wrap_i8\n    ensures: [{ name: R0, assert: \"out == -128\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "R0")["status"], "BOUNDED_VERIFIED");
+    assert_ne!(prop(&rs[0], "NoOverflow")["status"], "VIOLATED");
+}
+
+/// Debug `0u32 - 1` panics in the compiled program, and that panic is NoPanic.
+#[test]
+fn rust_debug_unsigned_subtract_overflow_is_a_panic() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Default)]
+pub struct S { pub n: u32 }
+impl S {
+    pub fn sub(&mut self) { self.n = 0; self.n -= 1; }
+}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), lib).unwrap();
+    std::fs::write(
+        dir.path().join("src/main.rs"),
+        "fn main() { let mut s = probe::S::default(); s.sub(); }\n",
+    )
+    .unwrap();
+    let compiled = Command::new("cargo")
+        .args(["run", "--offline", "--quiet"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        !compiled.status.success(),
+        "compiled debug program must panic"
+    );
+    let project = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: S }\nactions: [sub]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(project.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 1, "{}", rs[0]);
+    assert_eq!(rs[0]["status"], "VIOLATED");
+    assert_eq!(prop(&rs[0], "NoPanic")["status"], "VIOLATED");
+}
+
+/// Explicit discriminants A=5, B=2, C=9 survive replay of an enum field.
+#[test]
+fn rust_enum_discriminants_replay_by_variant() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum E { #[default] A = 5, B = 2, C = 9 }
+#[derive(Default)]
+pub struct S { pub e: E, pub out: i64 }
+impl S {
+    pub fn disc(&mut self) { self.e = E::C; self.out = self.e as i64 * 10 + E::B as i64; }
+}
+"#;
+    let printed = compiled_rust_out(
+        lib,
+        r#"
+fn main() {
+    let mut s = probe::S::default();
+    s.disc();
+    println!("{}", s.out);
+}
+"#,
+        false,
+    );
+    assert_eq!(printed.trim(), "92");
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: S }\nactions:\n  - name: disc\n    ensures: [{ name: R0, assert: \"out == 92\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec", "--conformance"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+    assert_eq!(prop(&rs[0], "R0")["status"], "BOUNDED_VERIFIED");
+}
+
+/// panic!, assert!, unreachable!, debug_assert!, drop, const, arrays, tuples and debug `*` match the compiled program.
+#[test]
+fn rust_common_constructs_match_the_compiled_program() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+const K: i64 = { let mut x = 3; x *= 7; x };
+#[derive(Default)]
+pub struct S { pub out: i64, pub n: i64, pub m: i64, pub arr: [i64; 3] }
+impl S {
+    pub fn konst(&mut self) { self.out = K; }
+    pub fn mul(&mut self) { self.n = 2; self.out = self.n * 10 + 3; }
+    pub fn swap_tuple(&mut self) { self.n = 1; self.m = 2; (self.n, self.m) = (self.m, self.n); self.out = self.n * 10 + self.m; }
+    pub fn arr_lit(&mut self) { self.arr = [1, 2, 3]; self.out = self.arr[0] * 100 + self.arr[1] * 10 + self.arr[2]; }
+    pub fn boom(&mut self) { panic!("boom"); }
+    pub fn chk(&mut self) { assert!(self.out != 0, "x"); }
+    pub fn unreach(&mut self) { unreachable!(); }
+    pub fn dchk(&mut self) { debug_assert!(self.out != 0); }
+}
+"#;
+    let printed = compiled_rust_out(
+        lib,
+        r#"
+fn main() {
+    let mut s = probe::S::default();
+    s.konst();
+    println!("{}", s.out);
+    let mut s = probe::S::default();
+    s.mul();
+    println!("{}", s.out);
+    let mut s = probe::S::default();
+    s.swap_tuple();
+    println!("{}", s.out);
+    let mut s = probe::S::default();
+    s.arr_lit();
+    println!("{}", s.out);
+    let boom = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { let mut s = probe::S::default(); s.boom(); })).is_err();
+    println!("{boom}");
+}
+"#,
+        false,
+    );
+    let mut lines = printed.lines();
+    assert_eq!(lines.next().unwrap(), "21");
+    assert_eq!(lines.next().unwrap(), "23");
+    assert_eq!(lines.next().unwrap(), "21");
+    assert_eq!(lines.next().unwrap(), "123");
+    assert_eq!(lines.next().unwrap(), "true");
+
+    for (method, want) in [
+        ("konst", 21),
+        ("mul", 23),
+        ("swap_tuple", 21),
+        ("arr_lit", 123),
+    ] {
+        let contract = format!(
+            "version: 1\ntarget: {{ language: rust, package: ., type: S }}\nactions:\n  - name: {method}\n    ensures: [{{ name: R0, assert: \"out == {want}\" }}]\nmodel: {{ max_calls: 1 }}\nchecks: {{ vacuity: false }}\n"
+        );
+        let dir = rust_project(lib, &contract);
+        let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+        assert_eq!(code, 0, "{method} {}", rs[0]);
+        assert_eq!(prop(&rs[0], "R0")["status"], "BOUNDED_VERIFIED", "{method}");
+    }
+    for method in ["boom", "chk", "unreach", "dchk"] {
+        let contract = format!(
+            "version: 1\ntarget: {{ language: rust, package: ., type: S }}\nactions: [{method}]\ninvariants: [{{ name: Stay, assert: \"out == 0\" }}]\nmodel: {{ max_calls: 1 }}\nchecks: {{ vacuity: false }}\n"
+        );
+        let dir = rust_project(lib, &contract);
+        let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+        assert_eq!(code, 1, "{method} {}", rs[0]);
+        assert_eq!(prop(&rs[0], "NoPanic")["status"], "VIOLATED", "{method}");
+    }
+
+    let release_lib = lib;
+    let dir = rust_project(
+        release_lib,
+        "version: 1\ntarget: { language: rust, package: ., type: S }\nactions:\n  - name: dchk\n    ensures: [{ name: R0, assert: \"out == 0\" }]\nmodel: { max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    set_rust_profile(dir.path(), "release");
+    let printed = compiled_rust_out(
+        release_lib,
+        r#"
+fn main() {
+    let mut s = probe::S::default();
+    s.dchk();
+    println!("{}", s.out);
+}
+"#,
+        true,
+    );
+    assert_eq!(printed.trim(), "0");
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec"]);
+    assert_eq!(code, 0, "release dchk {}", rs[0]);
+}
+
+/// `drop` of a mutex guard releases the lock before the next `lock`.
+#[test]
+fn rust_drop_releases_a_mutex_guard() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+use std::sync::Mutex;
+#[derive(Default)]
+pub struct In { pub seen: i64 }
+#[derive(Default)]
+pub struct L { pub st: Mutex<In> }
+impl L {
+    pub fn dropped(&self) { let g = self.st.lock().unwrap(); drop(g); let mut h = self.st.lock().unwrap(); h.seen = 1; }
+}
+"#;
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: L }\nactions: [dropped]\ninvariants: [{ name: Seen, assert: \"seen == 0\" }]\nmodel: { callers: 1, max_calls: 1 }\nchecks: { vacuity: false }\n",
+    );
+    let (code, rs) = json_in(dir.path().into(), &["verify"]);
+    assert_ne!(rs[0]["status"], "UNSUPPORTED", "{}", rs[0]);
+    assert_eq!(
+        prop(&rs[0], "NoDeadlock")["status"],
+        "BOUNDED_VERIFIED",
+        "{}",
+        rs[0]
+    );
+    let _ = code;
+}
+
+/// Diagnostics name the Rust type and a crate-relative path.
+#[test]
+fn rust_diagnostics_hide_compiler_internals() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Default)]
+pub struct S { pub n: i64 }
+impl S {
+    pub fn fl(&mut self) { let x = 1.5f64; self.n = x as i64; }
+}
+"#;
+    let dir = rust_project(
+        lib,
+        "version: 1\ntarget: { language: rust, package: ., type: S }\nactions: [fl]\ninvariants: [{ name: N, assert: \"n == 0\" }]\nchecks: { vacuity: false }\n",
+    );
+    let (_code, out, err) = potoca_in(dir.path().into(), &["check"]);
+    let text = format!("{out}{err}");
+    assert!(
+        text.contains("UNSUPPORTED") || text.contains("unsupported"),
+        "{text}"
+    );
+    assert!(!text.contains("RigidTy"), "{text}");
+    assert!(!text.contains("Ty {"), "{text}");
+    assert!(!text.contains("/tmp/"), "{text}");
 }
