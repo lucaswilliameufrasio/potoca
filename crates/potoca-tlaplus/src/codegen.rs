@@ -55,10 +55,13 @@ bit-precise backends (see ROADMAP.md)"
     NoLengthBound(String),
 }
 
-/// TLC integers are Java `int`s. `-2^31` is excluded because TLA+ writes it
-/// as the negation of a numeral that does not fit.
+/// TLC integers are Java `int`s. A numeral cannot be `2^31`, so TLA+ cannot
+/// write `-2^31`. TLC still holds that value: subtracting 1 from `-2^31+1`
+/// yields `-2147483648`, and subtracting again overflows.
 pub const TLC_INT_MIN: i128 = -(i32::MAX as i128);
 pub const TLC_INT_MAX: i128 = i32::MAX as i128;
+/// The one integer TLC holds that TLA+ cannot write.
+pub const TLC_HELD_MIN: i128 = i32::MIN as i128;
 
 fn check_value(v: &Value, origin: &dyn Fn() -> String) -> Result<(), GenError> {
     match v {
@@ -131,13 +134,19 @@ fn outside_tlc(v: i128) -> bool {
     !(TLC_INT_MIN..=TLC_INT_MAX).contains(&v)
 }
 
+fn unheld_by_tlc(v: i128) -> bool {
+    !(TLC_HELD_MIN..=TLC_INT_MAX).contains(&v)
+}
+
 /// `==` and `!=` against a constant TLC cannot write.
 ///
-/// Every integer TLC evaluates lies in `TLC_INT_MIN..=TLC_INT_MAX`. A constant
-/// outside that interval is unequal to every such integer, so the comparison
-/// folds exactly. The other operand is still checked, and later emitted, so a
-/// value that leaves the range still stops the run. The constant is not folded
-/// when it is used as a value.
+/// TLC holds every integer from `-2^31` to `2^31-1`. TLA+ cannot write
+/// `-2^31`, so `x == -2^31` is `x < -2^31+1` and `x != -2^31` is
+/// `x >= -2^31+1`. A constant outside the held interval is unequal to every
+/// integer TLC can evaluate, so that comparison folds exactly. The other
+/// operand is still checked, and later emitted, so a value that leaves the
+/// range still stops the run. The constant is not folded when it is used as
+/// a value.
 fn check_eq_operands(lhs: &Expr, rhs: &Expr, origin: &dyn Fn() -> String) -> Result<(), GenError> {
     match (int_const(lhs), int_const(rhs)) {
         (Some(a), Some(b)) if outside_tlc(a) || outside_tlc(b) => Ok(()),
@@ -2287,10 +2296,25 @@ impl<'a> Gen<'a> {
             }
             return Some("FALSE".into());
         }
-        let other = if left_out { rhs } else { lhs };
+        let (constant, other) = if left_out {
+            (left?, rhs)
+        } else {
+            (right?, lhs)
+        };
         let x = self.ir_expr(other, regs, ovf, span);
-        // Evaluate the other operand. A represented integer equals itself, and
-        // a value outside TLC's range stops the run instead of wrapping.
+        // `-2^31` is held by TLC and is the only held integer below `-2^31+1`.
+        if constant == TLC_HELD_MIN {
+            return match op {
+                BinOp::Eq => Some(format!("({x} < {})", int_lit(TLC_INT_MIN))),
+                BinOp::Ne => Some(format!("({x} >= {})", int_lit(TLC_INT_MIN))),
+                _ => None,
+            };
+        }
+        if !unheld_by_tlc(constant) {
+            return None;
+        }
+        // Evaluate the other operand. A held integer equals itself, and a
+        // value outside TLC's range stops the run instead of wrapping.
         match op {
             BinOp::Eq => Some(format!("(({x} = {x}) /\\ FALSE)")),
             BinOp::Ne => Some(format!("({x} = {x})")),

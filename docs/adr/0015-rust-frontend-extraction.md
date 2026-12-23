@@ -127,14 +127,26 @@ spans are dropped or `RUSTC_BOOTSTRAP` is used.
   `potoca tools install`).
 - The frontend is outside the Cargo workspace so `cargo build` of Potoca does
   not require nightly.
-- `build.rs` and proc-macro crates execute project code. Extraction refuses
-  them unless `--exec` is set. A crate
-  `rust-toolchain` file and Cargo configuration that names a compiler,
-  wrapper, runner or linker — including `[env] RUSTC_WRAPPER`, linker
-  `rustflags` and `include` — are refused unless `--trust-project-tools`
-  is set. Const evaluation inside `rustc` can run a `const fn`. `env!` and
-  `include_str!` read environment variables and files during type-check
-  (docs/rust-subset.md).
+- `build.rs` is refused even with `--exec`, because extraction does not
+  apply build-script outputs. Proc-macro and dylib crates are refused by
+  the driver and again by the frontend. Repository `rustflags` are parsed
+  and rebuilt from an allow-list (`--cfg`, `-C overflow-checks`,
+  `-C debug-assertions`); any other flag is refused, and no repository
+  string is passed to `rustc`. A crate `rust-toolchain` file and Cargo
+  configuration that names a compiler, wrapper, runner or linker —
+  including `[env] RUSTC_WRAPPER` and `include` — are refused unless
+  `--trust-project-tools` is set. Const evaluation inside `rustc` can run
+  a `const fn`. The compiler source map refuses files outside the copied
+  crate and compile-time reads of non-Rust files (docs/rust-subset.md).
+- `==`, `!=`, `Deref`, `DerefMut`, `Drop`, `Default` and `Mutex::lock`
+  are modelled only when the impl rustc selected is defined in core,
+  alloc or std, or is the derive of exactly that trait and those type
+  arguments. A default trait method such as `PartialEq::ne` is resolved
+  to that same selected impl. The derive check is the compiler's record
+  that a builtin derive produced the impl, not a trait or type name.
+- Named constants, associated constants and promoted references are
+  evaluated by the compiler. The frontend does not recover their values
+  from source text.
 - The frontend emits IR protocol v2. Version 1 modules remain accepted by
   the core. Rust fields use `atomic: false`; procedures leave
   `unordered_reads` empty, because Rust specifies evaluation order.

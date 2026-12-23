@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use potoca_core::process;
@@ -143,6 +143,42 @@ fn crate_root_package(package: &str) -> bool {
     p.is_empty() || p == "."
 }
 
+fn confined_source(root: &Path, rel: &str) -> Result<PathBuf, RustError> {
+    let rel_path = Path::new(rel);
+    if rel_path.is_absolute()
+        || rel_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(RustError::Refused(format!(
+            "harness source path {rel} is outside the temporary copy"
+        )));
+    }
+    let candidate = root.join(rel_path);
+    let root = root
+        .canonicalize()
+        .map_err(|e| RustError::Refused(format!("temporary copy: {e}")))?;
+    let canon = candidate.canonicalize().map_err(|_| {
+        RustError::Refused(format!(
+            "harness source {rel} was not found in the temporary copy"
+        ))
+    })?;
+    if !canon.starts_with(&root) || !canon.is_file() {
+        return Err(RustError::Refused(format!(
+            "harness source path {rel} is outside the temporary copy"
+        )));
+    }
+    Ok(canon)
+}
+
+fn write_replay_bin(dir: &Path, harness_path: &str) -> Result<(), RustError> {
+    let bin_dir = dir.join("src/bin");
+    std::fs::create_dir_all(&bin_dir)?;
+    let body = format!("fn main() {{\n    {harness_path}::potoca_harness::run();\n}}\n");
+    std::fs::write(bin_dir.join("potoca_replay.rs"), body)?;
+    Ok(())
+}
+
 fn module_file(package: &str) -> String {
     if crate_root_package(package) {
         return "src/lib.rs".into();
@@ -232,7 +268,7 @@ fn enum_lit(fty: &Type, v: &Value) -> String {
     }
 }
 
-fn module_helpers(m: &Module) -> Result<String, RustError> {
+fn module_helpers(m: &Module, types: &BTreeMap<String, String>) -> Result<String, RustError> {
     let mut s = String::new();
     for name in used_enums(m) {
         let variants = enum_variants(m, &name);
@@ -241,10 +277,11 @@ fn module_helpers(m: &Module) -> Result<String, RustError> {
                 "replay needs the variants of enum {name}"
             )));
         }
-        let _ = writeln!(s, "fn potoca_to_{name}(v: i64) -> {name} {{");
+        let rust_ty = enum_rust_path(m, types, &name)?;
+        let _ = writeln!(s, "fn potoca_to_{name}(v: i64) -> {rust_ty} {{");
         let _ = writeln!(s, "    match v {{");
         for (variant, discr) in &variants {
-            let _ = writeln!(s, "        {discr} => {name}::{variant},");
+            let _ = writeln!(s, "        {discr} => {rust_ty}::{variant},");
         }
         let _ = writeln!(
             s,
@@ -252,10 +289,10 @@ fn module_helpers(m: &Module) -> Result<String, RustError> {
         );
         let _ = writeln!(s, "    }}");
         let _ = writeln!(s, "}}\n");
-        let _ = writeln!(s, "fn potoca_from_{name}(v: &{name}) -> i64 {{");
+        let _ = writeln!(s, "fn potoca_from_{name}(v: &{rust_ty}) -> i64 {{");
         let _ = writeln!(s, "    match v {{");
         for (variant, discr) in &variants {
-            let _ = writeln!(s, "        {name}::{variant} => {discr},");
+            let _ = writeln!(s, "        {rust_ty}::{variant} => {discr},");
         }
         let _ = writeln!(s, "    }}");
         let _ = writeln!(s, "}}\n");
@@ -390,33 +427,58 @@ fn declared_ty<'a>(types: &'a BTreeMap<String, String>, key: &str) -> Result<&'a
     })
 }
 
-fn rust_field_ty(ty: &Type) -> String {
-    match ty {
-        Type::Bool => "bool".into(),
-        Type::Int {
-            name: Some(name), ..
-        } => name.clone(),
-        Type::Int {
-            bits, signed: true, ..
-        } => format!("i{bits}"),
-        Type::Int { bits, .. } => format!("u{bits}"),
-        Type::Array { len, elem } => format!("[{}; {len}]", rust_field_ty(elem)),
-        _ => "i64".into(),
-    }
+/// The harness type is the compiler spelling recorded at extraction.
+/// Enums use that spelling too, because the IR name is only an identifier
+/// and two enums can share a short name.
+fn harness_ty(
+    types: &BTreeMap<String, String>,
+    key: &str,
+    _ty: &Type,
+) -> Result<String, RustError> {
+    Ok(declared_ty(types, key)?.to_string())
 }
 
-/// The harness type is the compiler spelling. Enums keep the IR name, which
-/// is the type the generated constructors already use.
-fn harness_ty(types: &BTreeMap<String, String>, key: &str, ty: &Type) -> Result<String, RustError> {
-    if enum_name(ty).is_some() {
-        return Ok(rust_field_ty(ty));
+fn enum_rust_path(
+    m: &Module,
+    types: &BTreeMap<String, String>,
+    name: &str,
+) -> Result<String, RustError> {
+    for field in &m.state.fields {
+        if let FieldKind::Data { ty } = &field.kind
+            && enum_name(ty) == Some(name)
+        {
+            return Ok(declared_ty(types, &format!("field.{}", field.name))?.to_string());
+        }
+        if let FieldKind::Data {
+            ty: Type::Array { elem, .. },
+        } = &field.kind
+            && enum_name(elem) == Some(name)
+        {
+            let declared = declared_ty(types, &format!("field.{}", field.name))?;
+            if let Some(inner) = declared
+                .strip_prefix('[')
+                .and_then(|s| s.split_once(';'))
+                .map(|(elem, _)| elem.trim().to_string())
+            {
+                return Ok(inner);
+            }
+        }
     }
-    if let Type::Array { elem, .. } = ty
-        && enum_name(elem).is_some()
-    {
-        return Ok(rust_field_ty(ty));
+    for proc in &m.procedures {
+        for (i, param) in proc.params.iter().enumerate() {
+            if enum_name(&param.ty) == Some(name) {
+                return Ok(declared_ty(types, &format!("param.{}.{i}", proc.name))?.to_string());
+            }
+        }
+        for result in &proc.results {
+            if enum_name(result) == Some(name) {
+                return Ok(declared_ty(types, &format!("result.{}", proc.name))?.to_string());
+            }
+        }
     }
-    Ok(declared_ty(types, key)?.to_string())
+    Err(RustError::Refused(format!(
+        "replay needs the declared Rust type of enum {name}, and extraction did not record it"
+    )))
 }
 
 fn inject_helpers(
@@ -550,9 +612,8 @@ fn generate_test(
     let ty = &m.state.name;
     let _ = crate_name;
     let _ = writeln!(s, "\n// Code generated by potoca; DO NOT EDIT.");
-    let _ = writeln!(s, "#[cfg(test)]");
     let _ = writeln!(s, "#[allow(warnings)]");
-    let _ = writeln!(s, "mod potoca_harness {{");
+    let _ = writeln!(s, "pub mod potoca_harness {{");
     let _ = writeln!(s, "    use super::{ty};");
     let _ = writeln!(s, "    use std::collections::BTreeMap;");
     let _ = writeln!(s, "    use std::io::Write;\n");
@@ -637,8 +698,7 @@ fn potoca_state_json(m: &BTreeMap<String, String>) -> String {
 
 "#,
     );
-    let _ = writeln!(s, "#[test]");
-    let _ = writeln!(s, "fn potoca_harness() {{");
+    let _ = writeln!(s, "pub fn run() {{");
     let _ = writeln!(
         s,
         "    let mut out = std::fs::File::create(std::env::var(\"POTOCA_HARNESS_OUT\").unwrap()).unwrap();"
@@ -759,16 +819,12 @@ pub fn run(
     let before = crate_fingerprint(crate_dir)?;
     let tmp = tempfile::tempdir()?;
     copy_crate(crate_dir, tmp.path())?;
-    let recorded = tmp.path().join(&m.state.span.file);
-    let path = if recorded.is_file() {
-        recorded
-    } else {
-        tmp.path().join(module_file(&m.package))
-    };
+    let path = confined_source(tmp.path(), &m.state.span.file)
+        .or_else(|_| confined_source(tmp.path(), &module_file(&m.package)))?;
     let src = std::fs::read_to_string(&path)?;
     let types = declared_types(m)?;
     let mut injected = inject_helpers(&src, m, &layout, &types)?;
-    injected.push_str(&module_helpers(m)?);
+    injected.push_str(&module_helpers(m, &types)?);
     let (crate_name, _) = crate_identity(crate_dir)?;
     injected.push_str(&generate_test(
         m,
@@ -789,11 +845,18 @@ pub fn run(
         test_name.push_str("::");
     }
     test_name.push_str("potoca_harness::potoca_harness");
-    cmd.args(["test", "--offline", "--lib"]);
+    let _ = test_name;
+    let mut harness_path = crate_name.clone();
+    let module = rust_mod_path(&m.package);
+    if !module.is_empty() {
+        harness_path.push_str("::");
+        harness_path.push_str(&module);
+    }
+    write_replay_bin(tmp.path(), &harness_path)?;
+    cmd.args(["run", "--offline", "--quiet", "--bin", "potoca_replay"]);
     if profile == "release" {
         cmd.arg("--release");
     }
-    cmd.args(["--", "--exact", &test_name]);
     let manifest = std::fs::read_to_string(crate_dir.join("Cargo.toml"))?;
     let table: toml::Table =
         toml::from_str(&manifest).map_err(|e| RustError::Refused(format!("Cargo.toml: {e}")))?;
@@ -801,11 +864,13 @@ pub fn run(
     let profile_key = if profile == "release" {
         "RELEASE"
     } else {
-        "TEST"
+        "DEV"
     };
+    let rustflags = crate::flags::resolved_rustflags(crate_dir)?;
     cmd.env("POTOCA_HARNESS_OUT", &out_file)
         .env("CARGO_TARGET_DIR", tmp.path().join("target"))
         .env("CARGO_TERM_COLOR", "never")
+        .env("CARGO_ENCODED_RUSTFLAGS", crate::flags::encoded(&rustflags))
         .env(
             format!("CARGO_PROFILE_{profile_key}_OVERFLOW_CHECKS"),
             if overflow { "true" } else { "false" },

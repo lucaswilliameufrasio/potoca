@@ -9,8 +9,10 @@ extern crate rustc_interface;
 extern crate rustc_middle;
 extern crate rustc_public;
 extern crate rustc_session;
+extern crate rustc_span;
 
 mod extract;
+mod flags;
 
 use std::env;
 use std::path::PathBuf;
@@ -27,19 +29,26 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    let req = match parse_args(&args) {
+    let mut req = match parse_args(&args) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(2);
         }
     };
+    if let Err(e) = apply_crate_inputs(&mut req) {
+        eprintln!("{e}");
+        return ExitCode::from(2);
+    }
     let rustc_args = rustc_args_for(&req);
     let mut module_json = None;
     let mut extract_err = None;
-    let result = rustc_public::run!(&rustc_args, || {
-        match extract_module(&req) {
-            Ok(m) => module_json = Some(m),
+    let result = rustc_public::run_with_tcx!(&rustc_args, |tcx| {
+        match extract::compiler_inputs(tcx, &req.dir) {
+            Ok(files) => match extract_module(&req, tcx, &rustc_args, &files) {
+                Ok(m) => module_json = Some(m),
+                Err(e) => extract_err = Some(e),
+            },
             Err(e) => extract_err = Some(e),
         }
         std::ops::ControlFlow::<(), ()>::Continue(())
@@ -159,6 +168,49 @@ fn parse_args(args: &[String]) -> Result<ExtractRequest, String> {
     })
 }
 
+fn apply_crate_inputs(req: &mut ExtractRequest) -> Result<(), String> {
+    let inputs = flags::crate_inputs(&req.dir)?;
+    if req.crate_name != inputs.crate_name {
+        return Err(format!(
+            "crate name {} does not match Cargo.toml",
+            req.crate_name
+        ));
+    }
+    if inputs.edition.is_empty() {
+        if !flags::known_edition(&req.edition) {
+            return Err(format!("edition {} is not accepted", req.edition));
+        }
+    } else if req.edition != inputs.edition {
+        return Err(format!("edition {} does not match Cargo.toml", req.edition));
+    }
+    if req.crate_root != inputs.crate_root {
+        return Err(format!(
+            "library root {} does not match Cargo.toml",
+            req.crate_root
+        ));
+    }
+    if req.features != inputs.features {
+        return Err("features do not match the default features in Cargo.toml".into());
+    }
+    let rebuilt = flags::rebuild(&req.rustflags)?;
+    if rebuilt != inputs.rustflags && !inputs.rustflags.is_empty() {
+        // Parent Cargo configuration is resolved before the crate is copied.
+        // The copy may omit those files, so the rebuilt caller flags are kept
+        // only when the copy itself declares none.
+        if req.dir.join(".cargo/config.toml").is_file() || req.dir.join(".cargo/config").is_file() {
+            return Err("rustflags do not match the crate Cargo configuration".into());
+        }
+    }
+    req.rustflags = rebuilt;
+    req.crate_name = inputs.crate_name;
+    req.crate_root = inputs.crate_root;
+    req.features = inputs.features;
+    if !inputs.edition.is_empty() {
+        req.edition = inputs.edition;
+    }
+    Ok(())
+}
+
 fn rustc_args_for(req: &ExtractRequest) -> Vec<String> {
     let sysroot = env::var("POTOCA_RUST_SYSROOT").unwrap_or_default();
     let overflow = if req.overflow_checks {
@@ -171,8 +223,15 @@ fn rustc_args_for(req: &ExtractRequest) -> Vec<String> {
     } else {
         "debug-assertions=off"
     };
-    let mut args = vec![
-        "rustc".into(),
+    let mut args = vec!["rustc".into()];
+    // Repository flags are rebuilt and placed before Potoca's own flags, so
+    // the profile overflow and debug settings win.
+    let mut i = 0;
+    while i < req.rustflags.len() {
+        args.push(req.rustflags[i].clone());
+        i += 1;
+    }
+    args.extend([
         "--crate-name".into(),
         req.crate_name.clone(),
         "--edition".into(),
@@ -186,13 +245,10 @@ fn rustc_args_for(req: &ExtractRequest) -> Vec<String> {
         debug_assertions.into(),
         "--out-dir".into(),
         req.dir.join("target/potoca-extract").display().to_string(),
-    ];
+    ]);
     for feature in &req.features {
         args.push("--cfg".into());
         args.push(format!("feature=\"{feature}\""));
-    }
-    for flag in &req.rustflags {
-        args.push(flag.clone());
     }
     if !sysroot.is_empty() {
         args.insert(1, sysroot);

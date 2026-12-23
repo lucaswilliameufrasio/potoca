@@ -2,8 +2,9 @@
 //! the compiled crate in a temporary copy for replay and conformance.
 //!
 //! Nothing here writes into the analysed repository. Extraction type-checks a
-//! copy of the crate. `build.rs` and proc-macro crates execute project code
-//! during that compile, so they are refused unless `--exec` is set.
+//! copy of the crate. `build.rs`, proc-macro crates and dylib crates are
+//! refused: their outputs are not applied, and a proc-macro would execute
+//! project code.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,6 +12,7 @@ use std::time::Duration;
 use potoca_core::process;
 use potoca_ir::Module;
 
+pub mod flags;
 pub mod harness;
 
 /// Nightly that `frontends/rust/rust-toolchain.toml` pins.
@@ -134,6 +136,13 @@ fn frontend_command(binary: &Path, sysroot: &Path) -> std::process::Command {
         .env("LD_LIBRARY_PATH", &lib)
         .env("DYLD_LIBRARY_PATH", &lib)
         .env("DYLD_FALLBACK_LIBRARY_PATH", &lib);
+    // The frontend resolves the same Cargo home the driver resolved. HOME is
+    // not on the process allow-list, so the default ~/.cargo is named here.
+    if std::env::var_os("CARGO_HOME").is_none()
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        cmd.env("CARGO_HOME", PathBuf::from(home).join(".cargo"));
+    }
     cmd
 }
 
@@ -282,9 +291,9 @@ impl Frontend {
         if !cargo.features.is_empty() {
             cmd.arg("--features").arg(cargo.features.join(","));
         }
-        let rustflags = cargo_rustflags(dir)?;
+        let rustflags = flags::resolved_rustflags(dir)?;
         if !rustflags.is_empty() {
-            cmd.arg("--rustflags").arg(rustflags.join("\u{1f}"));
+            cmd.arg("--rustflags").arg(flags::encoded(&rustflags));
         }
         if !methods.is_empty() {
             cmd.arg("--methods").arg(methods.join(","));
@@ -331,32 +340,65 @@ pub fn gate_execution(
             )));
         }
     }
-    if allow_exec {
-        return Ok(());
-    }
+    flags::resolved_rustflags(dir)?;
     if dir.join("build.rs").is_file() {
         return Err(RustError::Refused(
-            "this crate has a build.rs, which executes project code during extraction; pass --exec"
-                .into(),
+            "this crate has a build.rs; extraction does not apply build-script outputs".into(),
         ));
     }
     let manifest = std::fs::read_to_string(dir.join("Cargo.toml"))?;
     if let Some(path) = custom_build_script(&manifest) {
         return Err(RustError::Refused(format!(
-            "this crate sets package.build = {path}, which executes project code when Cargo builds it; pass --exec"
+            "this crate sets package.build = {path}; extraction does not apply build-script outputs"
         )));
     }
-    if manifest.contains("proc-macro") || manifest.contains("proc_macro") {
+    if declares_proc_macro_or_dylib(&manifest)? {
         return Err(RustError::Refused(
-            "this crate declares a proc-macro, which executes project code during extraction; pass --exec".into(),
+            "this crate declares a proc-macro or dylib crate type, which is not extracted".into(),
         ));
     }
-    if has_dependencies(&manifest) {
+    if !allow_exec && has_dependencies(&manifest) {
         return Err(RustError::Refused(
             "V0.2 extracts a crate with an empty [dependencies] table; a dependency graph can pull proc-macros that execute project code".into(),
         ));
     }
     Ok(())
+}
+
+fn declares_proc_macro_or_dylib(manifest: &str) -> Result<bool, RustError> {
+    let value: toml::Table =
+        toml::from_str(manifest).map_err(|e| RustError::Refused(format!("Cargo.toml: {e}")))?;
+    let Some(lib) = value.get("lib").and_then(|l| l.as_table()) else {
+        return Ok(false);
+    };
+    if lib.get("proc-macro").and_then(|v| v.as_bool()) == Some(true) {
+        return Ok(true);
+    }
+    let Some(types) = lib.get("crate-type") else {
+        return Ok(false);
+    };
+    let mut found = Vec::new();
+    match types {
+        toml::Value::String(s) => found.push(s.as_str()),
+        toml::Value::Array(items) => {
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return Err(RustError::Refused(
+                        "Cargo.toml lib.crate-type must be strings".into(),
+                    ));
+                };
+                found.push(s);
+            }
+        }
+        _ => {
+            return Err(RustError::Refused(
+                "Cargo.toml lib.crate-type must be a string or an array of strings".into(),
+            ));
+        }
+    }
+    Ok(found
+        .iter()
+        .any(|kind| *kind == "proc-macro" || *kind == "dylib"))
 }
 
 fn cargo_config_program(dir: &Path) -> Result<Option<String>, RustError> {
@@ -403,9 +445,6 @@ fn find_program_key(value: &toml::Value) -> Option<String> {
                 {
                     return Some(key.clone());
                 }
-                if key == "rustflags" && rustflags_name_linker(child) {
-                    return Some("linker".into());
-                }
                 if let Some(found) = find_program_key(child) {
                     return Some(found);
                 }
@@ -415,82 +454,6 @@ fn find_program_key(value: &toml::Value) -> Option<String> {
         toml::Value::Array(items) => items.iter().find_map(find_program_key),
         _ => None,
     }
-}
-
-fn rustflags_name_linker(value: &toml::Value) -> bool {
-    match value {
-        toml::Value::String(s) => s.contains("linker") || s.starts_with('@'),
-        toml::Value::Array(items) => items.iter().any(rustflags_name_linker),
-        _ => false,
-    }
-}
-
-/// Rustflags Cargo would pass to rustc, with `@file` expanded.
-pub(crate) fn cargo_rustflags(dir: &Path) -> Result<Vec<String>, RustError> {
-    let mut dirs = Vec::new();
-    let mut cur = dir.to_path_buf();
-    loop {
-        dirs.push(cur.clone());
-        if !cur.pop() {
-            break;
-        }
-    }
-    dirs.reverse();
-    let mut flags = Vec::new();
-    for dir in dirs {
-        let config = dir.join(".cargo/config.toml");
-        if config.is_file() {
-            let text = std::fs::read_to_string(&config)?;
-            let v: toml::Table = toml::from_str(&text)
-                .map_err(|e| RustError::Refused(format!("{}: {e}", config.display())))?;
-            if let Some(value) = v.get("build").and_then(|b| b.get("rustflags")) {
-                collect_rustflags(value, &dir, &mut flags)?;
-            }
-        }
-    }
-    Ok(flags)
-}
-
-fn collect_rustflags(
-    value: &toml::Value,
-    dir: &Path,
-    out: &mut Vec<String>,
-) -> Result<(), RustError> {
-    match value {
-        toml::Value::String(s) => {
-            for part in s.split_whitespace() {
-                push_rustflag(part, dir, out)?;
-            }
-            Ok(())
-        }
-        toml::Value::Array(items) => {
-            for item in items {
-                let Some(s) = item.as_str() else {
-                    return Err(RustError::Refused("Cargo rustflags must be strings".into()));
-                };
-                push_rustflag(s, dir, out)?;
-            }
-            Ok(())
-        }
-        _ => Err(RustError::Refused(
-            "Cargo rustflags must be a string or an array of strings".into(),
-        )),
-    }
-}
-
-fn push_rustflag(flag: &str, dir: &Path, out: &mut Vec<String>) -> Result<(), RustError> {
-    if let Some(name) = flag.strip_prefix('@') {
-        let path = dir.join(name);
-        let text = std::fs::read_to_string(&path).map_err(|e| {
-            RustError::Refused(format!("rustflags response file {}: {e}", path.display()))
-        })?;
-        for part in text.split_whitespace() {
-            push_rustflag(part, dir, out)?;
-        }
-        return Ok(());
-    }
-    out.push(flag.to_string());
-    Ok(())
 }
 
 fn custom_build_script(manifest: &str) -> Option<String> {
@@ -724,21 +687,22 @@ pub(crate) fn resolve_profile_flags(
     manifest: &toml::Table,
     profile: &str,
 ) -> Result<(bool, bool), RustError> {
-    let (base, inherit) = if profile == "release" {
-        ("release", None)
+    let base = if profile == "release" {
+        "release"
     } else {
-        ("test", Some("dev"))
+        "dev"
     };
     let mut overflow = profile != "release";
     let mut debug = profile != "release";
-    if let Some(root) = workspace_manifest(dir)? {
-        if let Some(parent) = inherit {
-            apply_profile_table(&root, parent, &mut overflow, &mut debug)?;
-        }
-        apply_profile_table(&root, base, &mut overflow, &mut debug)?;
+    // Cargo reads profiles from the workspace root. A crate that declares
+    // `[workspace]` is its own root. A member's own profile table is ignored.
+    if manifest.get("workspace").is_some() {
+        apply_profile_table(manifest, base, &mut overflow, &mut debug)?;
+        return Ok((overflow, debug));
     }
-    if let Some(parent) = inherit {
-        apply_profile_table(manifest, parent, &mut overflow, &mut debug)?;
+    if let Some(root) = workspace_manifest(dir)? {
+        apply_profile_table(&root, base, &mut overflow, &mut debug)?;
+        return Ok((overflow, debug));
     }
     apply_profile_table(manifest, base, &mut overflow, &mut debug)?;
     Ok((overflow, debug))
@@ -873,6 +837,8 @@ fn collect_crate_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result
         } else if p.extension().and_then(|x| x.to_str()) == Some("rs")
             || name == "Cargo.toml"
             || name == "Cargo.lock"
+            || name == "config"
+            || name == "config.toml"
         {
             out.push(
                 p.strip_prefix(root)
@@ -926,7 +892,8 @@ mod tests {
         std::fs::write(dir.path().join("build.rs"), "fn main() {}\n").unwrap();
         let err = gate_execution(dir.path(), false, false).unwrap_err();
         assert!(err.to_string().contains("build.rs"));
-        gate_execution(dir.path(), true, false).unwrap();
+        let err = gate_execution(dir.path(), true, false).unwrap_err();
+        assert!(err.to_string().contains("build.rs"));
     }
 
     fn empty_crate() -> tempfile::TempDir {
@@ -979,17 +946,27 @@ mod tests {
     fn refuses_cargo_inputs_the_docs_say_are_refused() {
         let trusted: &[(&str, &str)] = &[
             ("RUSTC_WRAPPER", "[env]\nRUSTC_WRAPPER = \"./wrap\"\n"),
-            ("linker", "[build]\nrustflags = [\"-Clinker=./ld\"]\n"),
             ("include", "include = [\"other.toml\"]\n"),
         ];
         for (key, body) in trusted {
             let dir = empty_crate();
             std::fs::create_dir(dir.path().join(".cargo")).unwrap();
             std::fs::write(dir.path().join(".cargo/config.toml"), body).unwrap();
+            std::fs::write(dir.path().join(".cargo/other.toml"), "").unwrap();
             let err = gate_execution(dir.path(), true, false).unwrap_err();
             assert!(err.to_string().contains(key), "{key}: {err}");
             gate_execution(dir.path(), true, true).unwrap();
         }
+
+        let dir = empty_crate();
+        std::fs::create_dir(dir.path().join(".cargo")).unwrap();
+        std::fs::write(
+            dir.path().join(".cargo/config.toml"),
+            "[build]\nrustflags = [\"-Clinker=./ld\"]\n",
+        )
+        .unwrap();
+        let err = gate_execution(dir.path(), true, true).unwrap_err();
+        assert!(err.to_string().contains("allow-list"), "{err}");
 
         let dir = empty_crate();
         std::fs::write(
@@ -999,7 +976,8 @@ mod tests {
         .unwrap();
         let err = gate_execution(dir.path(), false, true).unwrap_err();
         assert!(err.to_string().contains("build"), "{err}");
-        gate_execution(dir.path(), true, true).unwrap();
+        let err = gate_execution(dir.path(), true, true).unwrap_err();
+        assert!(err.to_string().contains("build"), "{err}");
 
         let dir = empty_crate();
         std::fs::write(
@@ -1010,6 +988,42 @@ mod tests {
         let err = gate_execution(dir.path(), false, true).unwrap_err();
         assert!(err.to_string().contains("dependencies"), "{err}");
         gate_execution(dir.path(), true, true).unwrap();
+    }
+
+    #[test]
+    fn rebuilds_only_allow_listed_rustflags() {
+        let rebuilt = flags::rebuild(&[
+            "--cfg".into(),
+            "fast".into(),
+            "-C".into(),
+            "overflow-checks=yes".into(),
+        ])
+        .unwrap();
+        assert_eq!(rebuilt, vec!["--cfg", "fast", "-C", "overflow-checks=on"]);
+        let err = flags::rebuild(&["--extern".into(), "evil=lib.so".into()]).unwrap_err();
+        assert!(err.to_string().contains("allow-list"), "{err}");
+    }
+
+    #[test]
+    fn included_rustflags_are_rebuilt() {
+        let dir = empty_crate();
+        std::fs::create_dir(dir.path().join(".cargo")).unwrap();
+        std::fs::write(
+            dir.path().join(".cargo/config.toml"),
+            "include = [\"extra.toml\"]\n[build]\nrustflags = [\"--cfg\", \"local\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(".cargo/extra.toml"),
+            "[build]\nrustflags = [\"--cfg\", \"included\"]\n",
+        )
+        .unwrap();
+        let flags = flags::resolved_rustflags(dir.path()).unwrap();
+        assert_eq!(
+            flags,
+            vec!["--cfg", "included", "--cfg", "local"],
+            "{flags:?}"
+        );
     }
 
     #[test]

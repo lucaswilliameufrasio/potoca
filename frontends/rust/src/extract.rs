@@ -8,6 +8,7 @@ use potoca_ir::{
     Module, PROTOCOL_VERSION, Param, Place as IrPlace, Procedure, Register, Severity, Span,
     StateType, Target, Terminator, Type, UnOp, Value,
 };
+use rustc_middle::ty::TyCtxt;
 use rustc_public::mir::alloc::GlobalAlloc;
 use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{
@@ -16,13 +17,12 @@ use rustc_public::mir::{
     UnOp as MirUnOp,
 };
 use rustc_public::target::MachineInfo;
+use rustc_public::ty::GenericArgs;
 use rustc_public::ty::{
-    AdtDef, AdtKind, Allocation, ConstantKind, FnDef, IntTy, RigidTy, Span as MirSpan, Ty,
-    TyConstKind, UintTy, UnevaluatedConst, VariantIdx,
+    AdtDef, AdtKind, Allocation, ConstantKind, FnDef, ImplDef, IntTy, MirConst, RigidTy,
+    Span as MirSpan, Ty, TyConstKind, UintTy, VariantIdx,
 };
-use rustc_public::{
-    CrateDef, CrateDefType, ItemKind, all_local_items, all_trait_impls, local_crate,
-};
+use rustc_public::{CrateDef, CrateDefType, local_crate};
 
 pub struct ExtractRequest {
     pub dir: PathBuf,
@@ -39,7 +39,21 @@ pub struct ExtractRequest {
     pub debug_assertions: bool,
 }
 
-pub fn extract_module(req: &ExtractRequest) -> Result<Module, String> {
+pub fn extract_module(
+    req: &ExtractRequest,
+    tcx: TyCtxt<'_>,
+    rustc_args: &[String],
+    sources: &[PathBuf],
+) -> Result<Module, String> {
+    extract_module_inner(req, tcx, rustc_args, sources)
+}
+
+fn extract_module_inner(
+    req: &ExtractRequest,
+    tcx: TyCtxt<'_>,
+    rustc_args: &[String],
+    sources: &[PathBuf],
+) -> Result<Module, String> {
     let mut diags = Vec::new();
     let type_def = find_type(&req.module, &req.type_name)?;
     if type_def.kind() != AdtKind::Struct {
@@ -48,12 +62,13 @@ pub fn extract_module(req: &ExtractRequest) -> Result<Module, String> {
 
     let mut constants = Vec::new();
     let mut errors = Vec::new();
-    let (fields, flatten) = state_fields(type_def, &req.dir, &mut diags)?;
+    let (fields, flatten) = state_fields(tcx, type_def, &req.dir, &mut diags)?;
     let field_enums = field_enum_defs(type_def);
     for def in &field_enums {
-        note_hand_written_default(*def, &req.dir, &mut diags);
+        note_hand_written_default(tcx, *def, &req.dir, &mut diags);
     }
     collect_enums_and_errors_in(
+        tcx,
         &req.dir,
         &field_enums,
         &mut constants,
@@ -105,6 +120,7 @@ pub fn extract_module(req: &ExtractRequest) -> Result<Module, String> {
                 Some(item) => {
                     let proc = translate_method(
                         req,
+                        tcx,
                         name,
                         item,
                         type_def,
@@ -140,7 +156,7 @@ pub fn extract_module(req: &ExtractRequest) -> Result<Module, String> {
         package: req.module.clone(),
         package_name: req.crate_name.clone(),
         package_dir: ".".into(),
-        source_hash: source_hash(&req.dir)?,
+        source_hash: source_hash(rustc_args, sources, &req.dir)?,
         state: StateType {
             name: req.type_name.clone(),
             fields,
@@ -167,6 +183,7 @@ struct Flatten {
 }
 
 fn state_fields(
+    tcx: TyCtxt<'_>,
     def: AdtDef,
     dir: &Path,
     diags: &mut Vec<Diagnostic>,
@@ -182,9 +199,9 @@ fn state_fields(
         data: BTreeMap::new(),
         outer: BTreeMap::new(),
         inner_name: None,
-        custom_drop: has_drop_impl(def),
+        custom_drop: has_drop_impl(tcx, def),
     };
-    note_hand_written_default(def, dir, diags);
+    note_hand_written_default(tcx, def, dir, diags);
     let raw = variant.fields();
     let mut mutex_inner: Option<(usize, AdtDef, String)> = None;
     for (i, f) in raw.iter().enumerate() {
@@ -214,10 +231,10 @@ fn state_fields(
                 ));
                 continue;
             }
-            if has_drop_impl(inner) {
+            if has_drop_impl(tcx, inner) {
                 flatten.custom_drop = true;
             }
-            note_hand_written_default(inner, dir, diags);
+            note_hand_written_default(tcx, inner, dir, diags);
             mutex_inner = Some((i, inner, f.name.clone()));
         }
     }
@@ -327,8 +344,10 @@ struct ErrorTable<'a> {
     owners: &'a mut BTreeMap<String, String>,
 }
 
-fn translate_method(
+#[allow(clippy::too_many_arguments)]
+fn translate_method<'tcx>(
     req: &ExtractRequest,
+    tcx: TyCtxt<'tcx>,
     name: &str,
     item: FnDef,
     type_def: AdtDef,
@@ -398,6 +417,7 @@ fn translate_method(
     };
     match Translator::new(
         req,
+        tcx,
         name,
         &body,
         type_def,
@@ -420,8 +440,9 @@ fn translate_method(
     }
 }
 
-struct Translator<'a> {
+struct Translator<'a, 'tcx> {
     req: &'a ExtractRequest,
+    tcx: TyCtxt<'tcx>,
     name: &'a str,
     body: &'a Body,
     type_def: AdtDef,
@@ -435,6 +456,7 @@ struct Translator<'a> {
     alias_writes: HashMap<MirLocal, u32>,
     ambiguous_aliases: HashSet<MirLocal>,
     const_refs: HashMap<MirLocal, Expr>,
+    ambiguous_const_refs: HashSet<MirLocal>,
     panic_msgs: HashMap<MirLocal, String>,
     next_reg: u32,
     synth: u32,
@@ -453,9 +475,11 @@ enum Alias {
     RefLocal(MirLocal),
 }
 
-impl<'a> Translator<'a> {
+impl<'a, 'tcx> Translator<'a, 'tcx> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         req: &'a ExtractRequest,
+        tcx: TyCtxt<'tcx>,
         name: &'a str,
         body: &'a Body,
         type_def: AdtDef,
@@ -465,6 +489,7 @@ impl<'a> Translator<'a> {
     ) -> Self {
         Translator {
             req,
+            tcx,
             name,
             body,
             type_def,
@@ -478,6 +503,7 @@ impl<'a> Translator<'a> {
             alias_writes: HashMap::new(),
             ambiguous_aliases: HashSet::new(),
             const_refs: HashMap::new(),
+            ambiguous_const_refs: HashSet::new(),
             panic_msgs: HashMap::new(),
             next_reg: 0,
             synth: 1_000_000,
@@ -1036,7 +1062,7 @@ impl<'a> Translator<'a> {
                     return Err("drop of a projected place is not supported".into());
                 } else if is_mutex_guard(self.body.locals()[place.local].ty) {
                     return Err("drop of a mutex guard without a modelled lock".into());
-                } else if needs_user_drop(self.body.locals()[place.local].ty) {
+                } else if needs_user_drop(self.tcx, self.body.locals()[place.local].ty) {
                     return Err(
                         "a user Drop implementation is not modelled on a local or mem::drop".into(),
                     );
@@ -1110,6 +1136,11 @@ impl<'a> Translator<'a> {
         let def = callee_def(func)?;
         let name = def.name();
         if is_std_mutex_lock(def) {
+            if !selected_impl_is_std(self.tcx, func)? {
+                return Err(
+                    "Mutex::lock is modelled only for the standard library implementation".into(),
+                );
+            }
             let mutex = self.mutex_from_arg(args)?;
             instrs.push(Instr {
                 kind: InstrKind::Lock {
@@ -1136,6 +1167,12 @@ impl<'a> Translator<'a> {
             return Err("Result::unwrap is only modelled on Mutex::lock".into());
         }
         if is_std_deref(def) {
+            if !selected_impl_is_modelled(self.tcx, func)? {
+                return Err(
+                    "Deref is modelled only for the standard library implementation or a derive of that trait"
+                        .into(),
+                );
+            }
             if let Some(arg) = args.first()
                 && let Some(p) = operand_place(arg)
             {
@@ -1162,8 +1199,8 @@ impl<'a> Translator<'a> {
             if args.len() != 2 {
                 return Err("PartialEq call with unexpected arity".into());
             }
-            let compared = operand_peeled_ty(self.body.locals(), &args[0])?;
-            if !partial_eq_is_derived(compared, &self.req.dir) {
+            if !selected_impl_is_modelled(self.tcx, func)? {
+                let compared = operand_peeled_ty(self.body.locals(), &args[0])?;
                 return Err(format!(
                     "PartialEq for {} is not the derived implementation; == and != are modelled only for derived PartialEq",
                     ty_text(compared)
@@ -1226,10 +1263,25 @@ impl<'a> Translator<'a> {
             return Ok(());
         }
         if is_std_drop(def) {
+            if !selected_item_is_std(func)? {
+                return Err("drop is modelled only for the standard library function".into());
+            }
             if let Some(arg) = args.first()
                 && let Some(p) = operand_place(arg)
             {
                 self.reject_ambiguous(p.local)?;
+                if !p.projection.is_empty() {
+                    let ty = arg
+                        .ty(self.body.locals())
+                        .map_err(|e| format!("operand type: {e}"))?;
+                    if needs_user_drop(self.tcx, ty) {
+                        return Err(
+                            "a user Drop implementation is not modelled on a local or mem::drop"
+                                .into(),
+                        );
+                    }
+                    return Ok(());
+                }
                 if let Some(Alias::Guard(mutex)) = self.aliases.get(&p.local).cloned() {
                     instrs.push(Instr {
                         kind: InstrKind::Unlock { mutex },
@@ -1244,7 +1296,7 @@ impl<'a> Translator<'a> {
                 let ty = arg
                     .ty(self.body.locals())
                     .map_err(|e| format!("operand type: {e}"))?;
-                if needs_user_drop(ty) {
+                if needs_user_drop(self.tcx, ty) {
                     return Err(
                         "a user Drop implementation is not modelled on a local or mem::drop".into(),
                     );
@@ -1707,7 +1759,7 @@ impl<'a> Translator<'a> {
                         });
                     }
                     let discr = discr_of(*def, *variant)?;
-                    let name = short_name(&def.name());
+                    let name = enum_ir_name(*def);
                     return Ok(Expr::Const {
                         value: Value::Int(discr),
                         ty: Type::Int {
@@ -1800,6 +1852,13 @@ impl<'a> Translator<'a> {
                 return Ok(());
             }
             if is_ref_ty(lty) {
+                if self
+                    .const_refs
+                    .get(&place.local)
+                    .is_some_and(|prev| prev != &value)
+                {
+                    self.ambiguous_const_refs.insert(place.local);
+                }
                 self.const_refs.insert(place.local, value);
                 return Ok(());
             }
@@ -1949,6 +2008,12 @@ impl<'a> Translator<'a> {
             return Ok(Expr::Reg { id: dst });
         }
         if place.projection.is_empty() {
+            if self.ambiguous_const_refs.contains(&place.local) {
+                return Err("a reference assigned on more than one path is not modelled".into());
+            }
+            if let Some(c) = self.const_refs.get(&place.local).cloned() {
+                return Ok(c);
+            }
             let lty = self.body.locals()[place.local].ty;
             let ty = if is_result_unit(lty) {
                 Type::Error
@@ -2021,6 +2086,9 @@ impl<'a> Translator<'a> {
                         }
                         _ => {}
                     }
+                }
+                if p.projection.is_empty() && self.ambiguous_const_refs.contains(&p.local) {
+                    return Err("a reference assigned on more than one path is not modelled".into());
                 }
                 if p.projection.is_empty()
                     && let Some(c) = self.const_refs.get(&p.local).cloned()
@@ -2096,8 +2164,8 @@ impl<'a> Translator<'a> {
                         });
                     }
                 }
-                ConstantKind::Unevaluated(u) => {
-                    if let Ok(alloc) = eval_unevaluated(u, ty) {
+                ConstantKind::Unevaluated(_) => {
+                    if let Ok(alloc) = eval_mir_const(self.tcx, &c.const_) {
                         let value = match &ir {
                             Type::Bool => {
                                 Value::Bool(alloc.read_bool().map_err(|e| format!("{e}"))?)
@@ -2124,9 +2192,6 @@ impl<'a> Translator<'a> {
                         };
                         return Ok(Expr::Const { value, ty: ir });
                     }
-                    if let Some(v) = self.const_from_source(c.span, ty) {
-                        return Ok(v);
-                    }
                 }
                 ConstantKind::Ty(_) | ConstantKind::Param(_) => {
                     if let Some(v) = int_const_from_mir(c, &ir) {
@@ -2138,42 +2203,10 @@ impl<'a> Translator<'a> {
                 return Ok(v);
             }
         }
-        if is_ref_ty(ty)
-            && let Some(v) = self.const_from_source(c.span, peel_refs(ty))
-        {
-            return Ok(v);
+        if is_ref_ty(ty) {
+            return ref_const_expr(self.tcx, c);
         }
         Err(format!("unsupported constant of type {}", ty_text(ty)))
-    }
-
-    fn const_from_source(&self, span: MirSpan, ty: Ty) -> Option<Expr> {
-        let file = span.get_filename();
-        let lines = span.get_lines();
-        let path = PathBuf::from(&file);
-        let text = std::fs::read_to_string(&path).ok()?;
-        let line = text.lines().nth(lines.start_line.saturating_sub(1))?;
-        let start = char_byte_index(line, lines.start_col.saturating_sub(1));
-        let end = if lines.start_line == lines.end_line {
-            char_byte_index(line, lines.end_col.saturating_sub(1))
-        } else {
-            line.len()
-        };
-        let snippet = line.get(start..end)?.trim();
-        if let Some(def) = adt_of(ty)
-            && def.kind() == AdtKind::Enum
-        {
-            let variant = snippet.rsplit("::").next()?.trim();
-            for v in def.variants() {
-                if v.name() == variant {
-                    let discr = discr_of(def, v.idx()).ok()?;
-                    return Some(Expr::Const {
-                        value: Value::Int(discr),
-                        ty: map_value_ty(ty)?,
-                    });
-                }
-            }
-        }
-        None
     }
 
     fn alias_of_place(&self, place: &MirPlace) -> Result<Option<Alias>, String> {
@@ -2392,7 +2425,11 @@ impl<'a> Translator<'a> {
                 match &instr.kind {
                     InstrKind::StoreLocal { local, path, value } if path.is_empty() => {
                         let value = subst_expr(value, &env);
-                        env.insert(local.clone(), value.clone());
+                        if atomic_expr(&value) {
+                            env.insert(local.clone(), value.clone());
+                        } else {
+                            env.remove(local);
+                        }
                         kept.push(Instr {
                             kind: InstrKind::StoreLocal {
                                 local: local.clone(),
@@ -2419,7 +2456,11 @@ impl<'a> Translator<'a> {
                     }
                     InstrKind::Let { dst, value } => {
                         let value = subst_expr(value, &env);
-                        env.insert(dst.clone(), value.clone());
+                        if atomic_expr(&value) {
+                            env.insert(dst.clone(), value.clone());
+                        } else {
+                            env.remove(dst);
+                        }
                         kept.push(Instr {
                             kind: InstrKind::Let {
                                 dst: dst.clone(),
@@ -2844,6 +2885,7 @@ fn field_enum_defs(type_def: AdtDef) -> Vec<AdtDef> {
 }
 
 fn collect_enums_and_errors_in(
+    tcx: TyCtxt<'_>,
     dir: &Path,
     field_enums: &[AdtDef],
     constants: &mut Vec<Constant>,
@@ -2854,7 +2896,7 @@ fn collect_enums_and_errors_in(
     let mut owners: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for def in field_enums {
         let def = *def;
-        let name = short_name(&def.name());
+        let name = enum_ir_name(def);
         for v in def.variants() {
             let Ok(discr) = discr_of(def, v.idx()) else {
                 diags.push(diag(
@@ -2877,7 +2919,7 @@ fn collect_enums_and_errors_in(
             });
             owners.entry(v.name()).or_default().push(name.clone());
         }
-        if let Some(discr) = default_discriminant(def, dir) {
+        if let Some(discr) = default_discriminant(tcx, def, dir) {
             let key = format!("default::{name}");
             if !constants.iter().any(|c| c.name == key) {
                 constants.push(Constant {
@@ -2985,7 +3027,7 @@ fn declared_types(
             .ok_or("mutex payload has no variant")?;
         for f in inner_variant.fields() {
             if flatten.data.values().any(|name| name == &f.name) {
-                parts.push(format!("field.{}={}", f.name, ty_text(f.ty())));
+                parts.push(format!("field.{}={}", f.name, declared_ty_text(f.ty())));
             }
         }
     }
@@ -2996,7 +3038,7 @@ fn declared_types(
         if flatten.outer.values().any(|name| name == &f.name)
             || flatten.data.values().any(|name| name == &f.name)
         {
-            parts.push(format!("field.{}={}", f.name, ty_text(f.ty())));
+            parts.push(format!("field.{}={}", f.name, declared_ty_text(f.ty())));
         }
     }
     for proc in procedures {
@@ -3008,11 +3050,16 @@ fn declared_types(
         };
         let sig = item.fn_sig().skip_binder();
         for (i, ty) in sig.inputs().iter().enumerate().skip(1) {
-            parts.push(format!("param.{}.{}={}", proc.name, i - 1, ty_text(*ty)));
+            parts.push(format!(
+                "param.{}.{}={}",
+                proc.name,
+                i - 1,
+                declared_ty_text(*ty)
+            ));
         }
         let out = sig.output();
         if !out.kind().is_unit() {
-            parts.push(format!("result.{}={}", proc.name, ty_text(out)));
+            parts.push(format!("result.{}={}", proc.name, declared_ty_text(out)));
         }
     }
     // Array spellings contain `;`, so records are separated by newlines.
@@ -3046,7 +3093,7 @@ fn map_value_ty(ty: Ty) -> Option<Type> {
             if !fieldless {
                 return None;
             }
-            let name = short_name(&def.name());
+            let name = enum_ir_name(*def);
             Some(Type::Int {
                 bits: 64,
                 signed: true,
@@ -3225,6 +3272,53 @@ fn short_name(full: &str) -> String {
     full.rsplit("::").next().unwrap_or(full).to_string()
 }
 
+/// IR name of a fieldless enum. The short name is kept when it is unique in
+/// the crate. A shared short name becomes an identifier built from the full
+/// path, so two enums named `Pick` stay distinct.
+fn enum_ir_name(def: AdtDef) -> String {
+    let short = short_name(&def.name());
+    let shared = local_crate().adts().iter().any(|other| {
+        other.kind() == AdtKind::Enum
+            && other.def_id() != def.def_id()
+            && short_name(&other.name()) == short
+    });
+    if !shared {
+        return short;
+    }
+    let mut out = String::new();
+    for c in def.name().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() || out.starts_with(|c: char| c.is_ascii_digit()) {
+        out.insert(0, 'e');
+    }
+    out
+}
+
+/// Rust path of an enum, valid from any module of the analysed crate.
+fn enum_crate_path(def: AdtDef) -> String {
+    let segs = crate_relative_segments(&def.name());
+    if segs.is_empty() {
+        format!("crate::{}", short_name(&def.name()))
+    } else {
+        format!("crate::{}", segs.join("::"))
+    }
+}
+
+fn declared_ty_text(ty: Ty) -> String {
+    if let Some(RigidTy::Adt(def, _)) = ty.kind().rigid()
+        && def.kind() == AdtKind::Enum
+        && def.variants().iter().all(|v| v.fields().is_empty())
+    {
+        return enum_crate_path(*def);
+    }
+    ty_text(ty)
+}
+
 fn span_of(span: MirSpan, dir: &Path) -> Span {
     let file = span.get_filename();
     let lines = span.get_lines();
@@ -3254,46 +3348,95 @@ fn diag(code: &str, message: String, span: Span, procedure: Option<String>) -> D
     }
 }
 
-fn source_hash(dir: &Path) -> Result<String, String> {
-    use sha2::{Digest, Sha256};
-    let mut files = Vec::new();
-    collect_files(dir, dir, &mut files)?;
-    files.sort();
-    let mut h = Sha256::new();
-    for f in files {
-        h.update(f.as_bytes());
-        h.update(std::fs::read(dir.join(&f)).map_err(|e| e.to_string())?);
-    }
-    Ok(format!("sha256:{}", hex::encode(h.finalize())))
+fn hash_chunk(hasher: &mut sha2::Sha256, bytes: &[u8]) {
+    use sha2::Digest;
+    hasher.update((bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
 }
 
-fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
-    for e in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
-        let e = e.map_err(|e| e.to_string())?;
-        let p = e.path();
-        let name = e.file_name();
-        if name == "target" || name == ".potoca" {
+fn source_hash(rustc_args: &[String], sources: &[PathBuf], dir: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let root = dir
+        .canonicalize()
+        .map_err(|e| format!("crate directory: {e}"))?;
+    let mut prefixes = vec![
+        dir.to_string_lossy().into_owned(),
+        root.to_string_lossy().into_owned(),
+    ];
+    prefixes.sort_by_key(|prefix| std::cmp::Reverse(prefix.len()));
+    prefixes.dedup();
+    let mut hasher = Sha256::new();
+    for arg in rustc_args {
+        let mut stable = arg.clone();
+        for prefix in &prefixes {
+            if !prefix.is_empty() {
+                stable = stable.replace(prefix, "<crate>");
+            }
+        }
+        hash_chunk(&mut hasher, stable.as_bytes());
+    }
+    let mut files = sources.to_vec();
+    files.sort();
+    files.dedup();
+    for file in files {
+        let rel = file
+            .strip_prefix(&root)
+            .map_err(|_| format!("{} is outside the copied crate", file.display()))?;
+        hash_chunk(&mut hasher, rel.to_string_lossy().as_bytes());
+        hash_chunk(
+            &mut hasher,
+            &std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?,
+        );
+    }
+    Ok(format!("sha256:{}", hex::encode(hasher.finalize())))
+}
+
+/// Files the compiler read. A real file outside the copied crate is refused,
+/// and so is a non-Rust file inside it, which is how `include_str!` shows up.
+pub fn compiler_inputs(tcx: TyCtxt<'_>, dir: &Path) -> Result<Vec<PathBuf>, String> {
+    if !tcx.sess.env_depinfo.borrow().is_empty() {
+        return Err(
+            "the crate reads an environment variable at compile time; env! and option_env! are refused"
+                .into(),
+        );
+    }
+    let root = dir
+        .canonicalize()
+        .map_err(|e| format!("crate directory: {e}"))?;
+    let sysroot = std::env::var_os("POTOCA_RUST_SYSROOT").map(PathBuf::from);
+    let sysroot = sysroot.and_then(|p| p.canonicalize().ok());
+    let mut sources = Vec::new();
+    for file in tcx.sess.source_map().files().iter() {
+        let Some(path) = file.name.clone().into_local_path() else {
+            continue;
+        };
+        let Ok(canon) = path.canonicalize() else {
+            continue;
+        };
+        if canon.starts_with(&root) {
+            if canon.extension().and_then(|e| e.to_str()) != Some("rs") {
+                return Err(format!(
+                    "compile-time read of {} is refused; include!, include_str! and include_bytes! are not hashed as crate modules",
+                    canon.display()
+                ));
+            }
+            sources.push(canon);
             continue;
         }
-        let meta = std::fs::symlink_metadata(&p).map_err(|e| e.to_string())?;
-        if meta.file_type().is_symlink() {
-            return Err(format!("symbolic link {} is not followed", p.display()));
-        }
-        if meta.is_dir() {
-            collect_files(root, &p, out)?;
-        } else if p.extension().and_then(|x| x.to_str()) == Some("rs")
-            || name == "Cargo.toml"
-            || name == "Cargo.lock"
+        if let Some(sysroot) = &sysroot
+            && canon.starts_with(sysroot)
         {
-            let rel = p
-                .strip_prefix(root)
-                .map_err(|e| e.to_string())?
-                .display()
-                .to_string();
-            out.push(rel);
+            continue;
         }
+        return Err(format!(
+            "source file {} is outside the copied crate",
+            canon.display()
+        ));
     }
-    Ok(())
+    if sources.is_empty() {
+        return Err("the compiler reported no crate source files".into());
+    }
+    Ok(sources)
 }
 
 fn overflow_panic(op: MirBinOp) -> String {
@@ -3684,22 +3827,98 @@ fn discr_of(def: AdtDef, idx: VariantIdx) -> Result<i128, String> {
     }
 }
 
-fn eval_unevaluated(u: &UnevaluatedConst, ty: Ty) -> Result<Allocation, String> {
-    if u.promoted.is_some() {
-        return Err("promoted constant is not a named const item".into());
-    }
-    let want = u.def.def_id();
-    for item in all_local_items() {
-        if item.kind() != ItemKind::Const {
-            continue;
+/// A reference constant is decoded from the allocation the compiler stored,
+/// never from the source text of the span.
+fn ref_const_expr(tcx: TyCtxt<'_>, c: &ConstOperand) -> Result<Expr, String> {
+    let ty = c.ty();
+    let pointee = peel_refs(ty);
+    let Some(ir) = map_value_ty(pointee) else {
+        return Err(format!("unsupported constant of type {}", ty_text(ty)));
+    };
+    let alloc = match c.const_.kind() {
+        ConstantKind::Allocated(alloc) => alloc.clone(),
+        ConstantKind::Unevaluated(_) => eval_mir_const(tcx, &c.const_)?,
+        ConstantKind::ZeroSized | ConstantKind::Ty(_) | ConstantKind::Param(_) => {
+            return Err(format!("unsupported constant of type {}", ty_text(ty)));
         }
-        if item.def_id() != want {
-            continue;
-        }
-        let inst = Instance::try_from(item).map_err(|e| format!("{e}"))?;
-        return inst.try_const_eval(ty).map_err(|e| format!("{e}"));
+    };
+    let target = ref_target_alloc(&alloc)?;
+    let value = decode_modelled_alloc(&ir, pointee, &target)?;
+    Ok(Expr::Const { value, ty: ir })
+}
+
+fn ref_target_alloc(alloc: &Allocation) -> Result<Allocation, String> {
+    let ptr_len = MachineInfo::target_pointer_width().bytes();
+    if alloc.bytes.len() < ptr_len {
+        return Err("reference constant is not a pointer".into());
     }
-    Err("const item was not found in the crate".into())
+    let Some((prov_at, prov)) = alloc.provenance.ptrs.first() else {
+        return Err("reference constant has no provenance".into());
+    };
+    if *prov_at != 0 {
+        return Err("reference constant provenance is not at the start of the pointer".into());
+    }
+    let offset = alloc
+        .read_partial_uint(0..ptr_len)
+        .map_err(|e| format!("{e}"))? as usize;
+    if offset != 0 {
+        return Err("reference constant with a non-zero offset is not modelled".into());
+    }
+    match GlobalAlloc::from(prov.0) {
+        GlobalAlloc::Memory(mem) => Ok(mem),
+        _ => Err("reference constant does not point at a memory allocation".into()),
+    }
+}
+
+fn decode_modelled_alloc(ir: &Type, ty: Ty, alloc: &Allocation) -> Result<Value, String> {
+    match ir {
+        Type::Bool => Ok(Value::Bool(alloc.read_bool().map_err(|e| format!("{e}"))?)),
+        Type::Int { bits, signed, name } => {
+            if name.is_some()
+                && let Some(def) = adt_of(ty)
+            {
+                Ok(Value::Int(decode_enum_alloc(def, alloc).ok_or_else(
+                    || "enum constant could not be decoded from the compiler".to_string(),
+                )?))
+            } else {
+                Ok(Value::Int(decode_alloc(alloc, *bits, *signed)?))
+            }
+        }
+        Type::Array { len, elem } => decode_array(alloc, *len, elem),
+        Type::Error
+        | Type::String { .. }
+        | Type::Struct { .. }
+        | Type::Slice { .. }
+        | Type::Map { .. }
+        | Type::Keys { .. } => Err("constant of an unmodelled type".into()),
+    }
+}
+
+/// Evaluate a named const, an associated const, or a promoted constant with
+/// the compiler, then read the resulting allocation. Source text is not used.
+fn eval_mir_const(tcx: TyCtxt<'_>, c: &MirConst) -> Result<Allocation, String> {
+    let internal = rustc_public::rustc_internal::internal(tcx, c.clone());
+    let evaluated = match internal {
+        rustc_middle::mir::Const::Val(value, ty) => rustc_middle::mir::Const::Val(value, ty),
+        rustc_middle::mir::Const::Unevaluated(uneval, ty) => {
+            let typing_env = rustc_middle::ty::TypingEnv::fully_monomorphized();
+            let value = tcx
+                .const_eval_resolve(typing_env, uneval, rustc_span::DUMMY_SP)
+                .map_err(|_| "constant could not be evaluated by the compiler".to_string())?;
+            rustc_middle::mir::Const::Val(value, ty)
+        }
+        rustc_middle::mir::Const::Ty(_, _) => {
+            return Err("type-level constant is not modelled".into());
+        }
+    };
+    let stable = rustc_public::rustc_internal::stable(evaluated);
+    match stable.kind() {
+        ConstantKind::Allocated(alloc) => Ok(alloc.clone()),
+        ConstantKind::ZeroSized => Err("zero-sized constant is not modelled here".into()),
+        ConstantKind::Unevaluated(_) | ConstantKind::Ty(_) | ConstantKind::Param(_) => {
+            Err("constant could not be evaluated by the compiler".into())
+        }
+    }
 }
 
 fn const_str(op: &Operand) -> Option<String> {
@@ -3806,31 +4025,19 @@ fn rvalue_text(rv: &Rvalue) -> String {
     }
 }
 
-fn default_discriminant(def: AdtDef, dir: &Path) -> Option<i128> {
-    for imp in all_trait_impls() {
-        let trait_ref = imp.trait_impl().value;
-        if path_last(&trait_ref.def_id.name()) != "Default" {
+fn default_discriminant(tcx: TyCtxt<'_>, def: AdtDef, dir: &Path) -> Option<i128> {
+    let imp = selected_default_impl(tcx, def)?;
+    // Only a Default body that is a single constant is applied. A body
+    // with control flow is not evaluated and not read as its first value.
+    let _ = dir;
+    for item in imp.associated_items() {
+        let fname = item.def_id.name();
+        if path_last(&fname) != "default" {
             continue;
         }
-        if !is_std_crate(trait_ref.def_id) {
-            continue;
-        }
-        let self_ty = trait_ref.self_ty();
-        if adt_of(self_ty) != Some(def) {
-            continue;
-        }
-        // Only a Default body that is a single constant is applied. A body
-        // with control flow is not evaluated and not read as its first value.
-        let _ = dir;
-        for item in imp.associated_items() {
-            let fname = item.def_id.name();
-            if path_last(&fname) != "default" {
-                continue;
-            }
-            let func = FnDef(item.def_id.def_id());
-            if let Some(discr) = default_from_body(def, func) {
-                return Some(discr);
-            }
+        let func = FnDef(item.def_id.def_id());
+        if let Some(discr) = default_from_body(def, func) {
+            return Some(discr);
         }
     }
     None
@@ -3872,23 +4079,17 @@ fn default_from_body(def: AdtDef, func: FnDef) -> Option<i128> {
 
 /// Struct fields omitted from `initial` start at zero. A Default that is not
 /// that zero value must be reported, including a single constant such as 5.
-fn struct_default_is_not_model_zero(def: AdtDef) -> bool {
-    for imp in all_trait_impls() {
-        let trait_ref = imp.trait_impl().value;
-        if path_last(&trait_ref.def_id.name()) != "Default" || !is_std_crate(trait_ref.def_id) {
+fn struct_default_is_not_model_zero(tcx: TyCtxt<'_>, def: AdtDef) -> bool {
+    let Some(imp) = selected_default_impl(tcx, def) else {
+        return false;
+    };
+    for item in imp.associated_items() {
+        if path_last(&item.def_id.name()) != "default" {
             continue;
         }
-        if adt_of(trait_ref.self_ty()) != Some(def) {
-            continue;
-        }
-        for item in imp.associated_items() {
-            if path_last(&item.def_id.name()) != "default" {
-                continue;
-            }
-            let func = FnDef(item.def_id.def_id());
-            if !struct_default_body_is_zero(def, func) {
-                return true;
-            }
+        let func = FnDef(item.def_id.def_id());
+        if !struct_default_body_is_zero(def, func) {
+            return true;
         }
     }
     false
@@ -3951,26 +4152,20 @@ fn operand_is_model_zero(op: &Operand) -> bool {
     }
 }
 
-fn default_requires_initial(def: AdtDef) -> bool {
+fn default_requires_initial(tcx: TyCtxt<'_>, def: AdtDef) -> bool {
     if def.kind() != AdtKind::Enum {
         return false;
     }
-    for imp in all_trait_impls() {
-        let trait_ref = imp.trait_impl().value;
-        if path_last(&trait_ref.def_id.name()) != "Default" || !is_std_crate(trait_ref.def_id) {
+    let Some(imp) = selected_default_impl(tcx, def) else {
+        return false;
+    };
+    for item in imp.associated_items() {
+        if path_last(&item.def_id.name()) != "default" {
             continue;
         }
-        if adt_of(trait_ref.self_ty()) != Some(def) {
-            continue;
-        }
-        for item in imp.associated_items() {
-            if path_last(&item.def_id.name()) != "default" {
-                continue;
-            }
-            let func = FnDef(item.def_id.def_id());
-            if default_from_body(def, func).is_none() {
-                return true;
-            }
+        let func = FnDef(item.def_id.def_id());
+        if default_from_body(def, func).is_none() {
+            return true;
         }
     }
     false
@@ -3992,13 +4187,6 @@ fn decode_enum_alloc(def: AdtDef, alloc: &Allocation) -> Option<i128> {
         }
     }
     None
-}
-
-fn char_byte_index(line: &str, col: usize) -> usize {
-    line.char_indices()
-        .nth(col)
-        .map(|(i, _)| i)
-        .unwrap_or(line.len())
 }
 
 fn result_tag_id(local: usize) -> String {
@@ -4107,14 +4295,146 @@ fn result_parts(ty: Ty, value: &Expr) -> Result<(Expr, Expr, Expr), String> {
 }
 
 fn callee_def(func: &Operand) -> Result<FnDef, String> {
+    Ok(callee(func)?.0)
+}
+
+fn callee(func: &Operand) -> Result<(FnDef, GenericArgs), String> {
     let ty = match func {
         Operand::Constant(c) => c.ty(),
         _ => return Err("indirect call is not supported".into()),
     };
     match ty.kind().rigid() {
-        Some(RigidTy::FnDef(def, _)) => Ok(*def),
+        Some(RigidTy::FnDef(def, args)) => Ok((*def, args.clone())),
         _ => Err(format!("call target {} is not a function", ty_text(ty))),
     }
+}
+
+fn atomic_expr(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Const { .. } | Expr::Reg { .. } | Expr::Param { .. }
+    )
+}
+
+enum SelectedTraitImpl<'tcx> {
+    BuiltinStd,
+    Impl {
+        impl_id: rustc_span::def_id::DefId,
+        impl_args: rustc_middle::ty::GenericArgs<'tcx>,
+        trait_ref: rustc_middle::ty::TraitRef<'tcx>,
+    },
+}
+
+fn crate_is_std_def(tcx: TyCtxt<'_>, def_id: rustc_span::def_id::DefId) -> bool {
+    matches!(
+        tcx.crate_name(def_id.krate).as_str(),
+        "core" | "std" | "alloc"
+    )
+}
+
+/// The impl rustc selected for a trait obligation. Builtin impls are the
+/// standard library's. A user impl is returned with the trait ref of the call.
+fn selected_trait_impl<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    trait_ref: rustc_middle::ty::TraitRef<'tcx>,
+) -> Option<SelectedTraitImpl<'tcx>> {
+    if trait_ref.args.is_empty() {
+        return None;
+    }
+    let typing_env = rustc_middle::ty::TypingEnv::fully_monomorphized();
+    match tcx.codegen_select_candidate(typing_env.as_query_input(trait_ref)) {
+        Ok(rustc_middle::traits::ImplSource::UserDefined(data)) => Some(SelectedTraitImpl::Impl {
+            impl_id: data.impl_def_id,
+            impl_args: data.args,
+            trait_ref,
+        }),
+        Ok(rustc_middle::traits::ImplSource::Builtin(_, _)) => Some(SelectedTraitImpl::BuiltinStd),
+        Ok(rustc_middle::traits::ImplSource::Param(_)) | Err(_) => None,
+    }
+}
+
+fn selected_trait_impl_of_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    func: &Operand,
+) -> Result<Option<SelectedTraitImpl<'tcx>>, String> {
+    let (def, args) = callee(func)?;
+    let method = rustc_public::rustc_internal::internal(tcx, def.def_id());
+    let call_args = rustc_public::rustc_internal::internal(tcx, args);
+    let typing_env = rustc_middle::ty::TypingEnv::fully_monomorphized();
+    // Confirm the compiler can name the concrete instance. The resolved
+    // method's own arguments are the impl's arguments, which are empty for a
+    // non-generic impl, so the trait reference is taken from the call.
+    if rustc_middle::ty::Instance::try_resolve(tcx, typing_env, method, call_args)
+        .map_err(|_| "call could not be resolved".to_string())?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    if let Some(trait_id) = tcx.trait_of_assoc(method) {
+        let trait_ref = rustc_middle::ty::TraitRef::from_assoc(tcx, trait_id, call_args);
+        return Ok(selected_trait_impl(tcx, trait_ref));
+    }
+    if let Some(impl_id) = tcx.impl_of_assoc(method) {
+        if !tcx.impl_is_of_trait(impl_id) {
+            // Inherent methods such as Mutex::lock are not trait impls.
+            return Ok(if crate_is_std_def(tcx, impl_id) {
+                Some(SelectedTraitImpl::BuiltinStd)
+            } else {
+                None
+            });
+        }
+        let trait_ref = tcx
+            .impl_trait_ref(impl_id)
+            .instantiate(tcx, call_args)
+            .skip_normalization();
+        return Ok(selected_trait_impl(tcx, trait_ref));
+    }
+    Ok(None)
+}
+
+/// The impl rustc selected for this call. Modelling is allowed only when that
+/// impl is defined in core, alloc or std, or when it is the derive of exactly
+/// the trait and type arguments of the call.
+fn selected_impl_is_modelled(tcx: TyCtxt<'_>, func: &Operand) -> Result<bool, String> {
+    let Some(selected) = selected_trait_impl_of_call(tcx, func)? else {
+        return Ok(false);
+    };
+    match selected {
+        SelectedTraitImpl::BuiltinStd => Ok(true),
+        SelectedTraitImpl::Impl {
+            impl_id,
+            impl_args,
+            trait_ref,
+        } => {
+            if crate_is_std_def(tcx, impl_id) {
+                return Ok(true);
+            }
+            if !tcx.is_builtin_derived(impl_id) {
+                return Ok(false);
+            }
+            let implemented = tcx
+                .impl_trait_ref(impl_id)
+                .instantiate(tcx, impl_args)
+                .skip_normalization();
+            Ok(implemented == trait_ref)
+        }
+    }
+}
+
+fn selected_impl_is_std(tcx: TyCtxt<'_>, func: &Operand) -> Result<bool, String> {
+    let Some(selected) = selected_trait_impl_of_call(tcx, func)? else {
+        return Ok(false);
+    };
+    match selected {
+        SelectedTraitImpl::BuiltinStd => Ok(true),
+        SelectedTraitImpl::Impl { impl_id, .. } => Ok(crate_is_std_def(tcx, impl_id)),
+    }
+}
+
+fn selected_item_is_std(func: &Operand) -> Result<bool, String> {
+    let (def, args) = callee(func)?;
+    let instance = Instance::resolve(def, &args).map_err(|e| format!("resolve call: {e}"))?;
+    Ok(is_std_crate(instance.def))
 }
 
 fn parent_last(def: impl CrateDef) -> Option<String> {
@@ -4160,57 +4480,62 @@ fn operand_peeled_ty(locals: &[rustc_public::mir::LocalDecl], op: &Operand) -> R
     Ok(peel_refs(ty))
 }
 
-/// `==` and `!=` are discriminant or primitive equality only when the
-/// compiler derived `PartialEq`. `#[derive(PartialEq)]` also implements
-/// `StructuralPartialEq`; a hand-written impl does not.
-fn partial_eq_is_derived(ty: Ty, dir: &Path) -> bool {
-    match ty.kind().rigid() {
-        Some(RigidTy::Bool | RigidTy::Int(_) | RigidTy::Uint(_)) => true,
-        Some(RigidTy::Adt(_, _)) => {
-            let _ = dir;
-            implements_structural_peq(ty)
+fn selected_impl_for_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    trait_id: rustc_span::def_id::DefId,
+    ty: Ty,
+) -> Option<SelectedTraitImpl<'tcx>> {
+    if tcx.generics_of(trait_id).count() != 1 {
+        return None;
+    }
+    let internal_ty = rustc_public::rustc_internal::internal(tcx, ty);
+    let trait_ref = rustc_middle::ty::TraitRef::new(tcx, trait_id, [internal_ty]);
+    selected_trait_impl(tcx, trait_ref)
+}
+
+fn selected_default_impl(tcx: TyCtxt<'_>, def: AdtDef) -> Option<ImplDef> {
+    let trait_id = tcx.get_diagnostic_item(rustc_span::sym::Default)?;
+    match selected_impl_for_ty(tcx, trait_id, def.ty())? {
+        SelectedTraitImpl::Impl { impl_id, .. } => {
+            let stable = rustc_public::rustc_internal::stable(impl_id);
+            Some(ImplDef(stable))
         }
-        _ => false,
+        SelectedTraitImpl::BuiltinStd => None,
     }
 }
 
-fn implements_structural_peq(ty: Ty) -> bool {
-    all_trait_impls().into_iter().any(|imp| {
-        let trait_ref = imp.trait_impl().value;
-        path_last(&trait_ref.def_id.name()) == "StructuralPartialEq" && trait_ref.self_ty() == ty
-    })
+fn has_drop_impl(tcx: TyCtxt<'_>, def: AdtDef) -> bool {
+    let Some(drop_trait) = tcx.lang_items().drop_trait() else {
+        return false;
+    };
+    match selected_impl_for_ty(tcx, drop_trait, def.ty()) {
+        Some(SelectedTraitImpl::Impl { impl_id, .. }) => !crate_is_std_def(tcx, impl_id),
+        Some(SelectedTraitImpl::BuiltinStd) | None => false,
+    }
 }
 
-fn has_drop_impl(def: AdtDef) -> bool {
-    all_trait_impls().into_iter().any(|imp| {
-        let trait_ref = imp.trait_impl().value;
-        path_last(&trait_ref.def_id.name()) == "Drop"
-            && is_std_crate(trait_ref.def_id)
-            && adt_of(trait_ref.self_ty()) == Some(def)
-    })
-}
-
-fn note_hand_written_default(def: AdtDef, dir: &Path, diags: &mut Vec<Diagnostic>) {
-    for imp in all_trait_impls() {
-        let trait_ref = imp.trait_impl().value;
-        if path_last(&trait_ref.def_id.name()) != "Default" || !is_std_crate(trait_ref.def_id) {
-            continue;
-        }
-        if adt_of(trait_ref.self_ty()) != Some(def) {
-            continue;
-        }
-        if default_requires_initial(def) {
+fn note_hand_written_default(
+    tcx: TyCtxt<'_>,
+    def: AdtDef,
+    dir: &Path,
+    diags: &mut Vec<Diagnostic>,
+) {
+    if selected_default_impl(tcx, def).is_some() {
+        if default_requires_initial(tcx, def) {
+            // The pipeline matches this diagnostic to the state field by the
+            // IR enum name. The short name is not unique when another enum
+            // in the crate shares it.
+            let ir_name = enum_ir_name(def);
             diags.push(Diagnostic {
                 code: "rust.default.requires_initial".into(),
                 severity: Severity::Note,
                 message: format!(
-                    "{} has a Default that is not a single constant; initial is required for an omitted field",
-                    short_name(&def.name())
+                    "{ir_name} has a Default that is not a single constant; initial is required for an omitted field"
                 ),
                 span: span_of(def.span(), dir),
-                procedure: None,
+                procedure: Some(ir_name),
             });
-        } else if def.kind() == AdtKind::Struct && struct_default_is_not_model_zero(def) {
+        } else if def.kind() == AdtKind::Struct && struct_default_is_not_model_zero(tcx, def) {
             diags.push(Diagnostic {
                 code: "rust.default.handwritten".into(),
                 severity: Severity::Note,
@@ -4225,39 +4550,43 @@ fn note_hand_written_default(def: AdtDef, dir: &Path, diags: &mut Vec<Diagnostic
     }
 }
 
-fn needs_user_drop(ty: Ty) -> bool {
+fn needs_user_drop(tcx: TyCtxt<'_>, ty: Ty) -> bool {
+    needs_user_drop_seen(tcx, ty, &mut HashSet::new())
+}
+
+fn needs_user_drop_seen(tcx: TyCtxt<'_>, ty: Ty, seen: &mut HashSet<String>) -> bool {
     if is_ref_ty(ty) || ty.kind().is_unit() {
+        return false;
+    }
+    let key = format!("{ty:?}");
+    if !seen.insert(key) {
         return false;
     }
     match ty.kind().rigid() {
         Some(RigidTy::Adt(def, args)) => {
-            if def.krate().name != "core"
-                && def.krate().name != "std"
-                && def.krate().name != "alloc"
-                && has_drop_impl(*def)
-            {
+            if has_drop_impl(tcx, *def) {
                 return true;
             }
             for variant in def.variants() {
                 for field in variant.fields() {
-                    if needs_user_drop(field.ty()) {
+                    if needs_user_drop_seen(tcx, field.ty(), seen) {
                         return true;
                     }
                 }
             }
             for arg in &args.0 {
                 if let Some(inner) = arg.ty()
-                    && needs_user_drop(*inner)
+                    && needs_user_drop_seen(tcx, *inner, seen)
                 {
                     return true;
                 }
             }
             false
         }
-        Some(RigidTy::Array(elem, _)) => needs_user_drop(*elem),
+        Some(RigidTy::Array(elem, _)) => needs_user_drop_seen(tcx, *elem, seen),
         Some(RigidTy::Tuple(fields)) => {
             for field in fields {
-                if needs_user_drop(*field) {
+                if needs_user_drop_seen(tcx, *field, seen) {
                     return true;
                 }
             }
@@ -4328,12 +4657,13 @@ fn collect_param_enums(dir: &Path, procedures: &[Procedure], constants: &mut Vec
         if def.variants().iter().any(|v| !v.fields().is_empty()) {
             continue;
         }
-        let name = short_name(&def.name());
+        let name = enum_ir_name(def);
         if !wanted.iter().any(|n| n == &name) {
             continue;
         }
+        let key = name.clone();
         for v in def.variants() {
-            let qualified = format!("{name}::{}", v.name());
+            let qualified = format!("{key}::{}", v.name());
             if constants.iter().any(|c| c.name == qualified) {
                 continue;
             }
@@ -4343,7 +4673,7 @@ fn collect_param_enums(dir: &Path, procedures: &[Procedure], constants: &mut Vec
                 ty: Type::Int {
                     bits: 64,
                     signed: true,
-                    name: Some(name.clone()),
+                    name: Some(key.clone()),
                 },
                 value: Value::Int(discr),
                 span: span_of(def.span(), dir),

@@ -375,11 +375,10 @@ fn check_rust_enum_initials(
 }
 
 fn check_rust_default_initials(parsed: &ContractFile, module: &Module) -> Result<(), String> {
-    let required: Vec<&str> = module
+    let required: Vec<&potoca_ir::Diagnostic> = module
         .diagnostics
         .iter()
         .filter(|d| d.code == "rust.default.requires_initial")
-        .map(|d| d.message.as_str())
         .collect();
     if required.is_empty() {
         return Ok(());
@@ -397,10 +396,13 @@ fn check_rust_default_initials(parsed: &ContractFile, module: &Module) -> Result
         else {
             continue;
         };
-        if required
-            .iter()
-            .any(|message| message.starts_with(enum_name))
-        {
+        let named = required.iter().any(|diagnostic| {
+            if diagnostic.procedure.as_deref() == Some(enum_name.as_str()) {
+                return true;
+            }
+            diagnostic.message.starts_with(&format!("{enum_name} "))
+        });
+        if named {
             return Err(format!(
                 "initial.{} is required: {enum_name} has a Default that is not a single constant",
                 field.name

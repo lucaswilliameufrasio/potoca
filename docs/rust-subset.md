@@ -31,8 +31,11 @@ with the stable toolchain it already uses. See
 ## Integer profile
 
 Rust panics on overflow when overflow checks are on and wraps when they are
-off. Cargo's defaults are checks on for `debug` and off for `release`, and a
-profile table can override either. Every Rust verdict records the profile
+off. Cargo's defaults are checks on for the `dev` profile used by `debug`
+and off for `release`, and a profile table can override either. The debug
+model follows `[profile.dev]`, not `[profile.test]`. A workspace member
+uses the workspace root profile; a crate that declares its own
+`[workspace]` is its own root. Every Rust verdict records the profile
 and the `overflow-checks` and `debug-assertions` flags that Cargo resolved
 for that profile. Extraction uses those flags.
 
@@ -61,15 +64,18 @@ stays diagnosed: the IR multiply wraps, and a 128-bit product does not fit
 in the integers TLC uses.
 
 Debug negation and division of `i32` or `i64` compare against that type's
-`MIN`. TLC integers are the Java `int`s from -2147483647 to 2147483647, so
-they cannot represent `i32::MIN` (-2147483648) or `i64::MIN`. Every integer
-TLC can evaluate is unequal to either minimum. The generator therefore
-writes `x == MIN` as false and `x != MIN` as true, and still evaluates `x`.
-A value that leaves TLC's range still stops the run as `INCONCLUSIVE`; the
-fold does not wrap it. The same constant used as a stored or returned value
-stays `INCONCLUSIVE`, because that use is not a comparison. The IR keeps the
-original comparison, so the interpreter and conformance still see `MIN`.
-`i8` and `i16` minima fit and are checked as written.
+`MIN`. TLC holds every Java `int`, from -2147483648 to 2147483647, but TLA+
+cannot write -2147483648. The generator therefore writes `x == i32::MIN` as
+`x < -2147483647` and `x != i32::MIN` as `x >= -2147483647`. That rewrite is
+exact: TLC holds -2147483648, and it is the only held integer below
+-2147483647. `i64::MIN` is outside every integer TLC can hold, so
+`x == i64::MIN` is written false and `x != i64::MIN` is written true, and
+`x` is still evaluated. A value that leaves TLC's range still stops the run
+as `INCONCLUSIVE`; the rewrite does not wrap it. The same constant used as a
+stored or returned value stays `INCONCLUSIVE`, because that use is not a
+comparison. The IR keeps the original comparison, so the interpreter and
+conformance still see `MIN`. `i8` and `i16` minima fit and are checked as
+written.
 
 Replay compiles a harness against the analysed crate. The harness uses the
 declared Rust type of every state field, array element, parameter and
@@ -94,17 +100,28 @@ These inputs name a program or a toolchain and are refused unless
   for the keys `build.rustc-wrapper`, `build.rustc-workspace-wrapper`,
   `build.rustc`, `target.*.runner` and `target.*.linker`;
 - `[env] RUSTC_WRAPPER` or `RUSTC_WORKSPACE_WRAPPER`;
-- `rustflags` that contain a linker (`-C linker` or `-Clinker`), including a
-  response file named with `@`;
 - `include`, which can pull in another Cargo configuration.
 
-These inputs execute crate code and are refused unless `--exec` is set:
+Repository `rustflags`, including flags under `[target.<triple>]` and
+`[target.'cfg(unix)']`, flags in the legacy `.cargo/config`, flags from
+`$CARGO_HOME`, and flags from a trusted `include`, are parsed
+and rebuilt. Included files contribute flags before the file that names
+them, and `$CARGO_HOME` contributes flags before the directory hierarchy. Only `--cfg <name>[="value"]`, `-C overflow-checks=…` and
+`-C debug-assertions=…` are accepted, in their separate and joined
+spellings. Any other flag is refused, including with `--exec` and
+`--trust-project-tools`. Potoca never passes a repository string through to
+`rustc`. A matching target table replaces `[build] rustflags`, as Cargo
+does. A `cfg(…)` expression other than `unix` or `windows` is refused.
+Potoca's own overflow and debug flags are applied last and win.
 
-- `build.rs`, or a `package.build = "…"` path;
-- a crate that declares a proc-macro;
+These inputs are refused:
+
+- `build.rs`, or a `package.build = "…"` path, even with `--exec`, until
+  build-script outputs are applied;
+- a crate that declares a proc-macro or a dylib crate type;
 - a non-empty `[dependencies]`, `[dev-dependencies]` or
   `[build-dependencies]` table, including the same tables under
-  `[target.'cfg(…)'.…]`.
+  `[target.'cfg(…)'.…]`, unless `--exec` is set.
 
 Extraction itself does not invoke Cargo, so these inputs do not run a
 program during type-check. Replay and conformance do invoke Cargo, on a
@@ -116,9 +133,11 @@ conformance always need execution permission.
 
 ### Const evaluation
 
-Type-checking evaluates constants: `const` items, `const fn` calls, array
-lengths and similar compile-time expressions. That evaluation runs the
-crate's own `const fn` bodies inside `rustc`.
+Type-checking evaluates constants: `const` items, associated constants,
+promoted references such as `&Shade::B`, `const fn` calls, array lengths
+and similar compile-time expressions. Potoca reads the value from that
+compiler evaluation. It does not recover a constant from source text.
+That evaluation runs the crate's own `const fn` bodies inside `rustc`.
 
 What can happen:
 
@@ -137,9 +156,11 @@ What cannot happen, on the pinned nightly used here:
   by type-checking.
 
 `env!`, `option_env!`, `include!`, `include_str!` and `include_bytes!` are
-refused. During type-check, `rustc` would read environment variables and
-files, including paths outside the crate, and those inputs are not part of
-the cache key. A crate that uses them is not extracted.
+refused. After type-check, Potoca reads the compiler source map and the
+environment dependencies. A file outside the copied crate is refused, and
+so is a non-Rust file the compiler read. The cache key hashes the final
+`rustc` command line and every crate source the compiler reported, with
+length prefixes.
 
 Replay builds the state with `Default` and then writes every modelled field.
 The target type, and the mutex payload when there is one, must implement
@@ -174,12 +195,15 @@ panics or loops in const evaluation can still deny a verdict.
 | `Option`, `checked_*`, `saturating_*`, slices, `Vec`, `String`, maps, nested structs other than the flattened mutex payload | `rust.unsupported.construct`, `rust.unmodelled.field` |
 | More than one mutex field | `rust.unmodelled.field` |
 | `async`, traits other than the modelled comparisons, closures, macros that remain after type check | `rust.unsupported.construct` |
-| `build.rs`, `package.build`, proc-macros, dependencies | refused unless `--exec` is passed |
+| `build.rs` and `package.build` | refused, including with `--exec` |
+| proc-macro and dylib crate types | refused |
+| dependencies | refused unless `--exec` is passed |
+| repository `rustflags` other than rebuilt `--cfg`, overflow-checks and debug-assertions | refused |
 | `include!`, `include_str!`, `include_bytes!`, `env!`, `option_env!` | refused |
 | A bare enum variant name declared by two state enums | `rust.ambiguous.constant` |
 | An omitted `initial` for an enum field whose discriminants do not include 0, or whose `Default` is not a single constant | contract error: `initial` is required |
 | An `initial` discriminant that the enum does not declare | contract error |
-| `rust-toolchain.toml`, Cargo `rustc-wrapper` / `runner` / `linker` / `build.rustc` / `[env] RUSTC_WRAPPER` / linker `rustflags` / `include` | refused unless `--trust-project-tools` |
+| `rust-toolchain.toml`, Cargo `rustc-wrapper` / `runner` / `linker` / `build.rustc` / `[env] RUSTC_WRAPPER` / `include` | refused unless `--trust-project-tools` |
 
 A field of an unsupported type is reported, and a method that touches it is
 `UNSUPPORTED`.
