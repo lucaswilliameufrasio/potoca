@@ -205,8 +205,7 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
         .map(|a| a.name().to_string())
         .collect();
     let module = if parsed.target.language == "rust" {
-        extract_rust(env, &parsed, &actions)
-            .map_err(|e| fail(Status::Error, &name, &target, e))?
+        extract_rust(env, &parsed, &actions).map_err(|e| fail(Status::Error, &name, &target, e))?
     } else {
         let frontend = env
             .frontend
@@ -267,7 +266,7 @@ pub fn prepare(env: &Env, file: &Path) -> Result<Prepared, PrepareError> {
     if parsed.target.language == "rust" {
         apply_rust_enum_defaults(&parsed, &module, &mut resolved);
         check_rust_enum_initials(&parsed, &module, &resolved)
-            .map_err(|e| fail(Status::Error, &name, &target, e, diags.clone()))?;
+            .map_err(|e| invalid(&name, &target, e, diags.clone()))?;
         warn_hand_written_default(&parsed, &module, &mut resolved);
     }
     if resolved.callers > 1 {

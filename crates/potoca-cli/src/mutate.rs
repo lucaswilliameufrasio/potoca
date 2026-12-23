@@ -29,7 +29,7 @@ pub fn run(env: &Env, file: &Path, max: Option<usize>, min_score: u32) -> Result
     };
     if prep.parsed.target.language != "go" {
         return Err(tool(
-            "mutation testing currently supports Go contracts only".into(),
+            "mutation testing currently supports Go contracts only",
         ));
     }
     let tlc_cfg = env.tlc.as_ref().map_err(tool)?;
