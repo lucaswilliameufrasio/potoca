@@ -6,7 +6,7 @@
 //! invalidates model-checking verdicts for that contract.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use potoca_contracts::expr;
 use potoca_core::{Exploration, PropertyResult, Status, Subject};
@@ -87,6 +87,10 @@ const FATAL: [&str; 3] = [
     interp::RUNLOCK_OF_UNLOCKED,
 ];
 
+fn too_slow(limit: Duration) -> String {
+    format!("it did not finish within {}s", limit.as_secs())
+}
+
 /// Steps an interpreted call may take.
 const FUEL: usize = 100_000;
 /// Outcomes of one call, or states after it, worth comparing.
@@ -138,6 +142,22 @@ fn broken<'p>(
     action.ensures.iter().find(fails).map(|e| e.name.as_str())
 }
 
+/// Whether the contract lets clients make this call now.
+fn permitted(p: &Prepared, call: &str, args: &[Value], st: &State) -> Result<bool, String> {
+    let Some(action) = p.resolved.action(call) else {
+        return Ok(true);
+    };
+    let Some((_, e)) = &action.requires else {
+        return Ok(true);
+    };
+    let named = action.params.iter().map(|(n, _)| n.clone());
+    let at = expr::before_call(&contents(st), named.zip(args.iter().cloned()));
+    match expr::eval(e, &at) {
+        Ok(v) => Ok(v == expr::Val::Bool(true)),
+        Err(e) => Err(format!("requires of {call}: {e}")),
+    }
+}
+
 /// Call sequences to compare, and why others stopped early.
 #[derive(Default)]
 pub struct Sample {
@@ -150,7 +170,8 @@ pub struct Sample {
 }
 
 /// Generate `n` call sequences that the model can follow to the end.
-pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Sample {
+pub fn sample(p: &Prepared, n: usize, max_len: usize, limit: Duration) -> Sample {
+    let start = Instant::now();
     let mut rng = Rng::new(seed_for(&p.resolved.name));
     let mut out = Sample::default();
     for _ in 0..n {
@@ -164,6 +185,10 @@ pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Sample {
             .collect();
         let mut calls = Vec::new();
         'seq: for _ in 0..len {
+            if start.elapsed() > limit {
+                out.error = Some(too_slow(limit));
+                return out;
+            }
             let action = &p.resolved.actions[rng.below(p.resolved.actions.len())];
             let mut args = Vec::new();
             let mut advance = Vec::new();
@@ -185,17 +210,12 @@ pub fn sample(p: &Prepared, n: usize, max_len: usize) -> Sample {
                 }
                 args.push(v);
             }
-            if let Some((_, e)) = &action.requires {
-                let named = action.params.iter().map(|(n, _)| n.clone());
-                let at = expr::before_call(&contents(&st), named.zip(args.iter().cloned()));
-                match expr::eval(e, &at) {
-                    Ok(expr::Val::Bool(true)) => {}
-                    Ok(_) => continue,
-                    Err(e) => {
-                        let why = format!("requires of {}: {e}", action.name);
-                        out.error.get_or_insert(why);
-                        break;
-                    }
+            match permitted(p, &action.name, &args, &st) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(why) => {
+                    out.error.get_or_insert(why);
+                    break;
                 }
             }
             let mut next = st.clone();
@@ -250,7 +270,8 @@ pub fn run(
         None => usize::MAX,
     };
     let n = env.project.config.execution.conformance_samples.max(1) as usize;
-    let Sample { seqs, cut, error } = sample(p, n, 8);
+    let timeout = Duration::from_secs(env.project.config.execution.timeout_seconds.max(1));
+    let Sample { seqs, cut, error } = sample(p, n, 8, timeout);
     let mk = |status, message: String| PropertyResult {
         name: "Conformance".into(),
         origin: "builtin".into(),
@@ -276,7 +297,6 @@ pub fn run(
             ),
         );
     }
-    let timeout = Duration::from_secs(env.project.config.execution.timeout_seconds.max(1));
     let runs = match harness::run(
         &p.module,
         &env.project.root,
@@ -302,6 +322,10 @@ pub fn run(
         .collect();
     let mut total_calls = 0;
     let mut chose = false;
+    // Sequences that left the contract, and calls that panicked while the
+    // model has no state to compare.
+    let (mut outside, mut unseen) = (0, 0);
+    let start = Instant::now();
     for (i, (calls, run)) in seqs.iter().zip(&runs).enumerate() {
         // Every state the model allows so far: with map iterations there can
         // be more than one, and the implementation must match one of them.
@@ -320,6 +344,21 @@ pub fn run(
                     format!("{label}: the implementation did not run this call"),
                 );
             };
+            // The implementation may have taken another path than the sample,
+            // one from which the contract does not allow this call.
+            let mut allowed = Vec::new();
+            for st in states {
+                match permitted(p, &call.method, &call.args, &st) {
+                    Ok(true) => allowed.push(st),
+                    Ok(false) => {}
+                    Err(why) => return mk(Status::Inconclusive, format!("{label}: {why}")),
+                }
+            }
+            states = allowed;
+            if states.is_empty() {
+                outside += 1;
+                break;
+            }
             total_calls += 1;
             let mut next: Vec<State> = Vec::new();
             let mut tried = 0;
@@ -327,6 +366,19 @@ pub fn run(
             let mut kept = false;
             let mut contradiction = None;
             for st in &states {
+                if start.elapsed() > timeout {
+                    let why = too_slow(timeout);
+                    return mk(
+                        Status::Inconclusive,
+                        format!("comparing with the interpreter of the model: {why}"),
+                    );
+                }
+                if next.len() > LIMIT {
+                    return mk(
+                        Status::Inconclusive,
+                        format!("{label}: {}", interp::InterpError::TooManyOutcomes(LIMIT)),
+                    );
+                }
                 let allowed =
                     match interp::outcomes(&p.module, st, &call.method, &call.args, FUEL, LIMIT) {
                         Ok(a) => a,
@@ -376,6 +428,8 @@ pub fn run(
             }
             states = next;
             if obs.panic.is_some() {
+                let proc = p.module.procedure(&call.method);
+                unseen += usize::from(proc.is_some_and(|pr| pr.defers_effects));
                 break; // the harness stops here too
             }
         }
@@ -383,12 +437,26 @@ pub fn run(
     mk(
         Status::PropertyTested,
         format!(
-            "the IR and the implementation agreed on {} random sequences ({} calls): return values, panics and every field after every call{}{}",
+            "the IR and the implementation agreed on {} random sequences ({} calls): return values, panics and every field after every call{}{}{}{}",
             seqs.len(),
             total_calls,
             if cut > 0 {
                 format!(
                     "; {cut} sequences stop before a call that blocks, does not finish or kills the process"
+                )
+            } else {
+                String::new()
+            },
+            if outside > 0 {
+                format!(
+                    "; {outside} sequences stop where the implementation took a path from which the contract does not allow the next call"
+                )
+            } else {
+                String::new()
+            },
+            if unseen > 0 {
+                format!(
+                    "; the fields after {unseen} panics were not compared, because deferred calls ran that the model leaves out"
                 )
             } else {
                 String::new()
