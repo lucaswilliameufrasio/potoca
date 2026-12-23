@@ -3,6 +3,7 @@ package extract
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -66,6 +67,9 @@ func TestRecursiveTypesAreNotModelled(t *testing.T) {
 		if d.Code == "go.unmodelled.field" && strings.Contains(d.Message, "is recursive") {
 			notes++
 		}
+	}
+	if !slices.ContainsFunc(m.Diagnostics, func(d ir.Diagnostic) bool { return strings.Contains(d.Message, "elements") }) {
+		t.Error("Huge is not modelled")
 	}
 	if notes != 5 {
 		t.Errorf("%d notes: %+v", notes, m.Diagnostics)

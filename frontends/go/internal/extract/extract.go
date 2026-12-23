@@ -404,6 +404,9 @@ func (x *extractor) mapType(t types.Type) (ir.Obj, string) {
 		if hasRef(elem) {
 			return nil, fmt.Sprintf("type %s is not supported (slices and maps inside arrays are not)", t)
 		}
+		if u.Len() > 0 && cells(elem) > maxArrayCells/u.Len() {
+			return nil, fmt.Sprintf("type %s is not supported (more than %d elements)", t, maxArrayCells)
+		}
 		return ir.ArrayType(u.Len(), elem), ""
 	case *types.Slice:
 		return x.sliceType(t, u.Elem())
@@ -417,6 +420,24 @@ func (x *extractor) mapType(t types.Type) (ir.Obj, string) {
 	default:
 		return nil, unmodelled(t)
 	}
+}
+
+// maxArrayCells bounds the scalars in an array: models hold all of them.
+const maxArrayCells = 1 << 16
+
+// cells counts the scalars in a value.
+func cells(ty ir.Obj) int64 {
+	switch ty["kind"] {
+	case "array":
+		return max(1, ty["len"].(int64)*cells(ty["elem"].(ir.Obj)))
+	case "struct":
+		n := int64(1)
+		for _, f := range ty["fields"].([]ir.StructField) {
+			n += cells(f.Ty)
+		}
+		return n
+	}
+	return 1
 }
 
 // recursive reports whether values of a type can hold others of that type,

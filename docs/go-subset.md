@@ -42,7 +42,7 @@ diagnostics without running TLC.
 | Copying or comparing a whole struct that has an unmodelled field (its other fields can be used), or copying more than 64 scalars | `go.unsupported.copy`, `go.unsupported.binop` |
 | Comparing two errors when neither is `nil` or a sentinel | `go.unsupported.error-compare` |
 | Other uses of `fmt.Errorf`, such as arguments with a `String` or `Error` method | `go.unsupported.errorf` |
-| Slices and maps of slices, maps, pointers or errors; map keys of other types; a loop over a map that unlocks a mutex; slicing an array that is a field or that is also used directly; slice and map parameters of an action (parameters of called functions are fine); conversions between strings and byte slices | `go.unmodelled.field`, `go.unsupported.slice`, `go.unsupported.map`, `go.unsupported.param`, `go.unsupported.convert` |
+| Recursive types (`type Node struct { Kids []Node }`); arrays of more than 65,536 scalars; slices and maps of slices, maps, pointers or errors; map keys of other types; a loop over a map that unlocks a mutex; slicing an array that is a field or that is also used directly; slice and map parameters of an action (parameters of called functions are fine); conversions between strings and byte slices | `go.unmodelled.field`, `go.unsupported.slice`, `go.unsupported.map`, `go.unsupported.param`, `go.unsupported.convert` |
 | `TryLock`, `TryRLock`, `RLocker`, `WaitGroup.Go`; `sync.Once`, `Cond`, `Map`, `Pool` | `go.unsupported.call`, `go.unmodelled.field` |
 | `atomic.Value`, `atomic.Pointer`, atomic `And`/`Or`; atomics inside nested structs, on slice elements or on local variables | `go.unsupported.atomic`, `go.unmodelled.field` |
 | `cap`, `clear`, `min`, `max` and other builtins | `go.unsupported.call` |

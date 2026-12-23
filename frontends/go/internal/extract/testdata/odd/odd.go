@@ -52,6 +52,7 @@ type (
 )
 
 type Trees struct {
+	Huge  [1 << 20][1 << 10]int
 	N     int
 	Node  Node
 	List  List
