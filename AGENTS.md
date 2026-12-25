@@ -59,3 +59,7 @@ End-to-end tests skip with a message when tools are missing. Set
   in `docs/pt-BR/`.
 - Dependencies: current stable versions, permissive licences only (ADR 0002),
   no default features that pull in network stacks.
+
+## Business rules
+
+- **Find the existing rule first:** before creating a function, validation or calculation that implements a business rule, load the `lean-implementation` skill (`lucaswilliameufrasio/agent-skills`). Do not load it for routine edits (text, renames, an isolated test).
