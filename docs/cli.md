@@ -274,7 +274,7 @@ of untrusted code write to a cache that trusted runs read.
 ## Stored results
 
 `paths.output` is inside the analysed repository, which could ship a file that
-looks like a passing result. So Potoca keeps a receipt of every result it
+looks like a passing result. So Potoca keeps receipts of the results it
 writes in `$POTOCA_HOME/receipts`: a digest of the file and of its inputs
 (ADR 0017).
 
@@ -283,8 +283,8 @@ writes in `$POTOCA_HOME/receipts`: a digest of the file and of its inputs
 - `explain`, `report` and `reproduce` show a result without a receipt, for
   example one made on another machine, with a warning on stderr. Their exit
   code still follows the file: use `verify` as a gate, not `report`.
-- When `$POTOCA_HOME` is inside the analysed repository, receipts do not
-  count, because the repository could bring them too.
+- When `$POTOCA_HOME` is inside the analysed repository, nothing is reused,
+  because the repository could bring receipts too.
 
 Receipts are deleted after 90 days. Deleting them only means verifying again.
 

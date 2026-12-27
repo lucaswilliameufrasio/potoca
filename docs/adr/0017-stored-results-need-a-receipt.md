@@ -23,8 +23,14 @@ in seconds, so a real result for one could stand for the other.
   current inputs. Otherwise Potoca says why and verifies again.
 - `explain`, `report` and `reproduce` still accept results without a receipt,
   with a warning: showing a result from another machine is a legitimate use.
-- Receipts do not count when `$POTOCA_HOME` is inside the repository that
-  contains the project (the closest directory with `.git`, or the project).
+- Receipts do not count, and none are written, when `$POTOCA_HOME` is inside
+  the project or any repository around it, so a submodule does not hide the
+  outer one. A repository that contains the user's home directory (dotfiles
+  under version control) is the user's own and does not matter.
+- `receipts` must be a real directory, not a link, and only files named like
+  receipts are deleted.
+- A receipt that cannot be written does not fail the run. The next
+  `--changed` says that there is no record and verifies again.
 - Receipts older than 90 days are deleted.
 
 ## Alternatives
