@@ -6,6 +6,14 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- `potoca verify --changed` trusted any stored result with the right id, also
+  one that came with the analysed repository, so a repository could ship its
+  own "passed". Only results that Potoca wrote on this machine are reused now,
+  and `explain`, `report` and `reproduce` warn about others (ADR 0017). CI that
+  caches `paths.output` must cache `$POTOCA_HOME` too, outside the checkout.
+
 ## [0.2.0] - 2026-12-23
 
 First published release. Versions before it existed only as source.

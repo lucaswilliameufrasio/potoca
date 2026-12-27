@@ -125,9 +125,13 @@ potoca verify --changed --format sarif > potoca.sarif
 
 Sem `--exec`, o Potoca nunca executa o código analisado, diga o que disser o
 `potoca.toml` (`execution.allow` é ignorado, com um aviso). Isso vale
-também para repositórios de terceiros e pull requests de forks; neles, tire o
-`--changed`, que confia nos resultados já gravados. Use `--exec` só onde o
-código é confiável.
+também para repositórios de terceiros e pull requests de forks. Use `--exec` só
+onde o código é confiável.
+
+O `--changed` só reaproveita resultados que o Potoca gravou nesta máquina: ele
+guarda um registro de cada um em `$POTOCA_HOME/receipts`. Para reaproveitar
+entre execuções do CI, guarde em cache `paths.output` e `$POTOCA_HOME`, e
+deixe `$POTOCA_HOME` fora do repositório.
 
 ## 8. A verificação está pegando bugs?
 

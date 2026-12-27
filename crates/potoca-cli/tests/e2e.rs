@@ -1262,6 +1262,53 @@ fn changed_notices_everything_that_matters() {
     assert_eq!(potoca_in(dir.path().into(), &["verify"]).0, 3);
 }
 
+/// The output directory belongs to the analysed repository, which can ship a
+/// result that says "passed" under the right id.
+#[test]
+fn a_result_that_came_with_the_repository_is_not_trusted() {
+    if !ready() {
+        return;
+    }
+    let broken = COUNTER_CONTRACT.replace("N <= 1", "N == 0");
+    let dir = project(COUNTER, &broken);
+    let verify = || potoca_in(dir.path().into(), &["verify", "--changed"]);
+    let (code, _, err) = verify();
+    assert_eq!(code, 1, "{err}");
+    assert!(!err.contains("not reusing"), "nothing was stored: {err}");
+    let (code, _, err) = verify();
+    assert_eq!(code, 1);
+    assert!(err.contains("unchanged since"), "{err}");
+
+    // The same files, as someone else would commit them.
+    let out = dir.path().join(".potoca/out");
+    let forge = |text: String| text.replace("VIOLATED", "MODEL_CHECKED");
+    for e in std::fs::read_dir(out.join("results")).unwrap() {
+        let path = e.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("VIOLATED"));
+        std::fs::write(&path, forge(text)).unwrap();
+    }
+    let last = out.join("last.json");
+    std::fs::write(&last, forge(std::fs::read_to_string(&last).unwrap())).unwrap();
+    for args in [&["report"][..], &["explain"], &["reproduce"]] {
+        let (_, _, err) = potoca_in(dir.path().into(), args);
+        assert!(
+            err.contains("may not be a result of Potoca"),
+            "{args:?}: {err}"
+        );
+    }
+    let (code, out, err) = verify();
+    assert_eq!(code, 1, "a forged result was reused: {out}");
+    assert!(err.contains("not reusing the stored result"), "{err}");
+
+    // What Potoca wrote in its place is good again.
+    let (code, _, err) = verify();
+    assert_eq!(code, 1);
+    assert!(err.contains("unchanged since"), "{err}");
+    let (_, _, err) = potoca_in(dir.path().into(), &["report"]);
+    assert!(!err.contains("may not be"), "{err}");
+}
+
 #[test]
 fn error_fields_keep_their_identity_in_replays() {
     if !ready() {

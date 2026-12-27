@@ -46,6 +46,9 @@ The repository being analysed is untrusted. Potoca:
   temporary directory.
   Nothing in the repository can allow it: `execution.allow` in `potoca.toml`
   is ignored, with a warning (ADR 0016);
+- does not trust results found in `paths.output`: `--changed` reuses only what
+  has a receipt in Potoca's own data directory, outside the repository, and
+  other commands warn about the rest (ADR 0017);
 - reads contracts and `potoca.toml` only if they are regular files of at most
   1 MiB, and limits what `potoca.toml` can ask for;
 - runs every subprocess with a scrubbed environment and limits on time and
@@ -56,7 +59,9 @@ The repository being analysed is untrusted. Potoca:
   SHA-256 before use;
 - sends nothing anywhere: no telemetry, no AI services.
 
-Trusted: the Go toolchain, the JVM, TLC and the machine Potoca runs on.
+Trusted: the Go toolchain, the JVM, TLC, `$POTOCA_HOME` and the machine Potoca
+runs on. Code run with `--exec` has the rights of the user, so it can also
+write receipts.
 
 ## Supported versions
 
