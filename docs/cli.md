@@ -26,8 +26,9 @@ nightly only to build or run `potoca-rust-frontend`.
 
 ### `potoca tools install [tlc]`
 
-Downloads `tla2tools.jar` 1.8.0 from the official TLA+ GitHub release over
-HTTPS, checks its SHA-256 against the value compiled into Potoca, and stores
+Downloads `tla2tools.jar` 1.8.0 (rev `7c00e6c`) over HTTPS from an unmodified
+copy in the Potoca releases, because the TLA+ project replaces the file of its
+1.8.0 release with new builds (ADR 0018). Checks its SHA-256 against the value compiled into Potoca, and stores
 it under `$POTOCA_HOME` (default `$XDG_DATA_HOME/potoca` or
 `~/.local/share/potoca`). This is the only command that uses the network.
 

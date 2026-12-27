@@ -207,4 +207,5 @@ working on this repository: [AGENTS.md](AGENTS.md).
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at
 your option. TLC is a separate MIT-licensed program by the TLA+ project. Potoca
-downloads it from the official release and does not redistribute it.
+downloads an unmodified copy of it from its own releases, with the
+[notices](licenses/tlc-third-party.txt) of the libraries inside.

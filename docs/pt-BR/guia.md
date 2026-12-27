@@ -13,8 +13,8 @@ potoca tools install tlc
 ```
 
 `make install` coloca `potoca` e `potoca-go-frontend` em `~/.cargo/bin`.
-`tools install` baixa o `tla2tools.jar` 1.8.0 da release oficial do TLA+ e
-confere o SHA-256 antes de aceitar o arquivo. É o único comando que usa a
+`tools install` baixa o `tla2tools.jar` 1.8.0 de uma cópia, sem alterações, nas
+releases do Potoca (o projeto TLA+ troca o arquivo da release 1.8.0) e confere o SHA-256 antes de aceitar o arquivo. É o único comando que usa a
 rede.
 
 ## 2. Preparar o projeto

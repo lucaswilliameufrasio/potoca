@@ -16,6 +16,13 @@ uses [Semantic Versioning](https://semver.org/).
   and `explain`, `report` and `reproduce` warn about others (ADR 0017). CI that
   caches `paths.output` must cache `$POTOCA_HOME` too, outside the checkout.
 
+### Fixed
+
+- `potoca tools install tlc` failed with a digest mismatch since 2026-12-27,
+  because the TLA+ project replaced the file of its 1.8.0 release. Potoca now
+  downloads the build it was tested with from its own releases, unmodified and
+  with the same digest check (ADR 0018).
+
 ## [0.2.0] - 2026-12-23
 
 First published release. Versions before it existed only as source.

@@ -36,9 +36,9 @@ design relies on were checked hands-on before being used:
 | `go/packages` + `go/ssa` give a faithful, typed, per-instruction view of a method | the Go frontend (`frontends/go`) and conformance tests against the real code |
 
 Note found while checking: the TLC jar also contains `META-INF/LICENSE.md`
-(Eclipse Public License 2.0) for a bundled component. Potoca does not
-redistribute the jar; `potoca tools install tlc` downloads it from the
-official release and checks its SHA-256 (see ADR 0004).
+(Eclipse Public License 2.0) for a bundled component. Since 0.2.1
+Potoca publishes an unmodified copy of the jar with its notices, and
+`potoca tools install tlc` checks its SHA-256 (see ADR 0018).
 
 The risks in `risks.md` map to Potoca's decisions as follows:
 interleavings → ADR 0006 and `NoDataRace`; atomicity → ADR 0006; fixed-size

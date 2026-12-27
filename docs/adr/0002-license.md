@@ -1,6 +1,6 @@
 # 0002. Dual license MIT OR Apache-2.0
 
-Date: 2026-12-21 · Status: Accepted
+Date: 2026-12-21 · Status: Accepted, the paragraph on TLC superseded by [0018](0018-copy-of-the-tested-tlc.md)
 
 ## Context
 

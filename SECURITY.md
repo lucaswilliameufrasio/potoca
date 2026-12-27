@@ -55,8 +55,8 @@ The repository being analysed is untrusted. Potoca:
   output, kills its process group at the end, and runs
   TLC without network access where Linux user namespaces exist
   (`backends.tlc.sandbox = "required"` makes that mandatory);
-- downloads TLC only over HTTPS from the official release and verifies its
-  SHA-256 before use;
+- downloads TLC only over HTTPS, from an unmodified copy in the Potoca
+  releases, and verifies it against a SHA-256 compiled into Potoca (ADR 0018);
 - sends nothing anywhere: no telemetry, no AI services.
 
 Trusted: the Go toolchain, the JVM, TLC, `$POTOCA_HOME` and the machine Potoca
