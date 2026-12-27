@@ -165,4 +165,5 @@ de uso ou configuração, `4` erro de ferramenta, `5` contrato enfraquecido.
 ## Licença
 
 MIT ou Apache-2.0, à sua escolha. O TLC é um programa separado (MIT, do
-projeto TLA+). O Potoca o baixa da release oficial e não o redistribui.
+projeto TLA+). O Potoca baixa uma cópia sem alterações das próprias
+releases, com os [avisos](licenses/tlc-third-party.txt) das bibliotecas incluídas.

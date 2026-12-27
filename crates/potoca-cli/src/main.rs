@@ -11,6 +11,7 @@ mod discover;
 mod mutate;
 mod output;
 mod pipeline;
+mod receipts;
 mod render;
 mod replay;
 mod suggest;
@@ -25,6 +26,7 @@ use potoca_core::{ContractResult, Replay, Status};
 
 use crate::config::Project;
 use crate::pipeline::{Env, PrepareError};
+use crate::receipts::Receipts;
 
 const EXIT_USAGE: u8 = 3;
 const EXIT_TOOL: u8 = 4;
@@ -741,14 +743,62 @@ fn results_dir(p: &Project) -> PathBuf {
     p.output_dir().join("results")
 }
 
-fn store(p: &Project, results: &[ContractResult]) -> Result<(), Failure> {
+/// Store results, with the key of the inputs each one came from (empty when
+/// nothing was verified).
+fn store(p: &Project, results: &[ContractResult], keys: &[String]) -> Result<(), Failure> {
     let dir = output::dir(p, "results").map_err(tool)?;
-    for r in results {
+    // Without receipts the results are still good, but later runs cannot tell
+    // that they are Potoca's, and say so.
+    let receipts = Receipts::open(&p.root).ok();
+    let write = |path: &Path, text: &str, key: &str| {
+        output::write(path, text).map_err(tool)?;
+        if let Some(r) = &receipts {
+            let _ = r.record(text, key);
+        }
+        Ok(())
+    };
+    for (r, key) in results.iter().zip(keys) {
         let text = serde_json::to_string_pretty(r).map_err(|e| tool(e.to_string()))?;
-        output::write(&dir.join(format!("{}.json", r.id)), &text).map_err(tool)?;
+        write(&dir.join(format!("{}.json", r.id)), &text, key)?;
     }
     let text = serde_json::to_string_pretty(results).map_err(|e| tool(e.to_string()))?;
-    output::write(&p.output_dir().join("last.json"), &text).map_err(tool)
+    write(&p.output_dir().join("last.json"), &text, "")?;
+    if let Some(r) = &receipts {
+        r.prune();
+    }
+    Ok(())
+}
+
+/// The stored result for exactly these inputs, if Potoca wrote it. What is in
+/// the output directory may come from the analysed repository.
+fn reusable(p: &Project, key: &str) -> Option<ContractResult> {
+    let id = pipeline::id_of(key);
+    let path = results_dir(p).join(format!("{id}.json"));
+    let text = potoca_core::files::read_text(&path, MAX_RESULT).ok()?;
+    let refuse = |why: &str| eprintln!("not reusing the stored result {id}: {why}");
+    match Receipts::open(&p.root).map(|r| r.key(&text)) {
+        Ok(Some(k)) if k == key => {
+            let r: ContractResult = serde_json::from_str(&text).ok()?;
+            return (r.id == id).then_some(r);
+        }
+        Ok(Some(_)) => refuse("it was made from other inputs"),
+        Ok(None) => refuse("Potoca has no record of writing it on this machine"),
+        Err(e) => refuse(&e),
+    }
+    None
+}
+
+/// Say when a result that is about to be shown may not come from Potoca.
+fn warn_unrecorded(p: &Project, path: &Path, text: &str) {
+    let why = match Receipts::open(&p.root).map(|r| r.key(text)) {
+        Ok(Some(_)) => return,
+        Ok(None) => "Potoca has no record of writing it on this machine".to_string(),
+        Err(e) => e,
+    };
+    eprintln!(
+        "warning: {} may not be a result of Potoca: {why}. Run `potoca verify` for a verdict you can trust",
+        path.display()
+    );
 }
 
 /// Largest stored result, in bytes.
@@ -767,6 +817,7 @@ fn load_result(p: &Project, id: &str) -> Result<ContractResult, Failure> {
             r.id
         )));
     }
+    warn_unrecorded(p, &path, &text);
     Ok(r)
 }
 
@@ -786,8 +837,11 @@ fn load_results(p: &Project, which: &str) -> Result<Vec<ContractResult>, Failure
     if which != "last" {
         return Ok(vec![load_result(p, which)?]);
     }
-    let text = read_result(&p.output_dir().join("last.json"), which)?;
-    serde_json::from_str(&text).map_err(|e| tool(e.to_string()))
+    let path = p.output_dir().join("last.json");
+    let text = read_result(&path, which)?;
+    let results = serde_json::from_str(&text).map_err(|e| tool(e.to_string()))?;
+    warn_unrecorded(p, &path, &text);
+    Ok(results)
 }
 
 fn exit_for(results: &[ContractResult]) -> u8 {
@@ -850,22 +904,26 @@ fn verify(cwd: &Path, trust: bool, args: RunArgs, model_only: bool) -> Result<u8
     )?;
     let files = select(&p, cwd, &args.contracts)?;
     let mut results = Vec::new();
+    let mut keys = Vec::new();
     for f in &files {
         if args.format == Format::Human {
             eprintln!("verifying {} ...", p.relative(f));
         }
         let res = match pipeline::prepare(&env, f) {
-            Err(PrepareError::Result(r)) => *r,
+            Err(PrepareError::Result(r)) => {
+                keys.push(String::new());
+                *r
+            }
             Ok(prep) => {
-                let id = pipeline::result_id(
+                let key = pipeline::result_key(
                     &prep.rel,
                     &prep.text,
                     &prep.module.source_hash,
                     &env.tlc_fingerprint,
                 );
+                keys.push(key.clone());
                 let reuse = if args.changed {
-                    load_result(&p, &id)
-                        .ok()
+                    reusable(&p, &key)
                         // A tool that failed may work now.
                         .filter(|r| {
                             let failed = |s: Status| s == Status::Error;
@@ -883,7 +941,7 @@ fn verify(cwd: &Path, trust: bool, args: RunArgs, model_only: bool) -> Result<u8
                 match reuse {
                     Some(r) => {
                         if args.format == Format::Human {
-                            eprintln!("  unchanged since {id}: reusing the stored result");
+                            eprintln!("  unchanged since {}: reusing the stored result", r.id);
                         }
                         r
                     }
@@ -893,7 +951,7 @@ fn verify(cwd: &Path, trust: bool, args: RunArgs, model_only: bool) -> Result<u8
         };
         results.push(res);
     }
-    store(&p, &results)?;
+    store(&p, &results, &keys)?;
     emit(&results, args.format, args.verbose)?;
     Ok(exit_for(&results))
 }

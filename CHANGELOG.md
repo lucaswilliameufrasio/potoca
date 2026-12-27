@@ -6,6 +6,23 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-27
+
+### Security
+
+- `potoca verify --changed` trusted any stored result with the right id, also
+  one that came with the analysed repository, so a repository could ship its
+  own "passed". Only results that Potoca wrote on this machine are reused now,
+  and `explain`, `report` and `reproduce` warn about others (ADR 0017). CI that
+  caches `paths.output` must cache `$POTOCA_HOME` too, outside the checkout.
+
+### Fixed
+
+- `potoca tools install tlc` failed with a digest mismatch since 2026-12-27,
+  because the TLA+ project replaced the file of its 1.8.0 release. Potoca now
+  downloads the build it was tested with from its own releases, unmodified and
+  with the same digest check (ADR 0018).
+
 ## [0.2.0] - 2026-12-23
 
 First published release. Versions before it existed only as source.
@@ -166,5 +183,6 @@ Rust frontend is newer and covers less than the Go one.
 - Values outside TLC's 32-bit integers are reported as `INCONCLUSIVE` before
   TLC runs, naming where the value came from.
 
-[Unreleased]: https://github.com/lucaswilliameufrasio/potoca/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/lucaswilliameufrasio/potoca/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/lucaswilliameufrasio/potoca/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/lucaswilliameufrasio/potoca/releases/tag/v0.2.0

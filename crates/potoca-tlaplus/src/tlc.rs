@@ -9,11 +9,12 @@ use std::time::Duration;
 
 use potoca_core::process;
 
-/// Release of TLC Potoca is tested against, with the published digest of
-/// `tla2tools.jar` (GitHub release asset `digest` field).
+/// The build of TLC that Potoca is tested against. The TLA+ project replaces
+/// the file of its 1.8.0 release with new builds, so this is an unmodified
+/// copy of the tested one (ADR 0018). The digest is what makes it trusted, not
+/// the address.
 pub const TLC_VERSION: &str = "1.8.0";
-pub const TLC_URL: &str =
-    "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar";
+pub const TLC_URL: &str = "https://github.com/lucaswilliameufrasio/potoca/releases/download/tlc-1.8.0-7c00e6c/tla2tools.jar";
 pub const TLC_SHA256: &str = "b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

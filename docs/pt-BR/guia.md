@@ -13,8 +13,8 @@ potoca tools install tlc
 ```
 
 `make install` coloca `potoca` e `potoca-go-frontend` em `~/.cargo/bin`.
-`tools install` baixa o `tla2tools.jar` 1.8.0 da release oficial do TLA+ e
-confere o SHA-256 antes de aceitar o arquivo. É o único comando que usa a
+`tools install` baixa o `tla2tools.jar` 1.8.0 de uma cópia, sem alterações, nas
+releases do Potoca (o projeto TLA+ troca o arquivo da release 1.8.0) e confere o SHA-256 antes de aceitar o arquivo. É o único comando que usa a
 rede.
 
 ## 2. Preparar o projeto
@@ -125,9 +125,13 @@ potoca verify --changed --format sarif > potoca.sarif
 
 Sem `--exec`, o Potoca nunca executa o código analisado, diga o que disser o
 `potoca.toml` (`execution.allow` é ignorado, com um aviso). Isso vale
-também para repositórios de terceiros e pull requests de forks; neles, tire o
-`--changed`, que confia nos resultados já gravados. Use `--exec` só onde o
-código é confiável.
+também para repositórios de terceiros e pull requests de forks. Use `--exec` só
+onde o código é confiável.
+
+O `--changed` só reaproveita resultados que o Potoca gravou nesta máquina: ele
+guarda um registro de cada um em `$POTOCA_HOME/receipts`. Para reaproveitar
+entre execuções do CI, guarde em cache `paths.output` e `$POTOCA_HOME`, e
+deixe `$POTOCA_HOME` fora do repositório.
 
 ## 8. A verificação está pegando bugs?
 

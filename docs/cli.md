@@ -26,8 +26,9 @@ nightly only to build or run `potoca-rust-frontend`.
 
 ### `potoca tools install [tlc]`
 
-Downloads `tla2tools.jar` 1.8.0 from the official TLA+ GitHub release over
-HTTPS, checks its SHA-256 against the value compiled into Potoca, and stores
+Downloads `tla2tools.jar` 1.8.0 (rev `7c00e6c`) over HTTPS from an unmodified
+copy in the Potoca releases, because the TLA+ project replaces the file of its
+1.8.0 release with new builds (ADR 0018). Checks its SHA-256 against the value compiled into Potoca, and stores
 it under `$POTOCA_HOME` (default `$XDG_DATA_HOME/potoca` or
 `~/.local/share/potoca`). This is the only command that uses the network.
 
@@ -111,7 +112,7 @@ or with `./...`, every contract runs.
 | Option | Effect |
 |---|---|
 | `--format human\|json\|sarif` | Output format (default human). JSON is an array of results; SARIF is 2.1.0 with code flows, and with the assumptions of each contract in the run's properties. |
-| `--changed` | Reuse stored results whose inputs did not change (contract text, source hash, `go.mod`, the Go toolchain and frontend, Java, TLC version and settings, Potoca version). A result with an `ERROR` is never reused. It trusts what is in `paths.output`: do not use it with results that come from a repository you do not trust. With `--exec`, counterexamples are replayed and `--conformance` runs again: only results that need neither are reused. |
+| `--changed` | Reuse stored results whose inputs did not change (contract text, source hash, `go.mod`, the Go toolchain and frontend, Java, TLC version and settings, Potoca version). A result with an `ERROR` is never reused. Only results that Potoca wrote on this machine are reused (see [Stored results](#stored-results)). With `--exec`, counterexamples are replayed and `--conformance` runs again: only results that need neither are reused. |
 | `--exec` | Run project code in this run, to replay counterexamples and for `--conformance`. Without it, replays are reported as not run. |
 | `--no-exec` | Never run project code. This is the default. |
 | `--conformance` | Differential test: model versus compiled code on random call sequences. Requires `--exec`. |
@@ -264,8 +265,29 @@ potoca contracts diff --base origin/main
 potoca verify --changed --format sarif > potoca.sarif
 ```
 
-This never runs project code, also for pull requests from forks. Leave out
-`--changed` if they could bring their own `paths.output`. Add `--exec` where the code is trusted, to confirm counterexamples on it.
+This never runs project code, also for pull requests from forks. Add `--exec`
+where the code is trusted, to confirm counterexamples on it.
+
+For `--changed` to reuse anything between runs, cache both `paths.output` and
+`$POTOCA_HOME`, and keep `$POTOCA_HOME` outside the checkout. Do not let runs
+of untrusted code write to a cache that trusted runs read.
+
+## Stored results
+
+`paths.output` is inside the analysed repository, which could ship a file that
+looks like a passing result. So Potoca keeps receipts of the results it
+writes in `$POTOCA_HOME/receipts`: a digest of the file and of its inputs
+(ADR 0017).
+
+- `--changed` reuses a result only if it has a receipt for the same inputs.
+  Otherwise it says why and verifies again.
+- `explain`, `report` and `reproduce` show a result without a receipt, for
+  example one made on another machine, with a warning on stderr. Their exit
+  code still follows the file: use `verify` as a gate, not `report`.
+- When `$POTOCA_HOME` is inside the analysed repository, nothing is reused,
+  because the repository could bring receipts too.
+
+Receipts are deleted after 90 days. Deleting them only means verifying again.
 
 Upload `potoca.sarif` to your code-scanning tool. Potoca sends nothing
 anywhere itself.

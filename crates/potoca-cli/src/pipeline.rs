@@ -95,8 +95,9 @@ pub fn contract_hash(text: &str) -> String {
     format!("sha256:{}", hex::encode(Sha256::digest(text.as_bytes())))
 }
 
-/// Two files with the same text are two contracts.
-pub fn result_id(rel: &str, text: &str, source_hash: &str, tlc_fp: &str) -> String {
+/// Everything a result depends on. Two files with the same text are two
+/// contracts.
+pub fn result_key(rel: &str, text: &str, source_hash: &str, tlc_fp: &str) -> String {
     let mut h = Sha256::new();
     h.update(rel.as_bytes());
     h.update([0]);
@@ -107,7 +108,17 @@ pub fn result_id(rel: &str, text: &str, source_hash: &str, tlc_fp: &str) -> Stri
     h.update(source_hash.as_bytes());
     h.update([0]);
     h.update(tlc_fp.as_bytes());
-    format!("r-{}", &hex::encode(h.finalize())[..12])
+    hex::encode(h.finalize())
+}
+
+/// A short name for people. It is too short to tell apart inputs that someone
+/// chose to have the same id: compare keys for that.
+pub fn result_id(rel: &str, text: &str, source_hash: &str, tlc_fp: &str) -> String {
+    id_of(&result_key(rel, text, source_hash, tlc_fp))
+}
+
+pub fn id_of(key: &str) -> String {
+    format!("r-{}", &key[..12])
 }
 
 pub fn reproduce_cmd(id: &str) -> String {
