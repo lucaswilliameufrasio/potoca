@@ -3632,7 +3632,7 @@ fn overflow_cond(op: MirBinOp, ty: &Type, l: Expr, r: Expr) -> Result<Expr, Stri
                 rhs: Box::new(changed),
             })
         }
-        (MirBinOp::Mul, Type::Int { bits, signed, .. }) if *bits <= 32 => {
+        (MirBinOp::Mul, Type::Int { bits, signed, .. }) if *bits < 32 => {
             let wide = Type::Int {
                 bits: 64,
                 signed: true,
@@ -3678,16 +3678,7 @@ fn overflow_cond(op: MirBinOp, ty: &Type, l: Expr, r: Expr) -> Result<Expr, Stri
                 rhs: Box::new(above),
             })
         }
-        (MirBinOp::Mul, Type::Int { bits: 64, .. }) => {
-            // Any operand TLC can represent is within 32 bits, and the product
-            // of two such values fits in 64 bits. Overflow is impossible in
-            // every state the checker explores.
-            let _ = (l, r);
-            Ok(Expr::Const {
-                value: Value::Bool(false),
-                ty: Type::Bool,
-            })
-        }
+        (MirBinOp::Mul, Type::Int { bits: 32 | 64, .. }) => Ok(shapes::mul_overflow(ty, l, r)),
         (MirBinOp::Sub, Type::Int { signed: true, .. }) => {
             let zero = const_int(ty, 0);
             let ls = Expr::Binary {

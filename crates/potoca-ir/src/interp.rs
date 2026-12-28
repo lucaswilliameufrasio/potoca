@@ -833,15 +833,13 @@ fn eval(frame: &Frame<'_>, e: &Expr) -> Result<Value, InterpError> {
         Expr::Binary { op, ty, lhs, rhs } => {
             let a = eval(frame, lhs)?;
             match op {
+                // The right side is evaluated only when it matters, as in
+                // TLA+: it may divide by something the left side excludes.
                 BinOp::And => {
-                    // Not short-circuiting at IR level: SSA already lowered
-                    // short-circuit control flow into branches.
-                    let b = eval(frame, rhs)?;
-                    return Ok(Value::Bool(as_bool(&a)? && as_bool(&b)?));
+                    return Ok(Value::Bool(as_bool(&a)? && as_bool(&eval(frame, rhs)?)?));
                 }
                 BinOp::Or => {
-                    let b = eval(frame, rhs)?;
-                    return Ok(Value::Bool(as_bool(&a)? || as_bool(&b)?));
+                    return Ok(Value::Bool(as_bool(&a)? || as_bool(&eval(frame, rhs)?)?));
                 }
                 _ => {}
             }

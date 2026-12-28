@@ -124,6 +124,71 @@ fn binary(op: BinOp, ty: &Type, l: Expr, r: Expr) -> Expr {
     }
 }
 
+fn and(l: Expr, r: Expr) -> Expr {
+    binary(BinOp::And, &Type::Bool, l, r)
+}
+
+/// `l * r` does not fit in `ty`, of 32 or 64 bits: dividing the wrapped
+/// product by `l` does not give `r` back. `MIN / -1` wraps to `MIN`, so that
+/// case is apart.
+pub(super) fn mul_overflow(ty: &Type, l: Expr, r: Expr) -> Expr {
+    let wrapped = wrapping_expr(BinOp::Mul, ty.clone(), l.clone(), r.clone());
+    let back = binary(BinOp::Div, ty, wrapped, l.clone());
+    let lost = and(
+        binary(BinOp::Ne, ty, l.clone(), zero(ty)),
+        binary(BinOp::Ne, ty, back, r.clone()),
+    );
+    let (Type::Int { signed: true, .. }, Some((min, _))) = (ty, ty.int_range()) else {
+        return lost;
+    };
+    let negated_min = and(
+        binary(BinOp::Eq, ty, l, const_int(ty, -1)),
+        binary(BinOp::Eq, ty, r, const_int(ty, min)),
+    );
+    binary(BinOp::Or, &Type::Bool, lost, negated_min)
+}
+
+/// The largest or smallest value of `ty`. One that TLC cannot hold is written
+/// as a sum that stops TLC when it is computed: as a constant it would be
+/// refused also where it is never used.
+fn limit(ty: &Type, high: bool) -> Result<Expr, String> {
+    let (lo, hi) = ty.int_range().ok_or("integer type has no range")?;
+    let Type::Int { bits, signed, .. } = *ty else {
+        return Err("integer type has no range".into());
+    };
+    let unsigned_max = |ty: &Type| Expr::Convert {
+        to: ty.clone(),
+        operand: Box::new(const_int(&tag_ty(), -1)),
+    };
+    let signed_max = || {
+        if bits < 64 {
+            return const_int(ty, hi);
+        }
+        let u64_ty = Type::Int {
+            bits: 64,
+            signed: false,
+            name: None,
+        };
+        Expr::Convert {
+            to: ty.clone(),
+            operand: Box::new(binary(
+                BinOp::Div,
+                &u64_ty,
+                unsigned_max(&u64_ty),
+                const_int(&u64_ty, 2),
+            )),
+        }
+    };
+    Ok(match (signed, high) {
+        _ if bits < 32 => const_int(ty, if high { hi } else { lo }),
+        (false, true) => unsigned_max(ty),
+        (false, false) => zero(ty),
+        (true, true) => signed_max(),
+        // -1 - MAX
+        (true, false) => binary(BinOp::Sub, ty, const_int(ty, -1), signed_max()),
+    })
+}
+
 fn to_block(block: u32) -> Target {
     Target {
         block,
@@ -470,42 +535,107 @@ impl Translator<'_, '_> {
         if bits > 64 {
             return Err("checked_* and saturating_* on 128-bit integers are not modelled".into());
         }
+        if bits >= 32 {
+            return Ok(self.exact_wide(op, ty, signed, l, r, span, instrs));
+        }
         let wide = tag_ty();
         let widen = |e: Expr| Expr::Convert {
             to: wide.clone(),
             operand: Box::new(e),
         };
-        let dst = self.fresh_reg(wide.clone());
-        instrs.push(Instr {
-            kind: InstrKind::Let {
-                dst: dst.clone(),
-                value: binary(op, &wide, widen(l.clone()), widen(r.clone())),
-            },
-            span: span.clone(),
-        });
-        let value = Expr::Reg { id: dst };
-        let (below, above) = if bits < 64 {
-            let (lo, hi) = ty.int_range().ok_or("integer type has no range")?;
-            let below = binary(BinOp::Lt, &wide, value.clone(), const_int(&wide, lo));
-            let above = binary(BinOp::Gt, &wide, value.clone(), const_int(&wide, hi));
-            (
-                (signed || op == BinOp::Sub).then_some(below),
-                (signed || op != BinOp::Sub).then_some(above),
-            )
-        } else {
-            // The checker holds 32-bit integers only. Results outside them
-            // stop it without a verdict, so the one case left is below zero.
-            let below = binary(BinOp::Lt, ty, l, r);
-            ((!signed && op == BinOp::Sub).then_some(below), None)
-        };
+        let value = binary(op, &wide, widen(l), widen(r));
+        let value = self.bind(&wide, value, span, instrs);
+        let (lo, hi) = ty.int_range().ok_or("integer type has no range")?;
         Ok(Exact {
+            below: Some(binary(
+                BinOp::Lt,
+                &wide,
+                value.clone(),
+                const_int(&wide, lo),
+            )),
+            above: Some(binary(
+                BinOp::Gt,
+                &wide,
+                value.clone(),
+                const_int(&wide, hi),
+            )),
             value: Expr::Convert {
                 to: ty.clone(),
                 operand: Box::new(value),
             },
+        })
+    }
+
+    /// For 32 and 64 bits the limits of the type are numbers that TLC cannot
+    /// hold, so the conditions look at the wrapped result instead. They always
+    /// use it where an overflow is possible: a result that TLC cannot hold
+    /// then stops the run, and is not taken for one that fits.
+    #[allow(clippy::too_many_arguments)]
+    fn exact_wide(
+        &mut self,
+        op: BinOp,
+        ty: &Type,
+        signed: bool,
+        l: Expr,
+        r: Expr,
+        span: &Span,
+        instrs: &mut Vec<Instr>,
+    ) -> Exact {
+        let wrapped = wrapping_expr(op, ty.clone(), l.clone(), r.clone());
+        if op == BinOp::Sub && !signed {
+            // Below zero there is no value to compute, so it is not bound
+            // here but used where it is known to fit.
+            return Exact {
+                value: wrapped,
+                below: Some(binary(BinOp::Lt, ty, l, r)),
+                above: None,
+            };
+        }
+        let value = self.bind(ty, wrapped, span, instrs);
+        let negative = |e: &Expr| binary(BinOp::Lt, ty, e.clone(), zero(ty));
+        let positive = |e: &Expr| binary(BinOp::Ge, ty, e.clone(), zero(ty));
+        let (below, above) = match (op, signed) {
+            (BinOp::Add, false) => (None, Some(binary(BinOp::Lt, ty, value.clone(), l))),
+            (BinOp::Mul, false) => (None, Some(mul_overflow(ty, l, r))),
+            (BinOp::Mul, true) => {
+                let same = |op| binary(op, &Type::Bool, negative(&l), negative(&r));
+                let overflow = mul_overflow(ty, l.clone(), r.clone());
+                (
+                    Some(and(same(BinOp::Ne), overflow.clone())),
+                    Some(and(same(BinOp::Eq), overflow)),
+                )
+            }
+            // A sum overflows when both sides have a sign and the result has
+            // the other one. `l - r` is `l + (-r)`.
+            _ => {
+                let (r_low, r_high) = if op == BinOp::Sub {
+                    (positive(&r), negative(&r))
+                } else {
+                    (negative(&r), positive(&r))
+                };
+                (
+                    Some(and(and(negative(&l), r_low), positive(&value))),
+                    Some(and(and(positive(&l), r_high), negative(&value))),
+                )
+            }
+        };
+        Exact {
+            value,
             below,
             above,
-        })
+        }
+    }
+
+    fn bind(&mut self, ty: &Type, value: Expr, span: &Span, instrs: &mut Vec<Instr>) -> Expr {
+        let dst = self.fresh_reg(ty.clone());
+        instrs.push(Instr {
+            kind: InstrKind::Let {
+                dst: dst.clone(),
+                value,
+            },
+            span: span.clone(),
+        });
+        Expr::Reg { id: dst }
     }
 
     /// `checked_*` and `saturating_*`.
@@ -541,14 +671,13 @@ impl Translator<'_, '_> {
             }
             Ok(this.arm(out, target, span))
         };
-        let (lo, hi) = ty.int_range().ok_or("integer type has no range")?;
-        let bound = |v| saturating.then(|| const_int(&ty, v));
+        let bound = |high| saturating.then(|| limit(&ty, high)).transpose();
         let mut next = store(self, Some(exact.value))?;
         let mut term = Terminator::Jump {
             target: to_block(next),
             span: span.clone(),
         };
-        for (cond, value) in [(exact.above, bound(hi)), (exact.below, bound(lo))] {
+        for (cond, value) in [(exact.above, bound(true)?), (exact.below, bound(false)?)] {
             let Some(cond) = cond else { continue };
             if let Terminator::Branch { .. } = term {
                 next = self.fresh_synth();

@@ -230,3 +230,105 @@ impl S {
         assert_eq!(rs[0]["status"], "UNSUPPORTED", "{action}: {}", rs[0]);
     }
 }
+
+/// At the limits of 32 and 64 bits the interpreter follows the compiled
+/// program, and TLC, which cannot hold such numbers, gives no verdict.
+#[test]
+fn rust_bounded_arithmetic_is_exact_at_the_limits_of_wide_types() {
+    if !ready_rust() {
+        return;
+    }
+    for (ty, limits) in [
+        ("u32", "0, 1, 2, 65536, 2147483648, 4294967295"),
+        (
+            "i32",
+            "-2147483648, -2147483647, -65536, -1, 0, 1, 2, 65536, 2147483647",
+        ),
+        (
+            "u64",
+            "0, 1, 2, 4294967296, 9223372036854775808, 18446744073709551615",
+        ),
+        (
+            "i64",
+            "-9223372036854775808, -4294967296, -1, 0, 1, 2, 4294967296, 9223372036854775807",
+        ),
+    ] {
+        let mut lib = "#[derive(Default)]\npub struct S { pub n: TY, pub none: bool }\nimpl S {\n"
+            .to_string();
+        let mut actions = String::new();
+        for op in ["add", "sub", "mul"] {
+            lib += &format!(
+                "    pub fn c_{op}(&mut self, a: TY, b: TY) {{ let r = a.checked_{op}(b); self.none = r.is_none(); self.n = r.unwrap_or(7); }}\n    pub fn s_{op}(&mut self, a: TY, b: TY) {{ self.n = a.saturating_{op}(b); }}\n    pub fn p_{op}(&mut self, a: TY, b: TY) {{ self.n = a {} b; }}\n",
+                match op {
+                    "add" => "+",
+                    "sub" => "-",
+                    _ => "*",
+                },
+            );
+            for kind in ["c", "s", "p"] {
+                actions += &format!(
+                    "  - {{ name: {kind}_{op}, params: {{ a: {{ values: [LIMITS] }}, b: {{ values: [LIMITS] }} }} }}\n"
+                );
+            }
+        }
+        lib += "}\n";
+        let contract = format!("version: 1\ntarget: {{ language: rust, package: ., type: S }}\nactions:\n{actions}model: {{ max_calls: 3 }}\nchecks: {{ vacuity: false }}\n").replace("LIMITS", limits);
+        let dir = rust_project(&lib.replace("TY", ty), &contract);
+        let config = "version = 1\n[execution]\nconformance_samples = 400\n";
+        std::fs::write(dir.path().join("potoca.toml"), config).unwrap();
+        let (_, rs) = json_in(dir.path().into(), &["verify", "--exec", "--conformance"]);
+        let p = prop(&rs[0], "Conformance");
+        assert_eq!(p["status"], "PROPERTY_TESTED", "{ty}: {p}");
+        assert_eq!(rs[0]["status"], "INCONCLUSIVE", "{ty}: {}", rs[0]);
+    }
+}
+
+/// Numbers that TLC can hold do get a verdict in the wide types.
+#[test]
+fn rust_bounded_arithmetic_on_wide_types_gets_a_verdict() {
+    if !ready_rust() {
+        return;
+    }
+    for ty in ["u32", "i32", "u64", "i64", "usize"] {
+        let lib = "#[derive(Default)]\npub struct S { pub n: TY, pub none: bool }\nimpl S {\n    pub fn go(&mut self, a: TY, b: TY) { let r = a.checked_sub(b); self.none = r.is_none(); self.n = a.saturating_mul(b).saturating_add(3).saturating_sub(b); if let Some(v) = r.unwrap_or(1).checked_mul(2) { self.n = self.n.checked_add(v).unwrap(); } }\n}\n";
+        let action = format!(
+            "{{ name: go, params: {{ a: {{ values: [0, 1, 5] }}, b: {{ values: [0, 2, 5] }} }}, ensures: [{{ name: R, assert: \"none == ({})\" }}] }}",
+            if ty.starts_with('i') {
+                "false"
+            } else {
+                "a < b"
+            }
+        );
+        let dir = rust_project(&lib.replace("TY", ty), &contract(&action));
+        let (code, rs) = json_in(dir.path().into(), &["verify", "--exec", "--conformance"]);
+        assert_eq!(code, 0, "{ty}: {}", rs[0]);
+    }
+}
+
+/// The result is not used, so nothing else would stop the checker.
+#[test]
+fn rust_overflow_that_nothing_uses_is_not_a_pass() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#![allow(arithmetic_overflow)]
+#[derive(Default)]
+pub struct S { pub out: i64 }
+impl S {
+    pub fn plain_i(&mut self) { let b = i64::MAX; let d = b * 2; self.out = 2; let _ = d; }
+    pub fn plain_u(&mut self) { let b = u64::MAX; let d = b * 2; self.out = 2; let _ = d; }
+    pub fn checked(&mut self) { let b = i64::MAX; self.out = if b.checked_add(1).is_none() { 1 } else { 2 }; }
+    pub fn product(&mut self) { self.out = if u64::MAX.checked_mul(3).is_none() { 1 } else { 2 }; }
+    pub fn narrow(&mut self) { self.out = if 4_000_000_000u32.checked_mul(4_000_000_000).is_none() { 1 } else { 2 }; }
+}
+"#;
+    for action in ["plain_i", "plain_u", "checked", "product", "narrow"] {
+        let action =
+            format!("{{ name: {action}, ensures: [{{ name: R, assert: \"out == 2\" }}] }}");
+        let dir = rust_project(lib, &contract(&action));
+        let (code, rs) = json_in(dir.path().into(), &["verify"]);
+        assert_ne!(code, 0, "{action}: {}", rs[0]);
+        assert_ne!(rs[0]["status"], "BOUNDED_VERIFIED", "{action}");
+    }
+}

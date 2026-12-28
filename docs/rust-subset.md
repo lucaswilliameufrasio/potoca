@@ -99,18 +99,16 @@ happens. Only explicit `wrapping_*` is exempt.
 A wrapped `u32` or `u64` value above TLC's 32-bit integers is
 `INCONCLUSIVE`, never a wrong verdict.
 
-`checked_*` and `saturating_*` compute the exact result in 64 bits and
-branch on whether it fits. They are never a `NoOverflow` violation, for the
-same reason. For 64-bit types the only result out of range that the checker
-can reach is an unsigned one below zero: any other involves numbers that TLC
-cannot hold, and the run stops as `INCONCLUSIVE`. 128-bit integers are
-refused.
+`checked_*` and `saturating_*` branch on whether the exact result fits. They
+are never a `NoOverflow` violation, for the same reason. For 32 and 64 bits,
+a result that TLC cannot hold stops the run as `INCONCLUSIVE`. 128-bit
+integers are refused.
 
 Debug `*` is checked against the exact mathematical product. For widths of
-32 bits or fewer, both operands are widened to 64 bits, multiplied, and
-compared with the original type's range. For 64-bit types, every operand
-TLC can represent fits in 32 bits, so the product fits in 64 bits and
-cannot overflow in any state the checker explores. 128-bit debug multiply
+16 bits or fewer, both operands are widened to 64 bits, multiplied, and
+compared with the original type's range. For 32 and 64 bits the product is
+divided by one factor, which gives the other one back unless it overflowed.
+A product that TLC cannot hold stops the run as `INCONCLUSIVE`. 128-bit debug multiply
 stays diagnosed: the IR multiply wraps, and a 128-bit product does not fit
 in the integers TLC uses.
 

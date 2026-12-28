@@ -14,6 +14,9 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Rust: a 64-bit `*` that overflows was reported as `NoPanic` verified when
+  its factors were constants too large for TLC and nothing used the product.
+  The panic is now checked, and such a run is `INCONCLUSIVE`.
 - In a directory without a Go module or Rust crate, `potoca discover` reported
   "no candidates" as a success. `discover` and `suggest` now fail and name the
   subdirectories that have one, and `potoca init` warns.
