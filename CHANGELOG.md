@@ -6,6 +6,18 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Rust: `for` over integer ranges, `len()` of arrays, `checked_*` and
+  `saturating_*` for `+`, `-` and `*`, and `Option` and `Result` values inside
+  a method, with `?`, `match`, `unwrap`, `unwrap_or`, `ok_or` and similar.
+
+### Fixed
+
+- In a directory without a Go module or Rust crate, `potoca discover` reported
+  "no candidates" as a success. `discover` and `suggest` now fail and name the
+  subdirectories that have one, and `potoca init` warns.
+
 ## [0.2.1] - 2026-12-27
 
 ### Security

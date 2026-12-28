@@ -14,6 +14,8 @@ use serde_json::Value;
 mod honesty;
 #[path = "e2e/hostile.rs"]
 mod hostile;
+#[path = "e2e/rust_common.rs"]
+mod rust_common;
 
 fn examples() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/tickets")
@@ -1260,6 +1262,28 @@ fn changed_notices_everything_that_matters() {
     assert_eq!(rs[1]["contract"], "small");
     edit("potoca.toml", "\"off\"", "\"requierd\"");
     assert_eq!(potoca_in(dir.path().into(), &["verify"]).0, 3);
+}
+
+/// "No candidates" must not be the answer when the Go code is in a
+/// subdirectory, or when there is none.
+#[test]
+fn a_directory_without_a_module_is_not_an_empty_one() {
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::create_dir(repo.path().join("web")).unwrap();
+    let run = |args: &[&str]| potoca_in(repo.path().into(), args);
+    for args in [&["discover"][..], &["suggest", "Stock"]] {
+        let (code, _, err) = run(args);
+        assert_eq!(code, 3, "{err}");
+        assert!(err.contains("Go and Rust code only"), "{err}");
+    }
+    std::fs::create_dir(repo.path().join("api")).unwrap();
+    std::fs::write(repo.path().join("api/go.mod"), "module x\n").unwrap();
+    let (code, _, err) = run(&["discover"]);
+    assert_eq!(code, 3);
+    assert!(err.contains("there: api"), "{err}");
+    let (code, _, err) = run(&["init"]);
+    assert_eq!(code, 0);
+    assert!(err.contains("warning: no go.mod"), "{err}");
 }
 
 /// The output directory belongs to the analysed repository, which can ship a

@@ -8,6 +8,7 @@
 mod config;
 mod conformance;
 mod discover;
+mod modules;
 mod mutate;
 mod output;
 mod pipeline;
@@ -358,6 +359,9 @@ fn init(cwd: &Path) -> Result<u8, Failure> {
     )
     .map_err(tool)?;
     println!("created potoca.toml and .potoca/ (contracts in .potoca/contracts/)");
+    if let Some(why) = modules::missing(cwd) {
+        eprintln!("warning: {why}");
+    }
     println!("next: write a contract, then run `potoca doctor` and `potoca verify`");
     Ok(0)
 }
@@ -1034,6 +1038,12 @@ fn check(cwd: &Path, trust: bool, contracts: &[String], format: Format) -> Resul
     Ok(worst)
 }
 
+/// Without a module there is nothing to look at, which is not the same as
+/// finding nothing.
+fn require_module(p: &Project) -> Result<(), Failure> {
+    modules::missing(&p.root).map_or(Ok(()), |why| Err(usage(why)))
+}
+
 fn run_discover(
     cwd: &Path,
     trust: bool,
@@ -1053,6 +1063,7 @@ fn run_discover(
     let p = project_or_cwd(cwd)?;
     refuse_rust_discovery(&p, "discover")?;
     let programs = p.programs(trust).map_err(usage)?;
+    require_module(&p)?;
     let frontend = potoca_go::locate_frontend(programs.frontend.as_deref())
         .map(|b| potoca_go::Frontend::new(b, Duration::from_secs(p.config.go.timeout_seconds)))
         .map_err(|e| tool(e.to_string()))?;
@@ -1095,6 +1106,7 @@ fn run_suggest(
     refuse_rust_discovery(&p, "suggest")?;
     // Never execute analysed project code during suggest, regardless of potoca.toml.
     let env = make_env(&p, trust, false, false, true, timeout)?;
+    require_module(&p)?;
     let out = suggest::run(&env, &opts).map_err(|e| match e {
         suggest::SuggestError::Usage(m) => usage(m),
         suggest::SuggestError::Tool(m) => tool(m),

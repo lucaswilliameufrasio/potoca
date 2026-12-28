@@ -25,6 +25,9 @@ use rustc_public::ty::{
 };
 use rustc_public::{CrateDef, CrateDefType, external_crates, local_crate};
 
+mod shapes;
+use shapes::{part_id, shape_of};
+
 thread_local! {
     static SYSROOT_CRATES: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
 }
@@ -670,6 +673,16 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                 });
                 continue;
             }
+            if let Some(shape) = shape_of(decl.ty) {
+                for (part, ty) in shape.parts()? {
+                    self.locals.push(Local {
+                        id: part_id(i, part),
+                        name: part_id(i, part),
+                        ty,
+                    });
+                }
+                continue;
+            }
             if let Some(ty) = map_value_ty(decl.ty) {
                 self.locals.push(Local {
                     id: local_id(i),
@@ -830,6 +843,9 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
         span: Span,
         instrs: &mut Vec<Instr>,
     ) -> Result<(), String> {
+        if self.assign_shape(place, rv, &span, instrs)? || self.assign_text(place, rv)? {
+            return Ok(());
+        }
         if place.projection.is_empty()
             && let Rvalue::Aggregate(AggregateKind::Tuple, ops) = rv
             && is_tuple_ty(self.body.locals()[place.local].ty)
@@ -919,6 +935,14 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                     self.set_alias(place.local, Alias::RefLocal(src.local));
                     return Ok(());
                 }
+                // `&mut *r` refers to what `r` refers to.
+                if place.projection.is_empty()
+                    && matches!(src.projection.as_slice(), [ProjectionElem::Deref])
+                    && let Some(Alias::RefLocal(l)) = self.aliases.get(&src.local).cloned()
+                {
+                    self.set_alias(place.local, Alias::RefLocal(l));
+                    return Ok(());
+                }
                 Err("reference to an unmodelled place".into())
             }
             Rvalue::Use(op, _) => {
@@ -961,6 +985,10 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                 self.write_tuple(place, wrapped, overflow, span, instrs)
             }
             Rvalue::UnaryOp(op, arg) => {
+                if matches!(op, MirUnOp::PtrMetadata) {
+                    let len = self.array_ref_len(arg)?;
+                    return self.write_place(place, len, span, instrs);
+                }
                 let v = self.operand_expr(arg, instrs, &span)?;
                 let ty = self.operand_ir_ty(arg)?;
                 let value = match op {
@@ -989,6 +1017,9 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                 self.write_place(place, value, span, instrs)
             }
             Rvalue::Cast(_, op, dest_ty) => {
+                if self.assign_slice_ref(place, op, *dest_ty)? {
+                    return Ok(());
+                }
                 let from = op
                     .ty(self.body.locals())
                     .map_err(|e| format!("operand type: {e}"))?;
@@ -1115,6 +1146,11 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                 target,
                 ..
             } => {
+                if let Some(term) =
+                    self.shape_call(func, args, destination, *target, &span, instrs)?
+                {
+                    return Ok(term);
+                }
                 self.call(func, args, destination, span.clone(), instrs)?;
                 let Some(t) = target else {
                     return Ok(Terminator::Panic {
@@ -1332,14 +1368,6 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                 let value = wrapping_expr(op, ty, l, r);
                 self.write_place(dest, value, span, instrs)
             }
-            IntMethod::Saturating(op) => {
-                let value = saturating_expr(op, ty, l, r)?;
-                self.write_place(dest, value, span, instrs)
-            }
-            IntMethod::Checked => Err(
-                "checked_* returns Option, which is only modelled when the case study needs it"
-                    .into(),
-            ),
         }
     }
 
@@ -1877,6 +1905,12 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
             if is_mutexish(lty) {
                 return Ok(());
             }
+            if shape_of(lty).is_some() {
+                return Err(format!(
+                    "this way to make a value of type {} is not supported",
+                    ty_text(lty)
+                ));
+            }
             if is_result_unit(lty) {
                 let (tag, payload, stored) = result_parts(lty, &value)?;
                 instrs.push(Instr {
@@ -1936,7 +1970,9 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
             });
             return Ok(());
         }
-        if let Some((local, idx)) = tuple_proj(place) {
+        if let Some((local, idx)) = tuple_proj(place)
+            && is_tuple_ty(self.body.locals()[local].ty)
+        {
             instrs.push(Instr {
                 kind: InstrKind::StoreLocal {
                     local: tuple_id(local, idx),
@@ -2018,6 +2054,9 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                 span: span.clone(),
             });
             return Ok(Expr::Reg { id: dst });
+        }
+        if let Some(value) = self.read_variant_field(place, span, instrs)? {
+            return Ok(value);
         }
         if place.projection.is_empty() {
             if self.ambiguous_const_refs.contains(&place.local) {
@@ -2557,6 +2596,9 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                 span: span.clone(),
             });
             return Ok(Expr::Reg { id: dst });
+        }
+        if let Some(tag) = self.read_tag(place, span, instrs)? {
+            return Ok(tag);
         }
         self.read_place(place, instrs, span)
     }
@@ -3704,8 +3746,6 @@ fn assert_message(msg: &AssertMessage) -> String {
 
 enum IntMethod {
     Wrapping(BinOp),
-    Saturating(BinOp),
-    Checked,
 }
 
 fn wrapping_kind(def: FnDef) -> Option<IntMethod> {
@@ -3725,19 +3765,9 @@ fn wrapping_kind(def: FnDef) -> Option<IntMethod> {
         "wrapping_add" => BinOp::Add,
         "wrapping_sub" => BinOp::Sub,
         "wrapping_mul" => BinOp::Mul,
-        "saturating_add" => return Some(IntMethod::Saturating(BinOp::Add)),
-        "saturating_sub" => return Some(IntMethod::Saturating(BinOp::Sub)),
-        "checked_add" | "checked_sub" => return Some(IntMethod::Checked),
         _ => return None,
     };
     Some(IntMethod::Wrapping(op))
-}
-
-fn saturating_expr(op: BinOp, ty: Type, l: Expr, r: Expr) -> Result<Expr, String> {
-    // IR has no select. Saturating arithmetic is outside the tickets case
-    // study; reject rather than approximate.
-    let _ = (op, ty, l, r);
-    Err("saturating_* needs a select operator the IR does not have".into())
 }
 
 fn wrapping_expr(op: BinOp, ty: Type, l: Expr, r: Expr) -> Expr {

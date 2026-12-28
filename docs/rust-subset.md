@@ -1,4 +1,4 @@
-# The Rust subset supported by V0.2
+# The Rust subset Potoca supports
 
 Potoca verifies **methods with `&self` or `&mut self` on one struct type**:
 the type named in the contract's `target.type`. Everything outside this list
@@ -20,11 +20,13 @@ with the stable toolchain it already uses. See
 | Methods | `&self` and `&mut self`; parameters of the types above; `()` or `Result<(), E>` where `E` is a fieldless error enum |
 | Constants | Fieldless enum variants of enums stored in the state (usable in contracts when the bare variant name belongs to only one of those enums); named integer `const` items |
 | Errors | Fieldless error enums; returning `Ok(())` or `Err(E::Variant)` |
-| Control flow | `if`/`else`, `match` on fieldless enums, integers and a local `Result<(), E>` without guards, `loop`/`while`, early `return`; assignment to a `mut` parameter |
+| Control flow | `if`/`else`, `match` on fieldless enums, integers and a local `Result<(), E>` without guards, `loop`/`while`, early `return`; `for` over `a..b` and `a..=b` of integers, with `break` and `continue`; `if let`, `let … else` and `while let` on the values below; assignment to a `mut` parameter |
 | Arithmetic | `+`, `-` and `*` with the profile below; `/` and `%` with a division-by-zero panic; `wrapping_add`/`wrapping_sub`/`wrapping_mul`; comparisons; `&&`, `\|\|`; integer `!x`; `bool as` integer |
+| Bounded arithmetic | `checked_add`/`checked_sub`/`checked_mul` and `saturating_add`/`saturating_sub`/`saturating_mul`, up to 64 bits |
+| `Option` and `Result` inside a method | `Option<T>` and `Result<T, E>` in local variables, where `T` is an integer, a `bool` or a fieldless enum and `E` a fieldless enum: `match`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap`, `expect` with a constant message, `unwrap_or`, `ok_or`, and `?` when the function returns the same error type |
 | Casts | Integer-to-integer `as`; `bool as` integer (false is 0, true is 1) |
 | Arrays and tuples | Array literals and repeats assigned to a modelled array field; tuple locals and tuple assignment such as `(self.n, self.m) = (self.m, self.n)` |
-| Indexing | Array index with a bounds-check panic |
+| Indexing | Array index with a bounds-check panic; `len()` of a fixed-size array |
 | Concurrency | `mutex.lock().unwrap()` on the modelled mutex field; the owned guard unlocks on return and on `drop(guard)`. A panic stops the model, as an unrecovered panic does, and unwind cleanup is not a later step. Dropping a reference to the guard does not unlock. Concurrent callers use `model.callers`. |
 | Panics | `panic!`, `assert!`, `unreachable!` and `debug_assert!` with a constant message; overflow in debug; division by zero; index out of bounds; `unwrap` of a poisoned mutex lock |
 
@@ -97,9 +99,12 @@ happens. Only explicit `wrapping_*` is exempt.
 A wrapped `u32` or `u64` value above TLC's 32-bit integers is
 `INCONCLUSIVE`, never a wrong verdict.
 
-`checked_*` returns `Option`, which this subset does not model, and is
-diagnosed. `saturating_*` needs a select operator that the IR does not
-have; it is diagnosed rather than approximated.
+`checked_*` and `saturating_*` compute the exact result in 64 bits and
+branch on whether it fits. They are never a `NoOverflow` violation, for the
+same reason. For 64-bit types the only result out of range that the checker
+can reach is an unsigned one below zero: any other involves numbers that TLC
+cannot hold, and the run stops as `INCONCLUSIVE`. 128-bit integers are
+refused.
 
 Debug `*` is checked against the exact mathematical product. For widths of
 32 bits or fewer, both operands are widened to 64 bits, multiplied, and
@@ -230,18 +235,18 @@ refused.
 Const evaluation is therefore not a way to start a program. A crate that
 panics or loops in const evaluation can still deny a verdict.
 
-## Not supported in V0.2 (explicit diagnostics)
+## Not supported (explicit diagnostics)
 
 | Construct | Diagnostic |
 |---|---|
-| Calls to other functions or methods, except the modelled mutex lock/unlock, `wrapping_*`, `drop` of a modelled guard, and `PartialEq` only when that impl is derived | `rust.unsupported.construct` |
+| Calls to other functions or methods, except the modelled mutex lock/unlock, `wrapping_*`, `drop` of a modelled guard, the `Option`, `Result` and range operations above, and `PartialEq` only when that impl is derived | `rust.unsupported.construct` |
 | Hand-written `PartialEq`, a user `Drop` on the state type, the mutex payload, a local, or `mem::drop`, and `Clone`, `Deref` or `Ord` impls other than the modelled standard ones | `rust.unsupported.construct` |
 | `Mutex` payload that is a union or an enum | `rust.unmodelled.field` |
 | A reference assigned on more than one path | `rust.unsupported.construct` |
 | The same error variant name declared by two error enums | `rust.unsupported.construct` |
-| `match` with a guard, range patterns, labelled loops, `loop` that yields a value, `for` over a range, bitwise `&` `\|` `^` `<<`, `min`/`max`/`abs` | `rust.unsupported.construct` |
+| `match` with a guard, range patterns, labelled loops, `loop` that yields a value, `for` over anything but an integer range (also `.rev()`, `.step_by()` and arrays), bitwise `&` `\|` `^` `<<`, `min`/`max`/`abs` | `rust.unsupported.construct` |
 | Whole local-array indexing, references other than the modelled receiver and mutex guard | `rust.unsupported.construct` |
-| `Option`, `checked_*`, `saturating_*`, slices, `Vec`, `String`, maps, nested structs other than the flattened mutex payload | `rust.unsupported.construct`, `rust.unmodelled.field` |
+| `Option` and `Result<T, E>` as a field, a parameter or a return type, other methods on them (`map`, `take`, `as_mut`, …), a change through a reference to one, `?` that converts the error with `From`, slices, `Vec`, `String`, maps, nested structs other than the flattened mutex payload | `rust.unsupported.construct`, `rust.unmodelled.field` |
 | Arrays whose elements are not integers or booleans, including arrays of enums | `rust.unmodelled.field`, `rust.unsupported.construct` |
 | More than one mutex field | `rust.unmodelled.field` |
 | `async`, traits other than the modelled comparisons, closures, macros that remain after type check | `rust.unsupported.construct` |
