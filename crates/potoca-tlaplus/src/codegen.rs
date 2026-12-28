@@ -2249,10 +2249,15 @@ impl<'a> Gen<'a> {
                 }
                 let a = self.ir_expr(lhs, regs, ovf, span);
                 let b = self.ir_expr(rhs, regs, ovf, span);
+                let unsigned = matches!(ty, Type::Int { signed: false, .. });
                 match op {
                     BinOp::Add => self.wrap(format!("({a} + {b})"), ty, ovf, span),
                     BinOp::Sub => self.wrap(format!("({a} - {b})"), ty, ovf, span),
                     BinOp::Mul => self.wrap(format!("({a} * {b})"), ty, ovf, span),
+                    // Without a sign neither can overflow. A check would also
+                    // divide where the program does not, as next to `b # 0`.
+                    BinOp::Div if unsigned => format!("GoDiv({a}, {b})"),
+                    BinOp::Rem if unsigned => format!("GoRem({a}, {b})"),
                     BinOp::Div => self.wrap(format!("GoDiv({a}, {b})"), ty, ovf, span),
                     BinOp::Rem => self.wrap(format!("GoRem({a}, {b})"), ty, ovf, span),
                     BinOp::Eq => format!("({a} = {b})"),

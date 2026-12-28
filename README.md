@@ -78,7 +78,7 @@ só potoca?"*: is your code really working, or is it just potoca?
 | | |
 |---|---|
 | Go | [A subset of the language](docs/go-subset.md), with slices, maps, mutexes, atomics and calls between functions |
-| Rust | **Experimental**, and a [much smaller subset](docs/rust-subset.md). Range `for` loops, bit operations and `arr.len()`, among others, are refused with a diagnostic. It has to be built from source |
+| Rust | **Experimental**, and a [much smaller subset](docs/rust-subset.md). `for` over anything but a range, bit operations, `Vec` and `String`, among others, are refused with a diagnostic. It has to be built from source |
 | Systems | Linux and macOS, amd64 and arm64. No Windows. See [compatibility](docs/compatibility.md) |
 
 Read [what a verdict means](docs/guarantees.md) before you trust one.

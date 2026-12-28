@@ -25,6 +25,9 @@ use rustc_public::ty::{
 };
 use rustc_public::{CrateDef, CrateDefType, external_crates, local_crate};
 
+mod shapes;
+use shapes::{part_id, shape_of};
+
 thread_local! {
     static SYSROOT_CRATES: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
 }
@@ -463,6 +466,8 @@ struct Translator<'a, 'tcx> {
     ambiguous_aliases: HashSet<MirLocal>,
     const_refs: HashMap<MirLocal, Expr>,
     ambiguous_const_refs: HashSet<MirLocal>,
+    /// References that were resolved to what they pointed to at that moment.
+    used_refs: RefCell<HashSet<MirLocal>>,
     panic_msgs: HashMap<MirLocal, String>,
     next_reg: u32,
     synth: u32,
@@ -510,6 +515,7 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
             ambiguous_aliases: HashSet::new(),
             const_refs: HashMap::new(),
             ambiguous_const_refs: HashSet::new(),
+            used_refs: RefCell::new(HashSet::new()),
             panic_msgs: HashMap::new(),
             next_reg: 0,
             synth: 1_000_000,
@@ -541,6 +547,7 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                 term,
             });
         }
+        self.reject_reassigned_after_use()?;
         let params = self.params()?;
         let results = self.results()?;
         self.prepend_param_locals(&params)?;
@@ -668,6 +675,16 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                     name: result_payload_id(i),
                     ty: err_ty,
                 });
+                continue;
+            }
+            if let Some(shape) = shape_of(decl.ty) {
+                for (part, ty) in shape.parts()? {
+                    self.locals.push(Local {
+                        id: part_id(i, part),
+                        name: part_id(i, part),
+                        ty,
+                    });
+                }
                 continue;
             }
             if let Some(ty) = map_value_ty(decl.ty) {
@@ -830,6 +847,9 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
         span: Span,
         instrs: &mut Vec<Instr>,
     ) -> Result<(), String> {
+        if self.assign_shape(place, rv, &span, instrs)? || self.assign_text(place, rv)? {
+            return Ok(());
+        }
         if place.projection.is_empty()
             && let Rvalue::Aggregate(AggregateKind::Tuple, ops) = rv
             && is_tuple_ty(self.body.locals()[place.local].ty)
@@ -919,6 +939,14 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                     self.set_alias(place.local, Alias::RefLocal(src.local));
                     return Ok(());
                 }
+                // `&mut *r` refers to what `r` refers to.
+                if place.projection.is_empty()
+                    && matches!(src.projection.as_slice(), [ProjectionElem::Deref])
+                    && let Some(Alias::RefLocal(l)) = self.aliases.get(&src.local).cloned()
+                {
+                    self.set_alias(place.local, Alias::RefLocal(l));
+                    return Ok(());
+                }
                 Err("reference to an unmodelled place".into())
             }
             Rvalue::Use(op, _) => {
@@ -961,6 +989,10 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                 self.write_tuple(place, wrapped, overflow, span, instrs)
             }
             Rvalue::UnaryOp(op, arg) => {
+                if matches!(op, MirUnOp::PtrMetadata) {
+                    let len = self.array_ref_len(arg)?;
+                    return self.write_place(place, len, span, instrs);
+                }
                 let v = self.operand_expr(arg, instrs, &span)?;
                 let ty = self.operand_ir_ty(arg)?;
                 let value = match op {
@@ -989,6 +1021,9 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                 self.write_place(place, value, span, instrs)
             }
             Rvalue::Cast(_, op, dest_ty) => {
+                if self.assign_slice_ref(place, op, *dest_ty)? {
+                    return Ok(());
+                }
                 let from = op
                     .ty(self.body.locals())
                     .map_err(|e| format!("operand type: {e}"))?;
@@ -1115,6 +1150,11 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                 target,
                 ..
             } => {
+                if let Some(term) =
+                    self.shape_call(func, args, destination, *target, &span, instrs)?
+                {
+                    return Ok(term);
+                }
                 self.call(func, args, destination, span.clone(), instrs)?;
                 let Some(t) = target else {
                     return Ok(Terminator::Panic {
@@ -1332,14 +1372,6 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                 let value = wrapping_expr(op, ty, l, r);
                 self.write_place(dest, value, span, instrs)
             }
-            IntMethod::Saturating(op) => {
-                let value = saturating_expr(op, ty, l, r)?;
-                self.write_place(dest, value, span, instrs)
-            }
-            IntMethod::Checked => Err(
-                "checked_* returns Option, which is only modelled when the case study needs it"
-                    .into(),
-            ),
         }
     }
 
@@ -1684,7 +1716,21 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
         self.aliases.insert(local, alias);
     }
 
+    /// A loop can assign a reference after the code that uses it, in the order
+    /// of the blocks, so each use is checked again when all are translated.
+    fn reject_reassigned_after_use(&self) -> Result<(), String> {
+        for &local in self.used_refs.borrow().iter() {
+            self.check_unambiguous(local)?;
+        }
+        Ok(())
+    }
+
     fn reject_ambiguous(&self, local: MirLocal) -> Result<(), String> {
+        self.used_refs.borrow_mut().insert(local);
+        self.check_unambiguous(local)
+    }
+
+    fn check_unambiguous(&self, local: MirLocal) -> Result<(), String> {
         if self.ambiguous_aliases.contains(&local) || self.ambiguous_const_refs.contains(&local) {
             return Err("a reference assigned on more than one path is not modelled".into());
         }
@@ -1842,7 +1888,12 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
         span: Span,
         instrs: &mut Vec<Instr>,
     ) -> Result<(), String> {
-        self.reject_ambiguous(place.local)?;
+        if place.projection.is_empty() {
+            // Assigning the reference itself is not a use of it.
+            self.check_unambiguous(place.local)?;
+        } else {
+            self.reject_ambiguous(place.local)?;
+        }
         if place.projection.is_empty() {
             let lty = self.body.locals()[place.local].ty;
             if lty.kind().is_unit() {
@@ -1876,6 +1927,12 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
             }
             if is_mutexish(lty) {
                 return Ok(());
+            }
+            if shape_of(lty).is_some() {
+                return Err(format!(
+                    "this way to make a value of type {} is not supported",
+                    ty_text(lty)
+                ));
             }
             if is_result_unit(lty) {
                 let (tag, payload, stored) = result_parts(lty, &value)?;
@@ -1936,7 +1993,9 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
             });
             return Ok(());
         }
-        if let Some((local, idx)) = tuple_proj(place) {
+        if let Some((local, idx)) = tuple_proj(place)
+            && is_tuple_ty(self.body.locals()[local].ty)
+        {
             instrs.push(Instr {
                 kind: InstrKind::StoreLocal {
                     local: tuple_id(local, idx),
@@ -2018,6 +2077,9 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                 span: span.clone(),
             });
             return Ok(Expr::Reg { id: dst });
+        }
+        if let Some(value) = self.read_variant_field(place, span, instrs)? {
+            return Ok(value);
         }
         if place.projection.is_empty() {
             if self.ambiguous_const_refs.contains(&place.local) {
@@ -2251,6 +2313,7 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
         }
         if place.projection.len() == 1 && matches!(place.projection[0], ProjectionElem::Deref) {
             if let Some(Alias::RefLocal(l)) = self.aliases.get(&place.local) {
+                self.reject_ambiguous(*l)?;
                 return Ok(self.aliases.get(l).cloned());
             }
             if let Some(Alias::Field(f)) = self.aliases.get(&place.local) {
@@ -2557,6 +2620,9 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                 span: span.clone(),
             });
             return Ok(Expr::Reg { id: dst });
+        }
+        if let Some(tag) = self.read_tag(place, span, instrs)? {
+            return Ok(tag);
         }
         self.read_place(place, instrs, span)
     }
@@ -3590,7 +3656,7 @@ fn overflow_cond(op: MirBinOp, ty: &Type, l: Expr, r: Expr) -> Result<Expr, Stri
                 rhs: Box::new(changed),
             })
         }
-        (MirBinOp::Mul, Type::Int { bits, signed, .. }) if *bits <= 32 => {
+        (MirBinOp::Mul, Type::Int { bits, signed, .. }) if *bits < 32 => {
             let wide = Type::Int {
                 bits: 64,
                 signed: true,
@@ -3636,16 +3702,7 @@ fn overflow_cond(op: MirBinOp, ty: &Type, l: Expr, r: Expr) -> Result<Expr, Stri
                 rhs: Box::new(above),
             })
         }
-        (MirBinOp::Mul, Type::Int { bits: 64, .. }) => {
-            // Any operand TLC can represent is within 32 bits, and the product
-            // of two such values fits in 64 bits. Overflow is impossible in
-            // every state the checker explores.
-            let _ = (l, r);
-            Ok(Expr::Const {
-                value: Value::Bool(false),
-                ty: Type::Bool,
-            })
-        }
+        (MirBinOp::Mul, Type::Int { bits: 32 | 64, .. }) => Ok(shapes::mul_overflow(ty, l, r)),
         (MirBinOp::Sub, Type::Int { signed: true, .. }) => {
             let zero = const_int(ty, 0);
             let ls = Expr::Binary {
@@ -3704,8 +3761,6 @@ fn assert_message(msg: &AssertMessage) -> String {
 
 enum IntMethod {
     Wrapping(BinOp),
-    Saturating(BinOp),
-    Checked,
 }
 
 fn wrapping_kind(def: FnDef) -> Option<IntMethod> {
@@ -3725,19 +3780,9 @@ fn wrapping_kind(def: FnDef) -> Option<IntMethod> {
         "wrapping_add" => BinOp::Add,
         "wrapping_sub" => BinOp::Sub,
         "wrapping_mul" => BinOp::Mul,
-        "saturating_add" => return Some(IntMethod::Saturating(BinOp::Add)),
-        "saturating_sub" => return Some(IntMethod::Saturating(BinOp::Sub)),
-        "checked_add" | "checked_sub" => return Some(IntMethod::Checked),
         _ => return None,
     };
     Some(IntMethod::Wrapping(op))
-}
-
-fn saturating_expr(op: BinOp, ty: Type, l: Expr, r: Expr) -> Result<Expr, String> {
-    // IR has no select. Saturating arithmetic is outside the tickets case
-    // study; reject rather than approximate.
-    let _ = (op, ty, l, r);
-    Err("saturating_* needs a select operator the IR does not have".into())
 }
 
 fn wrapping_expr(op: BinOp, ty: Type, l: Expr, r: Expr) -> Expr {

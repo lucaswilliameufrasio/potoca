@@ -78,7 +78,7 @@ negativo" pode estar contando uma, e a ferramenta serve para descobrir.
 | | |
 |---|---|
 | Go | [Um subconjunto da linguagem](docs/go-subset.md), com slices, maps, mutexes, atomics e chamadas entre funções |
-| Rust | **Experimental**, com um [subconjunto bem menor](docs/rust-subset.md). `for` com intervalo, operações de bits e `arr.len()`, entre outros, são recusados com aviso. Precisa ser compilado do código-fonte |
+| Rust | **Experimental**, com um [subconjunto bem menor](docs/rust-subset.md). `for` fora de intervalos, operações de bits, `Vec` e `String`, entre outros, são recusados com aviso. Precisa ser compilado do código-fonte |
 | Sistemas | Linux e macOS, amd64 e arm64. Sem Windows. Veja a [compatibilidade](docs/compatibility.md) |
 
 Leia [o que um veredito garante](docs/pt-BR/garantias.md) antes de confiar em um.

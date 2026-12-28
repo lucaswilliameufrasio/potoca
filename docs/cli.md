@@ -37,7 +37,9 @@ it under `$POTOCA_HOME` (default `$XDG_DATA_HOME/potoca` or
 Scans type-checked Go packages (default `./...`) with deterministic heuristics
 and reports stateful types worth verifying. Nothing in the analysed project
 executes (`CGO_ENABLED=0`, `GOTOOLCHAIN=local`). A Rust project is refused:
-`discover` analyses Go only.
+`discover` analyses Go only. Without a Go module here or above, it fails and
+names the subdirectories that have one: in a repository with several
+languages, run Potoca in the directory of the module.
 
 Each candidate reports its `file:line`, matched categories (`state_machine`,
 `mutex`, `counter_stock`, `time_expiry`, `idempotency`, `retry`, `money`), the
