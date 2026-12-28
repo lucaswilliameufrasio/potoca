@@ -332,3 +332,43 @@ impl S {
         assert_ne!(rs[0]["status"], "BOUNDED_VERIFIED", "{action}");
     }
 }
+
+/// A loop assigns the reference after the code that uses it, so the first
+/// target is not the only one.
+#[test]
+fn rust_reference_reassigned_in_a_loop_is_refused() {
+    if !ready_rust() {
+        return;
+    }
+    let lib = r#"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum E { A }
+const ONE: i64 = 1;
+const TWO: i64 = 2;
+#[derive(Default)]
+pub struct S { pub out: i64, pub x: i64, pub y: i64 }
+impl S {
+    pub fn option(&mut self) { let a = Some(1i64); let b: Option<i64> = None; let mut r = &a; for _ in 0..2 { self.out = if r.is_some() { 1 } else { 2 }; r = &b; } }
+    pub fn result(&mut self) { let a: Result<i64, E> = Ok(1); let b: Result<i64, E> = Err(E::A); let mut r = &a; for _ in 0..2 { self.out = if r.is_ok() { 1 } else { 2 }; r = &b; } }
+    pub fn matched(&mut self) { let a = Some(1i64); let b = Some(2i64); let mut r = &a; for _ in 0..2 { if let Some(v) = r { self.out = *v; } r = &b; } }
+    pub fn copied(&mut self) { let a = Some(1i64); let b = Some(2i64); let mut r = &a; for _ in 0..2 { let o = *r; self.out = o.unwrap_or(0); r = &b; } }
+    pub fn int(&mut self) { let a = 1i64; let b = 2i64; let mut r = &a; for _ in 0..2 { self.out = *r; r = &b; } }
+    pub fn constant(&mut self) { let mut r = &ONE; for _ in 0..2 { self.out = *r; r = &TWO; } }
+    pub fn field(&mut self) { self.x = 1; self.y = 2; let mut o = 0; let mut r = &self.x; for _ in 0..2 { o = *r; r = &self.y; } self.out = o; }
+}
+"#;
+    for action in [
+        "option", "result", "matched", "copied", "int", "constant", "field",
+    ] {
+        let dir = rust_project(lib, &contract(action));
+        let (code, rs) = json_in(dir.path().into(), &["verify"]);
+        assert_eq!(rs[0]["status"], "UNSUPPORTED", "{action}: {}", rs[0]);
+        assert_eq!(code, 2);
+    }
+    // One target for each reference stays supported, also in a loop.
+    let lib = "#[derive(Default)]\npub struct S { pub out: i64 }\nimpl S {\n    pub fn go(&mut self) { let a = Some(1i64); let r = &a; for _ in 0..2 { if r.is_some() { self.out += 1; } } }\n}\n";
+    let action = "{ name: go, ensures: [{ name: R, assert: \"out == 2\" }] }";
+    let dir = rust_project(lib, &contract(action));
+    let (code, rs) = json_in(dir.path().into(), &["verify", "--exec", "--conformance"]);
+    assert_eq!(code, 0, "{}", rs[0]);
+}

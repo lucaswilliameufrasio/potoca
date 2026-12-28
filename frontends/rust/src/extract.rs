@@ -466,6 +466,8 @@ struct Translator<'a, 'tcx> {
     ambiguous_aliases: HashSet<MirLocal>,
     const_refs: HashMap<MirLocal, Expr>,
     ambiguous_const_refs: HashSet<MirLocal>,
+    /// References that were resolved to what they pointed to at that moment.
+    used_refs: RefCell<HashSet<MirLocal>>,
     panic_msgs: HashMap<MirLocal, String>,
     next_reg: u32,
     synth: u32,
@@ -513,6 +515,7 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
             ambiguous_aliases: HashSet::new(),
             const_refs: HashMap::new(),
             ambiguous_const_refs: HashSet::new(),
+            used_refs: RefCell::new(HashSet::new()),
             panic_msgs: HashMap::new(),
             next_reg: 0,
             synth: 1_000_000,
@@ -544,6 +547,7 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                 term,
             });
         }
+        self.reject_reassigned_after_use()?;
         let params = self.params()?;
         let results = self.results()?;
         self.prepend_param_locals(&params)?;
@@ -1712,7 +1716,21 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
         self.aliases.insert(local, alias);
     }
 
+    /// A loop can assign a reference after the code that uses it, in the order
+    /// of the blocks, so each use is checked again when all are translated.
+    fn reject_reassigned_after_use(&self) -> Result<(), String> {
+        for &local in self.used_refs.borrow().iter() {
+            self.check_unambiguous(local)?;
+        }
+        Ok(())
+    }
+
     fn reject_ambiguous(&self, local: MirLocal) -> Result<(), String> {
+        self.used_refs.borrow_mut().insert(local);
+        self.check_unambiguous(local)
+    }
+
+    fn check_unambiguous(&self, local: MirLocal) -> Result<(), String> {
         if self.ambiguous_aliases.contains(&local) || self.ambiguous_const_refs.contains(&local) {
             return Err("a reference assigned on more than one path is not modelled".into());
         }
@@ -1870,7 +1888,12 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
         span: Span,
         instrs: &mut Vec<Instr>,
     ) -> Result<(), String> {
-        self.reject_ambiguous(place.local)?;
+        if place.projection.is_empty() {
+            // Assigning the reference itself is not a use of it.
+            self.check_unambiguous(place.local)?;
+        } else {
+            self.reject_ambiguous(place.local)?;
+        }
         if place.projection.is_empty() {
             let lty = self.body.locals()[place.local].ty;
             if lty.kind().is_unit() {
@@ -2290,6 +2313,7 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
         }
         if place.projection.len() == 1 && matches!(place.projection[0], ProjectionElem::Deref) {
             if let Some(Alias::RefLocal(l)) = self.aliases.get(&place.local) {
+                self.reject_ambiguous(*l)?;
                 return Ok(self.aliases.get(l).cloned());
             }
             if let Some(Alias::Field(f)) = self.aliases.get(&place.local) {
