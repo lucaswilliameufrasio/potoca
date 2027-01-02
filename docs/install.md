@@ -38,7 +38,7 @@ Pick the archive for your platform, then check it against `SHA256SUMS.txt`
 before extracting.
 
 ```sh
-VERSION=0.2.1
+VERSION=0.2.2
 PLATFORM=linux-amd64   # or linux-arm64, darwin-amd64, darwin-arm64
 curl -fL -o "potoca-${VERSION}-${PLATFORM}.tar.gz" \
   "https://github.com/lucaswilliameufrasio/potoca/releases/download/v${VERSION}/potoca-${VERSION}-${PLATFORM}.tar.gz"
