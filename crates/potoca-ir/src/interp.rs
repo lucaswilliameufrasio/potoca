@@ -888,6 +888,12 @@ fn eval(frame: &Frame<'_>, e: &Expr) -> Result<Value, InterpError> {
                 }
                 BinOp::TimeAdd => Value::Time(x + y),
                 BinOp::TimeSub => Value::Duration(crate::time::sub(x, y)),
+                BinOp::TimeRatio => {
+                    let n = x
+                        .checked_div(y)
+                        .ok_or_else(|| InterpError::Type("division by a zero duration".into()))?;
+                    Value::Int(wrap(n, ty)?)
+                }
                 BinOp::Lt => Value::Bool(x < y),
                 BinOp::Le => Value::Bool(x <= y),
                 BinOp::Gt => Value::Bool(x > y),

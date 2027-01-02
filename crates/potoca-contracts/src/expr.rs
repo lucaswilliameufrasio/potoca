@@ -134,6 +134,8 @@ pub enum Ty {
     Error,
     Array(Box<Ty>, u32),
     Str,
+    Time,
+    Duration,
     Struct(String, Vec<(String, Ty)>),
     Slice(Box<Ty>),
     /// Key, element, and what a missing key gives.
@@ -148,6 +150,8 @@ impl Ty {
             Type::Int { .. } => Ty::Int,
             Type::Bool => Ty::Bool,
             Type::Error => Ty::Error,
+            Type::Time => Ty::Time,
+            Type::Duration => Ty::Duration,
             Type::Array { len, elem } => Ty::Array(Box::new(Ty::from_ir(elem)), *len),
             Type::String { .. } => Ty::Str,
             Type::Slice { elem } => Ty::Slice(Box::new(Ty::from_ir(elem))),
@@ -174,6 +178,8 @@ impl Ty {
             Ty::Error => "error".into(),
             Ty::Array(e, n) => format!("[{n}]{}", e.name()),
             Ty::Str => "string".into(),
+            Ty::Time => "time.Time".into(),
+            Ty::Duration => "time.Duration".into(),
             Ty::Slice(e) => format!("[]{}", e.name()),
             Ty::Map(k, e, _) => format!("map[{}]{}", k.name(), e.name()),
             Ty::Internal => "internal".into(),
@@ -812,10 +818,13 @@ fn check(n: &Node, m: &Names, scope: &mut Vec<(String, Ty)>) -> Result<Expr, Exp
                 }
                 e
             })?;
-            if !matches!(e.ty, Ty::Int | Ty::Bool | Ty::Str | Ty::Error) {
+            if !matches!(
+                e.ty,
+                Ty::Int | Ty::Bool | Ty::Str | Ty::Error | Ty::Time | Ty::Duration
+            ) {
                 return err(
                     format!(
-                        "`old` needs an integer, boolean, string or error, found {}; take `old` of its parts",
+                        "`old` needs an integer, boolean, string, error, instant or duration, found {}; take `old` of its parts",
                         e.ty.name()
                     ),
                     x.span,
@@ -966,7 +975,9 @@ fn check(n: &Node, m: &Names, scope: &mut Vec<(String, Ty)>) -> Result<Expr, Exp
         }
         Syn::Binary(op, l, r) => {
             let a = check(l, m, scope)?;
+            let a_ty = a.ty.clone();
             let b = check(r, m, scope)?;
+            let (a, b) = (moment(a, &b.ty)?, moment(b, &a_ty)?);
             use BinaryOp::*;
             let ty = match op {
                 Add | Sub | Mul | Div | Rem => {
@@ -978,8 +989,10 @@ fn check(n: &Node, m: &Names, scope: &mut Vec<(String, Ty)>) -> Result<Expr, Exp
                     Ty::Int
                 }
                 Lt | Le | Gt | Ge => {
-                    expect_ty(&a, &Ty::Int)?;
-                    expect_ty(&b, &Ty::Int)?;
+                    if !matches!(a.ty, Ty::Time | Ty::Duration) {
+                        expect_ty(&a, &Ty::Int)?;
+                    }
+                    expect_ty(&b, &a.ty)?;
                     Ty::Bool
                 }
                 Eq | Ne => {
@@ -1089,6 +1102,32 @@ fn check(n: &Node, m: &Names, scope: &mut Vec<(String, Ty)>) -> Result<Expr, Exp
     }
 }
 
+/// Text compared with an instant or a duration is one: `ttl <= "5m"`.
+fn moment(e: Expr, other: &Ty) -> Result<Expr, ExprError> {
+    let ExprKind::Str(s) = &e.kind else {
+        return Ok(e);
+    };
+    let (value, example) = match other {
+        Ty::Time => (
+            potoca_ir::time::parse_time(s).map(Value::Time),
+            "an instant: write \"start\", \"start+5m\" or \"zero\"",
+        ),
+        Ty::Duration => (
+            potoca_ir::time::parse_duration(s).map(Value::Duration),
+            "a duration such as \"30s\" or \"5m\"",
+        ),
+        _ => return Ok(e),
+    };
+    match value {
+        Some(v) => Ok(Expr {
+            kind: ExprKind::Constant(render(&e), v),
+            ty: other.clone(),
+            span: e.span,
+        }),
+        None => err(format!("`{s}` is not {example}"), e.span),
+    }
+}
+
 fn expect_ty(e: &Expr, ty: &Ty) -> Result<(), ExprError> {
     if &e.ty == ty {
         Ok(())
@@ -1107,6 +1146,8 @@ fn expect_ty(e: &Expr, ty: &Ty) -> Result<(), ExprError> {
 pub enum Val {
     Int(i128),
     Bool(bool),
+    Time(i128),
+    Duration(i128),
     Error(Option<String>),
     Array(Vec<Val>),
     Str(String),
@@ -1120,6 +1161,8 @@ impl Val {
         match v {
             Value::Int(i) => Val::Int(*i),
             Value::Bool(b) => Val::Bool(*b),
+            Value::Time(t) => Val::Time(*t),
+            Value::Duration(d) => Val::Duration(*d),
             Value::Error(e) => Val::Error(e.clone()),
             Value::Array(items) => Val::Array(items.iter().map(Val::from_ir).collect()),
             Value::String(s) => Val::Str(s.clone()),
@@ -1149,6 +1192,8 @@ impl std::fmt::Display for Val {
         match self {
             Val::Int(i) => write!(f, "{i}"),
             Val::Bool(b) => write!(f, "{b}"),
+            Val::Time(t) => write!(f, "{}", potoca_ir::time::show_time(*t)),
+            Val::Duration(d) => write!(f, "{}", potoca_ir::time::show_duration(*d)),
             Val::Error(None) => write!(f, "nil"),
             Val::Error(Some(e)) => write!(f, "error({e})"),
             Val::Array(items) => {
@@ -1238,6 +1283,8 @@ pub fn after_call(e: &Expr, call: &CallFacts) -> BTreeMap<String, Value> {
         let v = match eval(x, &before) {
             Ok(Val::Int(i)) => Value::Int(i),
             Ok(Val::Bool(b)) => Value::Bool(b),
+            Ok(Val::Time(t)) => Value::Time(t),
+            Ok(Val::Duration(d)) => Value::Duration(d),
             Ok(Val::Str(s)) => Value::String(s),
             Ok(Val::Error(e)) => Value::Error(e),
             _ => continue,
@@ -1247,7 +1294,29 @@ pub fn after_call(e: &Expr, call: &CallFacts) -> BTreeMap<String, Value> {
     st
 }
 
-fn children(e: &Expr) -> Vec<&Expr> {
+pub fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
+    match &mut e.kind {
+        ExprKind::Int(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Nil
+        | ExprKind::Field(_)
+        | ExprKind::Constant(..)
+        | ExprKind::Var(_)
+        | ExprKind::Param(_)
+        | ExprKind::Result(..) => vec![],
+        ExprKind::Old(x)
+        | ExprKind::Member(x, _)
+        | ExprKind::Len(x)
+        | ExprKind::IsNil(x)
+        | ExprKind::Unary(_, x) => vec![x],
+        ExprKind::Index(a, b) | ExprKind::In(a, b) | ExprKind::Binary(_, a, b) => vec![a, b],
+        ExprKind::Quant { lo, hi, body, .. } => vec![lo, hi, body],
+        ExprKind::QuantKeys { map, body, .. } => vec![map, body],
+    }
+}
+
+pub fn children(e: &Expr) -> Vec<&Expr> {
     match &e.kind {
         ExprKind::Index(a, b)
         | ExprKind::Binary(_, a, b)
@@ -1302,7 +1371,7 @@ fn eval_in(
     env: &mut BTreeMap<String, Val>,
 ) -> Result<Val, EvalError> {
     let int = |v: Val| match v {
-        Val::Int(i) => Ok(i),
+        Val::Int(i) | Val::Time(i) | Val::Duration(i) => Ok(i),
         other => Err(EvalError::Limit(format!("expected int, got {other}"))),
     };
     let boolean = |v: Val| match v {
@@ -1748,6 +1817,48 @@ mod tests {
 
     fn ev(src: &str) -> Val {
         eval(&compile(src, &module()).unwrap(), &state()).unwrap()
+    }
+
+    #[test]
+    fn instants_and_durations_are_compared_with_text() {
+        let mut m = module();
+        for (name, ty) in [("At", Type::Time), ("TTL", Type::Duration)] {
+            m.state.fields.push(Field {
+                name: name.into(),
+                kind: FieldKind::Data { ty },
+                atomic: false,
+                span: Span::default(),
+            });
+        }
+        let minute = 60_000_000_000;
+        let mut st = state();
+        st.insert("At".into(), Value::Time(5 * minute));
+        st.insert("TTL".into(), Value::Duration(-minute));
+        for (src, want) in [
+            ("At == \"start+5m\"", true),
+            ("\"start+300s\" == At", true),
+            ("At > \"start\" && At != \"zero\"", true),
+            ("\"zero\" < \"zero\" || At < \"zero\"", false),
+            ("TTL < \"0s\" && TTL >= \"-1m\"", true),
+        ] {
+            // Two literals are strings, which have no order.
+            if src.starts_with("\"zero\"") {
+                assert!(compile(src, &m).is_err(), "{src}");
+                continue;
+            }
+            let v = eval(&compile(src, &m).unwrap(), &st).unwrap();
+            assert_eq!(v, Val::Bool(want), "{src}");
+        }
+        for bad in [
+            "At < 5",
+            "TTL < 5",
+            "TTL < \"5\"",
+            "At < TTL",
+            "TTL + TTL < \"1m\"",
+            "At == Sold",
+        ] {
+            assert!(compile(bad, &m).is_err(), "{bad}");
+        }
     }
 
     #[test]

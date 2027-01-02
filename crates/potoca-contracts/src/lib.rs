@@ -10,9 +10,11 @@
 
 use std::collections::BTreeMap;
 
+pub use clock::{Clock, ClockSpec};
 use potoca_ir::{FieldKind, Module, Type, Value};
 use serde::{Deserialize, Serialize};
 
+pub mod clock;
 pub mod expr;
 pub mod weaken;
 
@@ -215,6 +217,9 @@ pub struct ModelSpec {
     pub max_calls: Option<u32>,
     /// Longest slice explored.
     pub max_len: Option<u32>,
+    /// What the code reads with `time.Now`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<ClockSpec>,
 }
 
 fn one() -> u32 {
@@ -227,6 +232,7 @@ impl Default for ModelSpec {
             callers: 1,
             max_calls: None,
             max_len: None,
+            clock: None,
         }
     }
 }
@@ -377,10 +383,12 @@ pub struct Resolved {
     pub max_calls: Option<u32>,
     /// Longest slice explored.
     pub max_len: Option<u32>,
+    pub clock: Option<Clock>,
     pub invariants: Vec<ResolvedInvariant>,
     pub checks: Checks,
     pub assumptions: Vec<String>,
-    /// Clocks and their domains (sorted values).
+    /// Clocks that parameters follow, and their domains (sorted values;
+    /// nanoseconds if the parameters are instants).
     pub clocks: BTreeMap<String, Vec<i128>>,
 }
 
@@ -503,6 +511,22 @@ fn literal_value(
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(Value::Array(vals))
         }
+        (Literal::Str(s), Type::Duration) => potoca_ir::time::parse_duration(s)
+            .map(Value::Duration)
+            .ok_or_else(|| {
+                format!("{what}: `{s}` is not a duration such as 30s, 5m or 1h30m")
+            }),
+        (Literal::Str(s), Type::Time) => potoca_ir::time::parse_time(s)
+            .map(Value::Time)
+            .ok_or_else(|| {
+                format!("{what}: `{s}` is not an instant: write `start`, `start+5m` or `zero` (the zero time.Time)")
+            }),
+        (_, Type::Duration) => Err(format!(
+            "{what}: expected a duration in quotes or with a unit, such as 30s, 5m or 1h30m"
+        )),
+        (_, Type::Time) => Err(format!(
+            "{what}: expected an instant: `start`, `start+5m` or `zero` (the zero time.Time)"
+        )),
         (Literal::Str(s), Type::String { .. }) => Ok(Value::String(s.clone())),
         (Literal::Map(items), Type::Struct { fields, .. }) => {
             if let Some(k) = items.keys().find(|k| !fields.iter().any(|f| &f.name == *k)) {
@@ -560,6 +584,18 @@ fn literal_value(
             ty.describe(),
             variant_hint(ty)
         )),
+    }
+}
+
+/// A domain to show for a parameter that has none.
+fn example_domain(ty: &Type) -> &'static str {
+    match ty {
+        Type::Bool => "{ values: [false, true] }",
+        Type::String { .. } => "{ values: [\"a\", \"b\"] }",
+        Type::Duration => "{ values: [0s, 5m] }",
+        Type::Time => "{ values: [start, start+5m] }",
+        Type::Struct { .. } => "{ values: [{}] }",
+        _ => "{ range: [0, 3] }",
     }
 }
 
@@ -644,6 +680,7 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
     let mut actions = Vec::new();
     let mut names = Vec::new();
     let mut clocks: BTreeMap<String, Vec<i128>> = BTreeMap::new();
+    let mut timed = std::collections::BTreeSet::new();
     for a in &c.actions {
         let name = a.name();
         if actions.iter().any(|x: &ResolvedAction| x.name == name) {
@@ -668,10 +705,11 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
         for p in &proc.params {
             let spec = specs.get(&p.name).ok_or_else(|| {
                 invalid(format!(
-                    "action `{name}`: parameter `{}` ({}) needs a domain, e.g. `{}: {{ range: [0, 3] }}`",
+                    "action `{name}`: parameter `{}` ({}) needs a domain, e.g. `{}: {}`",
                     p.name,
                     p.ty.describe(),
-                    p.name
+                    p.name,
+                    example_domain(&p.ty)
                 ))
             })?;
             let what = format!("action `{name}` parameter `{}`", p.name);
@@ -711,27 +749,31 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
                 }
             };
             if let Some(clock) = &spec.clock {
-                if !matches!(p.ty, Type::Int { .. }) {
+                if !matches!(p.ty, Type::Int { .. } | Type::Time) {
                     return Err(invalid(format!(
-                        "{what}: only integer parameters can follow a clock"
+                        "{what}: only integers and instants can follow a clock"
                     )));
                 }
                 let mut ints: Vec<i128> = values
                     .iter()
                     .map(|v| match v {
-                        Value::Int(i) => *i,
+                        Value::Int(i) | Value::Time(i) => *i,
                         _ => unreachable!(),
                     })
                     .collect();
                 ints.sort();
                 ints.dedup();
+                let instants = p.ty == Type::Time;
                 match clocks.get(clock) {
-                    Some(existing) if existing != &ints => {
+                    Some(existing) if existing != &ints || timed.contains(clock) != instants => {
                         return Err(invalid(format!(
                             "{what}: every parameter on clock `{clock}` must use the same domain"
                         )));
                     }
                     _ => {
+                        if instants {
+                            timed.insert(clock.clone());
+                        }
                         clocks.insert(clock.clone(), ints);
                     }
                 }
@@ -819,6 +861,9 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
         )));
     }
 
+    let clock = c.model.clock.as_ref().map(Clock::resolve).transpose();
+    let clock = clock.map_err(invalid)?;
+
     // Invariants.
     let mut invariants = Vec::new();
     for inv in &c.invariants {
@@ -832,7 +877,7 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
         });
     }
 
-    Ok(Resolved {
+    let resolved = Resolved {
         name: c.name.clone().unwrap_or_else(|| default_name(file)),
         file: file.into(),
         target: c.target.clone(),
@@ -841,11 +886,20 @@ pub fn resolve(file: &str, c: &ContractFile, m: &Module) -> Result<Resolved, Con
         callers: c.model.callers,
         max_calls: c.model.max_calls,
         max_len: c.model.max_len,
+        clock,
         invariants,
         checks: c.checks.clone(),
         assumptions: c.assumptions.clone(),
         clocks,
-    })
+    };
+    if clock.is_none() && m.reads_clock(c.actions.iter().map(ActionSpec::name)) {
+        let eg = clock::propose_for(m, &resolved);
+        return Err(invalid(format!(
+            "an action reads the clock (time.Now), so the contract must say how time passes, e.g. `model: {{ clock: {{ step: {}, until: {} }} }}`",
+            eg.step, eg.until
+        )));
+    }
+    Ok(resolved)
 }
 
 pub fn is_identifier(s: &str) -> bool {

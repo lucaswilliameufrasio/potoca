@@ -171,7 +171,18 @@ mod tests {
 
     #[test]
     fn rejects_what_go_rejects() {
-        for bad in ["", "-", "5", "m", "5x", "1..5s", "0.1ns", "9999999h", "start5m", "start+-5m"] {
+        for bad in [
+            "",
+            "-",
+            "5",
+            "m",
+            "5x",
+            "1..5s",
+            "0.1ns",
+            "9999999h",
+            "start5m",
+            "start+-5m",
+        ] {
             assert_eq!(parse_time(bad), None, "{bad}");
         }
         assert_eq!(parse_duration("1h30m"), Some(5400 * SECOND));

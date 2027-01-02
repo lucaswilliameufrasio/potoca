@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 
-use crate::{ActionSpec, ContractFile, DomainSpec, Literal, expr};
+use crate::{ActionSpec, Clock, ClockSpec, ContractFile, DomainSpec, Literal, expr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -268,6 +268,36 @@ pub fn diff(old: &ContractFile, new: &ContractFile) -> Vec<Change> {
         _ => {}
     }
 
+    let clocks = (&old.model.clock, &new.model.clock);
+    if clocks.0 != clocks.1 {
+        let resolve = |c: &Option<ClockSpec>| c.as_ref().and_then(|c| Clock::resolve(c).ok());
+        let show = |c: &Option<ClockSpec>| match c {
+            Some(c) => format!("{{ step: {}, until: {} }}", c.step, c.until),
+            None => "none".into(),
+        };
+        // Every reading of one clock may be a reading of the other.
+        let covers = |a: Option<Clock>, b: Option<Clock>| match (a, b) {
+            (Some(a), Some(b)) => b.step % a.step == 0 && b.until <= a.until,
+            _ => false,
+        };
+        let (a, b) = (resolve(clocks.0), resolve(clocks.1));
+        let impact = match (covers(a, b), covers(b, a)) {
+            (true, false) => Impact::Weakening,
+            (false, true) => Impact::Strengthening,
+            _ => Impact::Modified,
+        };
+        if !(covers(a, b) && covers(b, a)) {
+            push(
+                impact,
+                format!(
+                    "clock changed from {} to {}",
+                    show(clocks.0),
+                    show(clocks.1)
+                ),
+            );
+        }
+    }
+
     for inv in &old.invariants {
         match new.invariants.iter().find(|n| n.name == inv.name) {
             None => push(Impact::Weakening, format!("invariant {} removed", inv.name)),
@@ -470,6 +500,25 @@ invariants:
         let cs = diff(&parse("a", &old).unwrap(), &parse("b", &new).unwrap());
         assert_eq!(cs.len(), 1);
         assert_eq!(cs[0].impact, Impact::Weakening, "{cs:?}");
+    }
+
+    #[test]
+    fn a_coarser_or_shorter_clock_is_a_weakening() {
+        let with = |step: &str, until: &str| {
+            let clock = format!("callers: 2, clock: {{ step: {step}, until: {until} }}");
+            parse("a", &BASE.replace("callers: 2", &clock)).unwrap()
+        };
+        let impact = |a: (&str, &str), b: (&str, &str)| {
+            let cs = diff(&with(a.0, a.1), &with(b.0, b.1));
+            assert!(cs.len() <= 1, "{cs:?}");
+            cs.first().map(|c| c.impact)
+        };
+        let base = ("1m", "10m");
+        assert_eq!(impact(base, ("2m", "10m")), Some(Impact::Weakening));
+        assert_eq!(impact(base, ("1m", "5m")), Some(Impact::Weakening));
+        assert_eq!(impact(("1m", "5m"), base), Some(Impact::Strengthening));
+        assert_eq!(impact(base, ("2m", "20m")), Some(Impact::Modified));
+        assert_eq!(impact(base, ("60s", "600s")), None);
     }
 
     #[test]

@@ -384,6 +384,14 @@ impl Module {
         self.procedures.iter().find(|p| p.name == name)
     }
 
+    /// Whether one of the procedures reads the clock.
+    pub fn reads_clock<'a>(&self, mut names: impl Iterator<Item = &'a str>) -> bool {
+        names.any(|a| {
+            self.procedure(a)
+                .is_some_and(|p| p.instrs().any(|i| matches!(i, InstrKind::Now { .. })))
+        })
+    }
+
     pub fn field(&self, name: &str) -> Option<&Field> {
         self.state.fields.iter().find(|f| f.name == name)
     }
@@ -597,6 +605,15 @@ pub fn step_indexes(path: &[Step]) -> Vec<&Expr> {
         .collect()
 }
 
+fn step_exprs_mut(path: &mut [Step]) -> Vec<&mut Expr> {
+    path.iter_mut()
+        .filter_map(|s| match s {
+            Step::Index { index } => Some(index),
+            Step::Field { .. } => None,
+        })
+        .collect()
+}
+
 /// One step into a struct or array.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case")]
@@ -613,6 +630,19 @@ impl Place {
                 Some(field)
             }
             Place::Elem { .. } => None,
+        }
+    }
+
+    fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            Place::Field { .. } => vec![],
+            Place::Index { index, .. } => vec![index],
+            Place::Path { path, .. } => step_exprs_mut(path),
+            Place::Elem { slice, index, path } => {
+                let mut v = vec![slice, index];
+                v.extend(step_exprs_mut(path));
+                v
+            }
         }
     }
 
@@ -809,6 +839,56 @@ impl InstrKind {
         }
     }
 
+    /// The expressions this evaluates.
+    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            InstrKind::Let { value, .. } => vec![value],
+            InstrKind::Load { place, .. } => place.exprs_mut(),
+            InstrKind::Store { place, value } => {
+                let mut v = place.exprs_mut();
+                v.push(value);
+                v
+            }
+            InstrKind::LoadLocal { path, .. } => step_exprs_mut(path),
+            InstrKind::StoreLocal { path, value, .. } => {
+                let mut v = step_exprs_mut(path);
+                v.push(value);
+                v
+            }
+            InstrKind::GroupAdd { delta, .. } => vec![delta],
+            InstrKind::Atomic {
+                place,
+                value,
+                expect,
+                ..
+            } => {
+                let mut v = place.exprs_mut();
+                v.extend(value.iter_mut().chain(expect));
+                v
+            }
+            InstrKind::PanicIf { cond, .. } => vec![cond],
+            InstrKind::MakeSlice { len, cap, .. } => vec![len, cap],
+            InstrKind::Bound { len } => vec![len],
+            InstrKind::MapGet { map, key, .. } | InstrKind::MapDelete { map, key } => {
+                vec![map, key]
+            }
+            InstrKind::MapSet { map, key, value } => vec![map, key, value],
+            InstrKind::MapLen { map, .. }
+            | InstrKind::MapRange { map, .. }
+            | InstrKind::MapNext { map, .. } => vec![map],
+            InstrKind::Now { .. }
+            | InstrKind::Lock { .. }
+            | InstrKind::AnnounceLock { .. }
+            | InstrKind::LockShared { .. }
+            | InstrKind::UnlockShared { .. }
+            | InstrKind::GroupWait { .. }
+            | InstrKind::Unlock { .. }
+            | InstrKind::DeferUnlock { .. }
+            | InstrKind::RunDefers
+            | InstrKind::MakeMap { .. } => vec![],
+        }
+    }
+
     /// Whether executing this can make a collection longer than a bound.
     pub fn grows(&self) -> bool {
         matches!(self, InstrKind::Bound { .. } | InstrKind::MapSet { .. })
@@ -886,6 +966,8 @@ pub enum BinOp {
     TimeAdd,
     /// The duration between two instants, saturating like Go's `Time.Sub`.
     TimeSub,
+    /// How many times a duration fits in another, truncated: an integer.
+    TimeRatio,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -973,6 +1055,35 @@ pub enum Expr {
         operand: Box<Expr>,
         target: Option<String>,
     },
+}
+
+impl Expr {
+    /// The expressions directly inside this one.
+    pub fn children_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            Expr::Const { .. } | Expr::Reg { .. } | Expr::Param { .. } => vec![],
+            Expr::Binary { lhs, rhs, .. } => vec![lhs, rhs],
+            Expr::Unary { operand, .. }
+            | Expr::Convert { operand, .. }
+            | Expr::ErrorWrap { inner: operand, .. }
+            | Expr::ErrorIs { operand, .. } => vec![operand],
+            Expr::Project { operand, path } => {
+                let mut v: Vec<&mut Expr> = vec![operand];
+                v.extend(step_exprs_mut(path));
+                v
+            }
+            Expr::StructLit { fields: es, .. } | Expr::ArrayLit { elems: es } => {
+                es.iter_mut().collect()
+            }
+            Expr::Reslice {
+                operand,
+                low,
+                high,
+                max,
+            } => vec![operand, low, high, max],
+            Expr::GrowCap { cap, need, .. } => vec![cap, need],
+        }
+    }
 }
 
 /// Severity of a diagnostic.
