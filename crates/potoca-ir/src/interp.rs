@@ -35,6 +35,8 @@ pub struct State {
     pub heap: BTreeMap<u32, Vec<Value>>,
     /// Maps, by number. Never collected.
     pub maps: BTreeMap<u32, Vec<(Value, Value)>>,
+    /// What the clock shows. It stands still during a call.
+    pub now: i128,
 }
 
 impl State {
@@ -175,6 +177,7 @@ pub enum InterpError {
 /// Wrap an integer into the range of `ty` (Go conversion/arithmetic semantics).
 pub fn wrap(x: i128, ty: &Type) -> Result<i128, InterpError> {
     match ty {
+        Type::Duration => Ok(i128::from(x as i64)),
         Type::Int { bits, signed, .. } => {
             let bits = u32::from(*bits);
             let modulus = 1i128 << bits;
@@ -303,6 +306,9 @@ fn call_choosing(
                 InstrKind::Let { dst, value } => {
                     let v = eval(&frame, value)?;
                     frame.regs.insert(dst.clone(), v);
+                }
+                InstrKind::Now { dst } => {
+                    frame.regs.insert(dst.clone(), Value::Time(state.now));
                 }
                 InstrKind::Load { dst, place } => {
                     let v = read_place(&frame, state, place)?;
@@ -718,9 +724,18 @@ fn write_place(
 
 fn as_int(v: &Value) -> Result<i128, InterpError> {
     match v {
-        Value::Int(i) => Ok(*i),
+        Value::Int(i) | Value::Time(i) | Value::Duration(i) => Ok(*i),
         other => Err(InterpError::Type(format!("expected int, got {other}"))),
     }
+}
+
+/// An integer of type `ty`, which may be a duration.
+fn number(x: i128, ty: &Type) -> Result<Value, InterpError> {
+    let x = wrap(x, ty)?;
+    Ok(match ty {
+        Type::Duration => Value::Duration(x),
+        _ => Value::Int(x),
+    })
 }
 
 fn as_bool(v: &Value) -> Result<bool, InterpError> {
@@ -749,7 +764,7 @@ fn eval(frame: &Frame<'_>, e: &Expr) -> Result<Value, InterpError> {
                 return Ok(Value::Bool(as_map(&v)? == 0));
             }
             match op {
-                UnOp::Neg => Ok(Value::Int(wrap(-as_int(&v)?, ty)?)),
+                UnOp::Neg => number(-as_int(&v)?, ty),
                 UnOp::Not => Ok(Value::Bool(!as_bool(&v)?)),
                 UnOp::Len => Ok(Value::Int(as_slice(&v)?.len.into())),
                 UnOp::Cap => Ok(Value::Int(as_slice(&v)?.cap.into())),
@@ -828,7 +843,7 @@ fn eval(frame: &Frame<'_>, e: &Expr) -> Result<Value, InterpError> {
         },
         Expr::Convert { to, operand } => {
             let v = as_int(&eval(frame, operand)?)?;
-            Ok(Value::Int(wrap(v, to)?))
+            number(v, to)
         }
         Expr::Binary { op, ty, lhs, rhs } => {
             let a = eval(frame, lhs)?;
@@ -851,17 +866,17 @@ fn eval(frame: &Frame<'_>, e: &Expr) -> Result<Value, InterpError> {
             }
             let (x, y) = (as_int(&a)?, as_int(&b)?);
             let v = match op {
-                BinOp::Add => Value::Int(wrap(x + y, ty)?),
-                BinOp::Sub => Value::Int(wrap(x - y, ty)?),
+                BinOp::Add => number(x + y, ty)?,
+                BinOp::Sub => number(x - y, ty)?,
                 // The low bits are right even if the product leaves i128.
-                BinOp::Mul => Value::Int(wrap(x.wrapping_mul(y), ty)?),
+                BinOp::Mul => number(x.wrapping_mul(y), ty)?,
                 BinOp::Div => {
                     if y == 0 {
                         return Err(InterpError::Type(
                             "division by zero without panic_if guard".into(),
                         ));
                     }
-                    Value::Int(wrap(x / y, ty)?)
+                    number(x / y, ty)?
                 }
                 BinOp::Rem => {
                     if y == 0 {
@@ -869,8 +884,10 @@ fn eval(frame: &Frame<'_>, e: &Expr) -> Result<Value, InterpError> {
                             "division by zero without panic_if guard".into(),
                         ));
                     }
-                    Value::Int(wrap(x % y, ty)?)
+                    number(x % y, ty)?
                 }
+                BinOp::TimeAdd => Value::Time(x + y),
+                BinOp::TimeSub => Value::Duration(crate::time::sub(x, y)),
                 BinOp::Lt => Value::Bool(x < y),
                 BinOp::Le => Value::Bool(x <= y),
                 BinOp::Gt => Value::Bool(x > y),

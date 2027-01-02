@@ -58,6 +58,13 @@ impl Reader<'_> {
         w
     }
 
+    fn moment(&mut self) -> &str {
+        let end = self.rest.find([',', ']', '}']).unwrap_or(self.rest.len());
+        let (w, rest) = self.rest.split_at(end);
+        self.rest = rest;
+        w
+    }
+
     fn string(&mut self) -> Option<String> {
         self.eat("\"")?;
         let mut out = String::new();
@@ -86,6 +93,8 @@ impl Reader<'_> {
         match ty {
             Type::Int { .. } => self.word().parse().ok().map(Value::Int),
             Type::Bool => self.word().parse().ok().map(Value::Bool),
+            Type::Time => crate::time::parse_time(self.moment()).map(Value::Time),
+            Type::Duration => crate::time::parse_duration(self.moment()).map(Value::Duration),
             Type::String { .. } => self.string().map(Value::String),
             Type::Error => None,
             Type::Array { len, elem } => {

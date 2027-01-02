@@ -22,13 +22,14 @@ use serde::{Deserialize, Serialize};
 
 pub mod interp;
 pub mod text;
+pub mod time;
 
 /// Version of the JSON protocol between frontends and the core. The history
 /// is in `docs/ir.md`.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
-/// Oldest version the core still accepts. Version 2 only added optional
-/// fields, so a version 1 module means the same thing.
+/// Oldest version the core still accepts. Versions 2 and 3 only
+/// added to the format, so an older module means the same thing.
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
 
 /// A position in an original source file. Lines and columns are 1-based.
@@ -78,6 +79,11 @@ pub enum Type {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+    /// An instant (Go `time.Time`).
+    Time,
+    /// A length of time (Go `time.Duration`), which wraps like an `int64` of
+    /// nanoseconds.
+    Duration,
     /// A record. `name` is empty for anonymous structs and `pkg.T` for types
     /// declared outside the target package.
     Struct {
@@ -136,7 +142,20 @@ impl Type {
                     Some((0, (1i128 << bits) - 1))
                 }
             }
+            Type::Duration => Some((i64::MIN.into(), i64::MAX.into())),
             _ => None,
+        }
+    }
+
+    /// Whether a value of this type is or holds an instant or a duration.
+    pub fn has_time(&self) -> bool {
+        match self {
+            Type::Time | Type::Duration => true,
+            Type::Array { elem, .. } | Type::Slice { elem } => elem.has_time(),
+            Type::Map { key, elem } => key.has_time() || elem.has_time(),
+            Type::Keys { key } => key.has_time(),
+            Type::Struct { fields, .. } => fields.iter().any(|f| f.ty.has_time()),
+            Type::Int { .. } | Type::Bool | Type::Error | Type::String { .. } => false,
         }
     }
 
@@ -151,6 +170,8 @@ impl Type {
             }
             Type::Bool => "bool".into(),
             Type::Error => "error".into(),
+            Type::Time => "time.Time".into(),
+            Type::Duration => "time.Duration".into(),
             Type::Array { len, elem } => format!("[{len}]{}", elem.describe()),
             Type::String { name: Some(n) } => format!("{n} (string)"),
             Type::String { name: None } => "string".into(),
@@ -170,6 +191,10 @@ impl Type {
 pub enum Value {
     Int(#[serde(with = "int_as_string")] i128),
     Bool(bool),
+    /// Nanoseconds from the start of the clock: see [`time`].
+    Time(#[serde(with = "int_as_string")] i128),
+    /// Nanoseconds.
+    Duration(#[serde(with = "int_as_string")] i128),
     /// `None` is `nil`; `Some(id)` names an error (see [`ErrorDecl`]).
     Error(Option<String>),
     Array(Vec<Value>),
@@ -223,6 +248,8 @@ impl Value {
         match ty {
             Type::Int { .. } => Value::Int(0),
             Type::Bool => Value::Bool(false),
+            Type::Time => Value::Time(time::ZERO_TIME),
+            Type::Duration => Value::Duration(0),
             Type::Error => Value::Error(None),
             Type::Array { len, elem } => Value::Array(vec![Value::zero(elem); *len as usize]),
             Type::String { .. } => Value::String(String::new()),
@@ -244,6 +271,8 @@ impl std::fmt::Display for Value {
         match self {
             Value::Int(i) => write!(f, "{i}"),
             Value::Bool(b) => write!(f, "{b}"),
+            Value::Time(t) => write!(f, "{}", time::show_time(*t)),
+            Value::Duration(d) => write!(f, "{}", time::show_duration(*d)),
             Value::Error(None) => write!(f, "nil"),
             Value::Error(Some(e)) => write!(f, "error({e})"),
             Value::Array(items) => {
@@ -607,6 +636,9 @@ impl Place {
 pub enum InstrKind {
     /// Pure computation into a register.
     Let { dst: String, value: Expr },
+    /// Read the clock (Go `time.Now`), which never goes back. It is a visible
+    /// effect: time can pass between two reads.
+    Now { dst: String },
     /// Read shared state into a register (a visible effect).
     Load { dst: String, place: Place },
     /// Write shared state (a visible effect).
@@ -728,7 +760,8 @@ impl InstrKind {
     pub fn is_visible(&self) -> bool {
         matches!(
             self,
-            InstrKind::Load { .. }
+            InstrKind::Now { .. }
+                | InstrKind::Load { .. }
                 | InstrKind::Store { .. }
                 | InstrKind::Lock { .. }
                 | InstrKind::Unlock { .. }
@@ -849,6 +882,10 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+    /// An instant plus a duration (`ty` is `time`).
+    TimeAdd,
+    /// The duration between two instants, saturating like Go's `Time.Sub`.
+    TimeSub,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1055,6 +1092,7 @@ fn validate_procedure(m: &Module, p: &Procedure) -> Result<(), ValidationError> 
                     check_reg(p, dst)?;
                     check_expr(m, p, value)?;
                 }
+                InstrKind::Now { dst } => check_reg(p, dst)?,
                 InstrKind::Load { dst, place } => {
                     check_reg(p, dst)?;
                     check_place(m, p, place)?;
