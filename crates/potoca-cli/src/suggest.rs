@@ -20,8 +20,10 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use potoca_contracts::clock::{propose, short, unit};
 use potoca_contracts::{
-    ActionSpec, Checks, ContractFile, DomainSpec, InvariantSpec, Literal, ModelSpec, TargetSpec,
+    ActionSpec, Checks, ClockSpec, ContractFile, DomainSpec, InvariantSpec, Literal, ModelSpec,
+    TargetSpec,
 };
 use potoca_core::{Diagnostic, Status};
 use potoca_ir::{
@@ -39,6 +41,7 @@ use crate::output;
 use crate::pipeline::{self, Env};
 use crate::render::{self, Style, is_unmodelled};
 
+const UNBOUNDED_BUILTIN: &str = "unbounded check did not terminate";
 pub const SUGGEST_FORMAT_VERSION: u32 = 1;
 pub const SUGGESTIONS_DIR: &str = ".potoca/suggestions";
 const INIT_CAPACITY: i64 = 3;
@@ -394,6 +397,16 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
         }
         (None, false) => None,
     };
+    let called = || actions.iter().map(ActionSpec::name);
+    let clock = module
+        .reads_clock(called())
+        .then(|| draft_clock(&module, called()));
+    if let Some(k) = &clock {
+        notes.push(format!(
+            "Target reads the clock; draft sets model.clock: {{ step: {}, until: {} }}. Later instants are not explored.",
+            k.step, k.until
+        ));
+    }
     if !non_synthesizable_methods.is_empty() {
         notes.push(format!(
             "Excluded method(s) with parameters that cannot be given contract domains (for example `error`): {}.",
@@ -424,6 +437,7 @@ pub fn run(env: &Env, opts: &SuggestOptions) -> Result<SuggestOutput, SuggestErr
             callers: opts.callers,
             max_calls: opts.max_calls,
             max_len,
+            clock,
         },
         invariants: vec![],
         checks: Checks::default(),
@@ -537,7 +551,7 @@ fn compute_exit_code(outcomes: &[CandidateOutcome]) -> u8 {
 
 fn param_type_supports_domain(ty: &Type) -> bool {
     match ty {
-        Type::Int { .. } | Type::Bool | Type::String { .. } => true,
+        Type::Int { .. } | Type::Bool | Type::String { .. } | Type::Time | Type::Duration => true,
         Type::Struct { fields, .. } => fields.iter().all(|f| param_type_supports_domain(&f.ty)),
         Type::Array { elem, .. } => param_type_supports_domain(elem),
         Type::Error | Type::Slice { .. } | Type::Map { .. } | Type::Keys { .. } => false,
@@ -1598,6 +1612,8 @@ fn small_field_values(
     }
     match ty {
         Type::Bool => (vec![Literal::Bool(false), Literal::Bool(true)], false),
+        Type::Duration => (texts(&["0s", "1m"]), true),
+        Type::Time => (texts(&["start", "start+1m"]), true),
         Type::Int { name: Some(tn), .. } => {
             if let Some(cs) = consts_by_type.get(tn)
                 && !cs.is_empty()
@@ -1774,6 +1790,38 @@ fn struct_domain(
     )
 }
 
+/// A clock whose step divides the durations in the code and in the domains
+/// drafted here.
+fn draft_clock<'a>(module: &Module, names: impl Iterator<Item = &'a str> + Clone) -> ClockSpec {
+    // `small_field_values` uses one minute.
+    let minute = Value::Duration(60_000_000_000);
+    let nested = names
+        .clone()
+        .filter_map(|n| module.procedure(n))
+        .flat_map(|p| &p.params)
+        .any(|p| !matches!(p.ty, Type::Time | Type::Duration) && p.ty.has_time());
+    let drafted: Vec<&Value> = nested.then_some(&minute).into_iter().collect();
+    propose(module, names, &drafted)
+}
+
+/// The start, one step later, and both sides of the longest duration in the
+/// code.
+fn moment_domain(ty: &Type, clock: &ClockSpec, follows: bool) -> DomainSpec {
+    let read = |s: &str| potoca_ir::time::parse_duration(s).unwrap_or(0);
+    let (step, until) = (read(&clock.step), read(&clock.until));
+    let values: BTreeSet<i128> = [0, step, until - step, until].into();
+    let text = |d: i128| match ty {
+        Type::Time if d == 0 => "start".into(),
+        Type::Time => format!("start+{}", short(d)),
+        _ => short(d),
+    };
+    DomainSpec {
+        range: None,
+        values: Some(values.into_iter().map(|d| Literal::Str(text(d))).collect()),
+        clock: follows.then(|| "wall_time".into()),
+    }
+}
+
 fn synthesize_actions(
     module: &Module,
     supported_methods: &[String],
@@ -1884,6 +1932,7 @@ fn synthesize_actions(
     plain_string_consts.sort();
     plain_string_consts.dedup();
 
+    let moments = draft_clock(module, supported_methods.iter().map(String::as_str));
     let mut actions = Vec::new();
     for name in supported_methods {
         let Some(proc) = module.procedure(name) else {
@@ -1897,6 +1946,10 @@ fn synthesize_actions(
         for p in &proc.params {
             let key = (name.clone(), p.name.clone());
             let spec = match &p.ty {
+                Type::Time | Type::Duration => {
+                    let follows = p.ty == Type::Time && is_clock_param_name(&p.name);
+                    moment_domain(&p.ty, &moments, follows)
+                }
                 Type::Bool => DomainSpec {
                     range: None,
                     values: Some(vec![Literal::Bool(false), Literal::Bool(true)]),
@@ -2083,8 +2136,14 @@ fn synthesize_actions(
     (actions, domain_notes)
 }
 
+fn texts(values: &[&str]) -> Vec<Literal> {
+    values.iter().map(|s| Literal::Str((*s).into())).collect()
+}
+
 fn zero_literal(ty: &Type) -> Literal {
     match ty {
+        Type::Duration => Literal::Str("0s".into()),
+        Type::Time => Literal::Str("zero".into()),
         Type::Bool => Literal::Bool(false),
         Type::Int { .. } => Literal::Int(0),
         Type::String { .. } => Literal::Str(String::new()),
@@ -2887,8 +2946,7 @@ fn check_candidates(
                     }
                     Outcome::Violated { invariant, trace } => {
                         if !invariant.starts_with("Inv_") {
-                            let summary =
-                                summarize_trace(&trace, module, resolved_full.callers > 1);
+                            let summary = summarize_trace(&trace, module, &resolved_full);
                             combined_builtin_violation = Some(BuiltinFinding {
                                 name: invariant,
                                 status: Status::Violated,
@@ -2934,6 +2992,13 @@ fn check_candidates(
             builtin_findings.push(bf);
         }
 
+        // The draft has to say what made these checks finish.
+        if builtin_findings
+            .iter()
+            .any(|b| b.message.contains(UNBOUNDED_BUILTIN))
+        {
+            fallback_max_calls = Some(BOUNDED_FALLBACK_CALLS);
+        }
         let flags = flags_from_builtins(&builtin_findings, bound_cut);
 
         // If an unpruned check hits OutOfRange or Timeout on an unbounded model,
@@ -3225,7 +3290,7 @@ fn check_one_candidate(
                 ))
             }
             Outcome::Violated { trace, .. } => {
-                let summary = summarize_trace(&trace, module, resolved.callers > 1);
+                let summary = summarize_trace(&trace, module, resolved);
                 Ok((
                     CandidateOutcome {
                         name: cand.name.clone(),
@@ -3341,7 +3406,7 @@ where
     match run_once(Some(BOUNDED_FALLBACK_CALLS), "bounded") {
         Ok(run) => match run.outcome {
             Outcome::Violated { trace, .. } => {
-                let summary = summarize_trace(&trace, module, resolved.callers > 1);
+                let summary = summarize_trace(&trace, module, resolved);
                 Ok(CandidateOutcome {
                     name: cand.name.clone(),
                     assert: cand.assert.clone(),
@@ -3589,7 +3654,7 @@ fn check_builtins_only(
             }
             Outcome::NoError => {}
             Outcome::Violated { trace, .. } => {
-                let summary = summarize_trace(&trace, module, resolved.callers > 1);
+                let summary = summarize_trace(&trace, module, resolved);
                 findings.push(BuiltinFinding {
                     name: b.tla_name,
                     status: Status::Violated,
@@ -3612,7 +3677,7 @@ fn check_builtins_only(
                     .map_err(|e| SuggestError::Tool(e.to_string()))?;
                     match brun.outcome {
                         Outcome::Violated { trace, .. } => {
-                            let summary = summarize_trace(&trace, module, resolved.callers > 1);
+                            let summary = summarize_trace(&trace, module, resolved);
                             findings.push(BuiltinFinding {
                                 name: b.tla_name,
                                 status: Status::Violated,
@@ -3633,7 +3698,7 @@ fn check_builtins_only(
                         }
                         Outcome::NoError => {
                             let msg = format!(
-                                "built-in safety property held up to {BOUNDED_FALLBACK_CALLS} calls (unbounded check did not terminate)"
+                                "built-in safety property held up to {BOUNDED_FALLBACK_CALLS} calls ({UNBOUNDED_BUILTIN})"
                             );
                             notes.push(format!("{}: {msg}", b.tla_name));
                             findings.push(BuiltinFinding {
@@ -3906,8 +3971,12 @@ fn check_action_vacuity(
     })
 }
 
-fn summarize_trace(trace: &serde_json::Value, module: &Module, concurrent: bool) -> String {
-    match potoca_tlaplus::trace::convert(trace, module, concurrent) {
+fn summarize_trace(
+    trace: &serde_json::Value,
+    module: &Module,
+    r: &potoca_contracts::Resolved,
+) -> String {
+    match potoca_tlaplus::trace::convert(trace, module, r.callers > 1, unit(module, r)) {
         Ok(cx) => {
             let calls: Vec<String> = cx
                 .calls()
@@ -4051,7 +4120,11 @@ fn render_draft_yaml(
             .then_some(BOUNDED_FALLBACK_CALLS)
     });
 
-    if base.model.callers != 1 || inferred_max_calls.is_some() || base.model.max_len.is_some() {
+    if base.model.callers != 1
+        || inferred_max_calls.is_some()
+        || base.model.max_len.is_some()
+        || base.model.clock.is_some()
+    {
         let _ = writeln!(out, "model:");
         let _ = writeln!(out, "  callers: {}", base.model.callers);
         if let Some(mc) = inferred_max_calls {
@@ -4059,6 +4132,9 @@ fn render_draft_yaml(
         }
         if let Some(ml) = base.model.max_len {
             let _ = writeln!(out, "  max_len: {ml}");
+        }
+        if let Some(k) = &base.model.clock {
+            let _ = writeln!(out, "  clock: {{ step: {}, until: {} }}", k.step, k.until);
         }
     }
 

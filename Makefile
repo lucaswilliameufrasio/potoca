@@ -88,7 +88,7 @@ examples-tickets: build frontend rust-frontend
 examples-subset: build frontend
 	-./target/release/potoca -C examples/subset verify --exec --conformance > target/examples-subset.txt
 	cat target/examples-subset.txt
-	grep -q '26 contract(s): 9 MODEL_CHECKED, 8 BOUNDED_VERIFIED, 9 VIOLATED' target/examples-subset.txt
+	grep -q '31 contract(s): 9 MODEL_CHECKED, 11 BOUNDED_VERIFIED, 11 VIOLATED' target/examples-subset.txt
 
 check: fmt-check lint go-check rust-examples test
 

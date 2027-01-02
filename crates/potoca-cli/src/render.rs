@@ -87,6 +87,29 @@ fn stack_text(s: &TraceStep) -> String {
         .collect()
 }
 
+/// How far the exploration went.
+fn bounds(r: &ContractResult) -> String {
+    let e = &r.exploration;
+    let limits: Vec<String> = [
+        e.max_calls.map(|n| format!("to {n} calls")),
+        e.max_len
+            .map(|n| format!("to slices and maps of {n} elements")),
+        e.clock_until
+            .as_ref()
+            .map(|t| format!("to clock readings up to {t}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !limits.is_empty() {
+        format!("bounded {}", limits.join(" and "))
+    } else if r.may_race() {
+        "every sequentially consistent interleaving".into()
+    } else {
+        "exhaustive".into()
+    }
+}
+
 /// Render a counterexample. Sequential traces are folded per call unless
 /// `detailed`; concurrent traces always show every atomic step.
 pub fn counterexample(
@@ -112,7 +135,10 @@ pub fn counterexample(
                     s.action,
                     s.returned.clone().unwrap_or_default().join(", ")
                 ),
-                _ => format!("{} step", s.action),
+                _ => match &s.clock {
+                    Some(now) => format!("{} reads the clock: {now}", s.action),
+                    None => format!("{} step", s.action),
+                },
             };
             let loc = s
                 .location
@@ -171,6 +197,12 @@ pub fn counterexample(
                 "call" => cur = Some((s, Vec::new(), Default::default())),
                 "step" | "return" | "panic" => {
                     if let Some((_, lines, ch)) = cur.as_mut() {
+                        if let Some(now) = &s.clock {
+                            let at = format!("at {now}");
+                            if !lines.contains(&at) {
+                                lines.push(at);
+                            }
+                        }
                         if !s.changes.is_empty()
                             && let Some(l) = &s.location
                         {
@@ -337,17 +369,7 @@ pub fn contract(r: &ContractResult, st: &Style, verbose: bool, detailed: bool) -
                 .map(|v| v.to_string())
                 .unwrap_or("?".into()),
             e.depth.map(|v| v.to_string()).unwrap_or("?".into()),
-            match (e.max_calls, e.max_len) {
-                (Some(n), None) => format!("bounded to {n} calls"),
-                (None, Some(m)) => format!("bounded to slices and maps of {m} elements"),
-                (Some(n), Some(m)) => {
-                    format!("bounded to {n} calls and to slices and maps of {m} elements")
-                }
-                (None, None) if r.may_race() => {
-                    "every sequentially consistent interleaving".into()
-                }
-                (None, None) => "exhaustive".into(),
-            },
+            bounds(r),
             e.callers,
             e.duration_ms as f64 / 1000.0
         );

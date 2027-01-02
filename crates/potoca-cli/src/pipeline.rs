@@ -573,6 +573,15 @@ pub fn assumptions(p: &Prepared) -> Vec<String> {
                 .into(),
         ),
     }
+    if let Some(k) = r.clock.filter(|_| stops_clock(p)) {
+        let short = potoca_contracts::clock::short;
+        a.retain(|a| !a.starts_with("Exploration is exhaustive"));
+        a.push(format!(
+            "time.Now never goes back. It starts at `start`, moves in whole steps of {}, can move between any two readings, and stops at start+{}: other instants, and what happens later, were not checked.",
+            short(k.step),
+            short(k.until)
+        ));
+    }
     if races_unchecked(r) {
         a.push("Data races were not checked: the contract sets checks.no_data_race to false. If the code has one, Go may do more than the interleavings explored.".into());
     }
@@ -707,7 +716,7 @@ fn check_properties(
     let _ = env;
     let r = &p.resolved;
     let unchecked = races_unchecked(r);
-    let mut success = if r.max_calls.is_some() || unchecked {
+    let mut success = if r.max_calls.is_some() || unchecked || stops_clock(p) {
         Status::BoundedVerified
     } else {
         Status::ModelChecked
@@ -886,7 +895,12 @@ fn check_properties(
                         _ => prop.tla_name.clone(),
                     });
                 }
-                let cx = potoca_tlaplus::trace::convert(&trace, &p.module, r.callers > 1);
+                let cx = potoca_tlaplus::trace::convert(
+                    &trace,
+                    &p.module,
+                    r.callers > 1,
+                    potoca_contracts::clock::unit(&p.module, r),
+                );
                 match cx {
                     Ok(mut cx) => {
                         longest_trace = longest_trace.max(cx.calls().len());
@@ -1228,6 +1242,12 @@ fn collect_strings(e: &expr::Expr, out: &mut Vec<String>) {
     }
 }
 
+/// Whether the actions read a clock: the model has to stop it somewhere.
+fn stops_clock(p: &Prepared) -> bool {
+    let actions = p.resolved.actions.iter().map(|a| a.name.as_str());
+    p.module.reads_clock(actions)
+}
+
 /// Verify one prepared contract.
 pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
     let started = Instant::now();
@@ -1253,6 +1273,11 @@ pub fn verify(env: &Env, p: &Prepared) -> ContractResult {
             callers: r.callers,
             max_calls: r.max_calls,
             max_len: None,
+            clock_until: p
+                .resolved
+                .clock
+                .filter(|_| stops_clock(p))
+                .map(|k| potoca_ir::time::show_time(k.until)),
             ..Default::default()
         },
         notes: Vec::new(),

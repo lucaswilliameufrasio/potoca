@@ -1,0 +1,11 @@
+version: 1
+description: "A rate limiter that reads the clock before it takes the lock."
+target: { language: go, package: ./time/buggy, type: Limiter }
+initial: { Tokens: 2, Last: start }
+actions: [Allow]
+model:
+  callers: 2
+  clock: { step: 1m, until: 3m }
+invariants:
+  - name: TokensInRange
+    assert: "0 <= Tokens && Tokens <= 2"
