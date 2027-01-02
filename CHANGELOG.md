@@ -6,6 +6,8 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.2] - 2027-01-02
+
 ### Added
 
 - Rust: `for` over integer ranges, `len()` of arrays, `checked_*` and
@@ -198,6 +200,7 @@ Rust frontend is newer and covers less than the Go one.
 - Values outside TLC's 32-bit integers are reported as `INCONCLUSIVE` before
   TLC runs, naming where the value came from.
 
-[Unreleased]: https://github.com/lucaswilliameufrasio/potoca/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/lucaswilliameufrasio/potoca/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/lucaswilliameufrasio/potoca/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/lucaswilliameufrasio/potoca/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/lucaswilliameufrasio/potoca/releases/tag/v0.2.0
