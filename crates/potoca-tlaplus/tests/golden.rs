@@ -205,6 +205,38 @@ fn map_iterations_choose_the_next_key() {
     }
 }
 
+const TIME: &str = r#"
+version: 1
+target: { language: go, package: ./time/buggy, type: Limiter }
+initial: { Tokens: 2, Last: start }
+actions: [Allow]
+model: { callers: 2, clock: { step: 20s, until: 3m } }
+invariants:
+  - name: SetOnce
+    assert: 'Last != "zero" && Last <= "start+3m"'
+"#;
+
+#[test]
+fn time_is_counted_in_steps_of_the_clock() {
+    let g = model("time", TIME);
+    insta::assert_snapshot!("time_tla", without_version(&g.tla));
+    // One minute is three steps, and 20 s too long for TLC in nanoseconds.
+    assert!(g.tla.contains("Span(3)"));
+    assert!(!g.tla.contains("000000000000"));
+}
+
+#[test]
+fn durations_that_are_not_whole_steps_are_refused() {
+    let m = module("time");
+    let c = TIME.replace("20s", "45s");
+    let c = potoca_contracts::parse("contract.proof.yaml", &c).unwrap();
+    let r = potoca_contracts::resolve("contract.proof.yaml", &c, &m).unwrap();
+    let e = generate(&m, &r, Options::default())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("1m0s is not a multiple"), "{e}");
+}
+
 const JOBS: &str = r#"
 version: 1
 target: { language: go, package: ./sync/buggy, type: Jobs }

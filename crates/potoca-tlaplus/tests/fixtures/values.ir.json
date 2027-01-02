@@ -1,10 +1,10 @@
 {
-  "protocol_version": 2,
+  "protocol_version": 3,
   "language": "go",
   "package": "github.com/lucaswilliameufrasio/potoca/examples/subset/values/buggy",
   "package_name": "buggy",
   "package_dir": "values/buggy",
-  "source_hash": "sha256:c83f605ef10c78dae800d445231be238b7ba25467c0e60e95a883e6d03a5ab30",
+  "source_hash": "sha256:169f108fb7fef9007c235708b093c1e73955549c34bd144ea42ff3b9fae80b34",
   "state": {
     "name": "Desk",
     "fields": [

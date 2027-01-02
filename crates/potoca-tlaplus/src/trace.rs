@@ -6,7 +6,7 @@ use potoca_core::{CallFrame, Counterexample, SourceLocation, TraceState, TraceSt
 use potoca_ir::{ERROR_CHAIN, FieldKind, Module, Span, Type};
 use serde_json::Value as J;
 
-use crate::codegen::{STRING_TAG, decode_text};
+use crate::codegen::{STRING_TAG, decode_text, duration_of, time_of};
 
 #[derive(Debug, thiserror::Error)]
 #[error("malformed TLC trace: {0}")]
@@ -94,15 +94,23 @@ fn sequence(v: &J) -> Vec<&J> {
 }
 
 /// Render a value of a known type, following slices into the heap.
-fn render_typed(v: &J, ty: &Type, heap: &J, module: &Module) -> String {
+fn render_typed(v: &J, ty: &Type, heap: &J, module: &Module, unit: i128) -> String {
     match (ty, v) {
+        (Type::Time, J::Number(n)) => match n.as_i64() {
+            Some(n) => time_of(n.into(), unit).to_string(),
+            None => "?".into(),
+        },
+        (Type::Duration, J::Number(n)) => match n.as_i64() {
+            Some(n) => duration_of(n.into(), unit).to_string(),
+            None => "?".into(),
+        },
         (Type::Slice { .. }, J::String(_)) => "nil".into(),
         (Type::Slice { elem }, _) => {
             let int = |k: &str| v.get(k).and_then(J::as_i64);
             let list = |items: &[&J]| {
                 let parts: Vec<String> = items
                     .iter()
-                    .map(|x| render_typed(x, elem, heap, module))
+                    .map(|x| render_typed(x, elem, heap, module, unit))
                     .collect();
                 format!("[{}]", parts.join(", "))
             };
@@ -138,7 +146,7 @@ fn render_typed(v: &J, ty: &Type, heap: &J, module: &Module) -> String {
                 }
                 None => v,
             };
-            render_entries(entries, key, elem, heap, module)
+            render_entries(entries, key, elem, heap, module, unit)
         }
         (Type::Struct { fields, .. }, J::Object(map)) => {
             let mut sorted: Vec<_> = fields.iter().collect();
@@ -147,7 +155,7 @@ fn render_typed(v: &J, ty: &Type, heap: &J, module: &Module) -> String {
                 .iter()
                 .map(|f| {
                     let x = map.get(&f.name).unwrap_or(&J::Null);
-                    format!("{}: {}", f.name, render_typed(x, &f.ty, heap, module))
+                    format!("{}: {}", f.name, render_typed(x, &f.ty, heap, module, unit))
                 })
                 .collect();
             format!("{{{}}}", parts.join(", "))
@@ -158,7 +166,7 @@ fn render_typed(v: &J, ty: &Type, heap: &J, module: &Module) -> String {
 
 /// The entries of a TLA+ function. TLC writes keys as text, or leaves them
 /// out when they are 1..n.
-fn render_entries(f: &J, key: &Type, elem: &Type, heap: &J, module: &Module) -> String {
+fn render_entries(f: &J, key: &Type, elem: &Type, heap: &J, module: &Module, unit: i128) -> String {
     let pairs: Vec<(String, &J)> = match f {
         J::Array(items) => (1..).map(|i: usize| i.to_string()).zip(items).collect(),
         J::Object(map) => map
@@ -179,20 +187,20 @@ fn render_entries(f: &J, key: &Type, elem: &Type, heap: &J, module: &Module) -> 
     };
     let mut parts: Vec<String> = pairs
         .iter()
-        .map(|(k, v)| format!("{k}: {}", render_typed(v, elem, heap, module)))
+        .map(|(k, v)| format!("{k}: {}", render_typed(v, elem, heap, module, unit)))
         .collect();
     parts.sort();
     format!("{{{}}}", parts.join(", "))
 }
 
-fn fields(st: &J, heap: &J, module: &Module) -> BTreeMap<String, String> {
+fn fields(st: &J, heap: &J, module: &Module, unit: i128) -> BTreeMap<String, String> {
     st.as_object()
         .map(|o| {
             o.iter()
                 .filter(|(k, _)| k.as_str() != "z_")
                 .map(|(k, v)| {
                     let text = match module.field(k).map(|f| &f.kind) {
-                        Some(FieldKind::Data { ty }) => render_typed(v, ty, heap, module),
+                        Some(FieldKind::Data { ty }) => render_typed(v, ty, heap, module, unit),
                         _ => render(v, module),
                     };
                     (k.clone(), text)
@@ -218,11 +226,13 @@ fn callers(fr: &J) -> BTreeMap<String, String> {
     out
 }
 
-/// Convert a TLC JSON trace dump into a counterexample.
+/// Convert a TLC JSON trace dump into a counterexample. `unit` is what
+/// instants and durations are counted in ([`potoca_contracts::clock::unit`]).
 pub fn convert(
     trace: &J,
     module: &Module,
     multi_caller: bool,
+    unit: i128,
 ) -> Result<Counterexample, TraceError> {
     let states = trace
         .get("counterexample")
@@ -245,6 +255,7 @@ pub fn convert(
             o.get("st").unwrap_or(&J::Null),
             o.get("hp").unwrap_or(&J::Null),
             module,
+            unit,
         ),
         callers: if multi_caller {
             callers(o.get("fr").unwrap_or(&J::Null))
@@ -278,7 +289,15 @@ pub fn convert(
         if let Some(pairs) = last.get("args").and_then(J::as_array) {
             for p in pairs {
                 if let (Some(k), Some(v)) = (p.get(0).and_then(J::as_str), p.get(1)) {
-                    args.insert(k.to_string(), render(v, module));
+                    let ty = module
+                        .procedure(last.get("act").and_then(J::as_str).unwrap_or_default())
+                        .and_then(|p| p.params.iter().find(|x| x.name == k))
+                        .map(|x| &x.ty);
+                    let text = match ty {
+                        Some(ty) => render_typed(v, ty, &J::Null, module, unit),
+                        None => render(v, module),
+                    };
+                    args.insert(k.to_string(), text);
                 }
             }
         }
@@ -293,7 +312,7 @@ pub fn convert(
                 vs.iter()
                     .enumerate()
                     .map(|(i, v)| match types.get(i) {
-                        Some(ty) => render_typed(v, ty, &J::Null, module),
+                        Some(ty) => render_typed(v, ty, &J::Null, module, unit),
                         None => render(v, module),
                     })
                     .collect()
@@ -342,6 +361,10 @@ pub fn convert(
             call_stack,
             changes,
             state: st.clone(),
+            clock: last
+                .get("now")
+                .and_then(J::as_i64)
+                .map(|n| time_of(n.into(), unit).to_string()),
         };
         if event == "panic"
             && let Some(msg) = o.get("pnc").and_then(|p| p.get("msg")).and_then(J::as_str)

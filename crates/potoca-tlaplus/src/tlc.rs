@@ -245,6 +245,11 @@ fn classify(text: &str, status: Option<i32>, trace_path: &Path) -> Outcome {
             message: "an unsigned value went below zero and cannot be represented in the model (enable checks.no_overflow to report it as a violation)".into(),
         };
     }
+    if text.contains("potoca:time") {
+        return Outcome::OutOfRange {
+            message: "the code computed an instant or a duration that the model cannot represent: one that is not a whole number of clock steps, or is too far from both the start and the zero time.Time (the difference between those two saturates; only comparing it is supported)".into(),
+        };
+    }
     if let Some(m) = msgs.iter().find(|m| m.code == MSG_OVERFLOW) {
         return Outcome::OutOfRange {
             message: format!(

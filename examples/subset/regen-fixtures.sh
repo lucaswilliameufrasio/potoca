@@ -23,3 +23,5 @@ compact ./sync/semantics Gauge $crates/potoca-ir/tests/fixtures/sync.ir.json
 extract ./sync/buggy Cache $crates/potoca-tlaplus/tests/fixtures/sync.ir.json Set,Get,Enter,Reset
 extract ./ensures/correct Shelf $crates/potoca-tlaplus/tests/fixtures/ensures.ir.json Put,Take
 extract ./sync/buggy Jobs $crates/potoca-tlaplus/tests/fixtures/jobs.ir.json
+extract ./time/buggy Limiter $crates/potoca-tlaplus/tests/fixtures/time.ir.json
+compact ./time/semantics Moments $crates/potoca-ir/tests/fixtures/time.ir.json

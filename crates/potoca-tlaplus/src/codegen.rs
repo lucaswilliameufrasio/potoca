@@ -23,8 +23,8 @@
 
 use std::fmt::Write as _;
 
-use potoca_contracts::Resolved;
 use potoca_contracts::expr::{self, BinaryOp, Expr as CExpr, ExprKind, Ty, UnaryOp};
+use potoca_contracts::{Resolved, clock};
 use potoca_ir::{
     BinOp, Expr, FieldKind, Instr, InstrKind, Module, Place, Procedure, Span, Terminator, Type,
     UnOp, Value,
@@ -53,6 +53,14 @@ bit-precise backends (see ROADMAP.md)"
         "action `{0}` can make a slice or map longer, so the contract must say how long they may get: set model.max_len"
     )]
     NoLengthBound(String),
+    #[error(
+        "{value} is not a multiple of the step of the clock ({step}); set model.clock.step to a duration that divides every duration in the code and in the contract"
+    )]
+    Step { value: String, step: String },
+    #[error(
+        "{value} is too long for a clock that moves in steps of {step}; use a longer model.clock.step"
+    )]
+    TooLong { value: String, step: String },
 }
 
 /// TLC integers are Java `int`s. A numeral cannot be `2^31`, so TLA+ cannot
@@ -538,6 +546,9 @@ fn int_lit(i: i128) -> String {
 
 pub fn value(v: &Value) -> String {
     match v {
+        // The zero values; `scaled` has replaced the others.
+        Value::Time(_) => int_lit(ZERO_TIME),
+        Value::Duration(d) => int_lit(*d),
         Value::Int(i) => int_lit(*i),
         Value::Bool(true) => "TRUE".into(),
         Value::Bool(false) => "FALSE".into(),
@@ -618,6 +629,197 @@ fn uses_error_chains(m: &Module) -> bool {
         b.instrs
             .iter()
             .any(|i| matches!(&i.kind, InstrKind::Let { value, .. } if in_expr(value)))
+    })
+}
+
+/// The clock that the code reads, next to the clocks of parameters.
+const NOW: &str = "z_now";
+
+// Instants and durations are counted in units (the step of the clock). Go's
+// zero time is so far from the clock that `Time.Sub` saturates, and there are
+// fewer units between them here, so both ends of that range have a value that
+// no other duration may reach.
+const ZERO_TIME: i128 = -FOREVER;
+const FOREVER: i128 = 1_000_000_000;
+
+/// Units that an instant may be away from the start, or from the zero time.
+fn reach(unit: i128) -> i128 {
+    (i128::from(1u64 << 61) / unit).min(100_000_000)
+}
+
+fn time_operators(unit: i128) -> String {
+    let reach = reach(unit);
+    format!(
+        r#"\* Instants and durations in units of {}. Instants near 0 are near the
+\* start of the clock; instants near ZeroTime are near Go's zero time.
+ZeroTime == -{FOREVER}
+Forever == {FOREVER}
+Reach == {reach}
+OutOfTime(x) == Assert(FALSE, "potoca:time")
+Span(x) == IF Abs(x) <= 2 * Reach THEN x ELSE OutOfTime(x)
+SpanDiv(a, b) == IF Span(a) % Abs(b) = 0 THEN GoDiv(a, b) ELSE OutOfTime(a)
+Instant(x) == IF Abs(x) <= Reach \/ Abs(x - ZeroTime) <= Reach THEN x ELSE OutOfTime(x)
+TimeAdd(t, d) == Instant(t + Span(d))
+NearZeroTime(t) == t < -2 * Reach
+\* Time.Sub saturates.
+TimeSub(a, b) == IF NearZeroTime(a) = NearZeroTime(b) THEN a - b ELSE IF a < b THEN -Forever ELSE Forever"#,
+        potoca_ir::time::show_duration(unit)
+    )
+}
+
+fn has_time(m: &Module, c: &Resolved) -> bool {
+    let state = m
+        .state
+        .fields
+        .iter()
+        .any(|f| matches!(&f.kind, FieldKind::Data { ty } if ty.has_time()));
+    state
+        || c.clock.is_some()
+        || c.actions
+            .iter()
+            .filter_map(|a| m.procedure(&a.name))
+            .any(|p| {
+                let regs = p.registers.iter().map(|r| &r.ty);
+                regs.chain(p.locals.iter().map(|l| &l.ty))
+                    .chain(p.params.iter().map(|x| &x.ty))
+                    .chain(&p.results)
+                    .any(Type::has_time)
+            })
+}
+
+/// Nanoseconds as units.
+fn to_units(
+    ns: i128,
+    unit: i128,
+    limit: i128,
+    text: &dyn Fn() -> String,
+) -> Result<i128, GenError> {
+    let step = clock::short(unit);
+    if ns % unit != 0 {
+        return Err(GenError::Step {
+            value: text(),
+            step,
+        });
+    }
+    if (ns / unit).abs() > limit {
+        return Err(GenError::TooLong {
+            value: text(),
+            step,
+        });
+    }
+    Ok(ns / unit)
+}
+
+fn instant(t: i128, unit: i128) -> Result<i128, GenError> {
+    let text = || potoca_ir::time::show_time(t);
+    if i64::try_from(t).is_ok() {
+        to_units(t, unit, reach(unit), &text)
+    } else {
+        let from_zero = t - potoca_ir::time::ZERO_TIME;
+        Ok(ZERO_TIME + to_units(from_zero, unit, reach(unit), &text)?)
+    }
+}
+
+fn scale(v: &mut Value, unit: i128) -> Result<(), GenError> {
+    match v {
+        Value::Time(t) => *v = Value::Int(instant(*t, unit)?),
+        Value::Duration(d) => {
+            let d = *d;
+            *v = Value::Int(if d == i128::from(i64::MAX) {
+                FOREVER
+            } else if d == i128::from(i64::MIN) {
+                -FOREVER
+            } else {
+                to_units(d, unit, 2 * reach(unit), &|| {
+                    potoca_ir::time::show_duration(d)
+                })?
+            });
+        }
+        Value::Array(items) | Value::List(Some(items)) | Value::Keys(items) => {
+            items.iter_mut().try_for_each(|x| scale(x, unit))?;
+        }
+        Value::Struct(fields) => fields.values_mut().try_for_each(|x| scale(x, unit))?,
+        Value::Dict(Some(items)) => items.iter_mut().try_for_each(|(k, x)| {
+            scale(k, unit)?;
+            scale(x, unit)
+        })?,
+        _ => {}
+    }
+    Ok(())
+}
+
+fn scale_expr(e: &mut CExpr, unit: i128) -> Result<(), GenError> {
+    if let ExprKind::Constant(_, v) = &mut e.kind {
+        scale(v, unit)?;
+    }
+    if let Ty::Map(_, _, zero) = &mut e.ty {
+        scale(zero, unit)?;
+    }
+    expr::children_mut(e)
+        .into_iter()
+        .try_for_each(|x| scale_expr(x, unit))
+}
+
+/// The module and the contract with every instant and duration in units.
+fn scaled(m: &Module, c: &Resolved, unit: i128) -> Result<(Module, Resolved), GenError> {
+    let (mut m, mut c) = (m.clone(), c.clone());
+    let mut done = std::collections::BTreeMap::new();
+    for p in &mut m.procedures {
+        if c.actions.iter().any(|a| a.name == p.name) {
+            let mut failed = Ok(());
+            clock::visit_consts(p, &mut |v| {
+                if failed.is_ok() {
+                    failed = scale(v, unit);
+                }
+            });
+            failed?;
+        }
+    }
+    c.initial.values_mut().try_for_each(|v| scale(v, unit))?;
+    for a in &mut c.actions {
+        for (_, d) in &mut a.params {
+            if let (Some(name), Some(Value::Time(_))) = (&d.clock, d.values.first())
+                && let Some(readings) = c.clocks.remove(name)
+            {
+                let readings = readings.into_iter().map(|t| instant(t, unit));
+                let readings = readings.collect::<Result<_, _>>()?;
+                done.insert(name.clone(), readings);
+            }
+            d.values.iter_mut().try_for_each(|v| scale(v, unit))?;
+        }
+        if let Some((_, e)) = &mut a.requires {
+            scale_expr(e, unit)?;
+        }
+        for e in &mut a.ensures {
+            scale_expr(&mut e.expr, unit)?;
+        }
+    }
+    c.clocks.append(&mut done);
+    for i in &mut c.invariants {
+        scale_expr(&mut i.expr, unit)?;
+    }
+    if let Some(k) = &mut c.clock {
+        k.until = instant(k.until, unit)?;
+        k.step = 1;
+    }
+    Ok((m, c))
+}
+
+/// Inverse of the scaling, for traces.
+pub fn time_of(units: i128, unit: i128) -> Value {
+    Value::Time(if units < -2 * reach(unit) {
+        potoca_ir::time::ZERO_TIME + (units - ZERO_TIME) * unit
+    } else {
+        units * unit
+    })
+}
+
+/// Inverse of the scaling, for traces.
+pub fn duration_of(units: i128, unit: i128) -> Value {
+    Value::Duration(match units {
+        FOREVER => i64::MAX.into(),
+        u if u == -FOREVER => i64::MIN.into(),
+        u => u * unit,
     })
 }
 
@@ -760,6 +962,10 @@ struct Gen<'a> {
     heap: bool,
     maps: bool,
     heap_accesses: Vec<HeapAccess>,
+    /// The unit of instants and durations, in models that have any.
+    unit: Option<i128>,
+    /// The step being written reads the clock.
+    reading: bool,
 }
 
 struct HeapAccess {
@@ -817,6 +1023,13 @@ struct Step<'a> {
 }
 
 pub fn generate(m: &Module, c: &Resolved, opts: Options) -> Result<GeneratedModel, GenError> {
+    let unit = clock::unit(m, c);
+    let timed = has_time(m, c);
+    let (m, c) = &if timed {
+        scaled(m, c, unit)?
+    } else {
+        (m.clone(), c.clone())
+    };
     check_ranges(m, c)?;
     for f in &m.state.fields {
         ident(&f.name)?;
@@ -854,6 +1067,9 @@ pub fn generate(m: &Module, c: &Resolved, opts: Options) -> Result<GeneratedMode
                 }
                 seen.push(clock);
                 ident(clock)?;
+                if clock == NOW {
+                    return Err(GenError::Identifier(clock.clone()));
+                }
             }
         }
     }
@@ -891,6 +1107,8 @@ pub fn generate(m: &Module, c: &Resolved, opts: Options) -> Result<GeneratedMode
         heap: uses(m, c, is_ref),
         maps: uses(m, c, is_map),
         heap_accesses: Vec::new(),
+        unit: timed.then_some(unit),
+        reading: false,
     };
     let module_name = format!(
         "Potoca_{}",
@@ -966,6 +1184,9 @@ impl<'a> Gen<'a> {
             "Unrepresentable(x) == IF x < 0 THEN Assert(FALSE, \"potoca:unrepresentable\") ELSE x",
         );
         self.w("ClampNonNeg(x) == IF x < 0 THEN 0 ELSE x");
+        if let Some(unit) = self.unit {
+            self.w(time_operators(unit));
+        }
         if uses_error_chains(self.m) {
             let sep = tla_string(potoca_ir::ERROR_CHAIN);
             let n = potoca_ir::ERROR_CHAIN.len();
@@ -1028,17 +1249,16 @@ impl<'a> Gen<'a> {
                     .join(", ")
             )
         };
-        let clk = if c.clocks.is_empty() {
+        let clocks: Vec<String> = c
+            .clocks
+            .iter()
+            .map(|(k, vals)| format!("{k} |-> {}", int_lit(vals[0])))
+            .chain(c.clock.map(|_| format!("{NOW} |-> 0")))
+            .collect();
+        let clk = if clocks.is_empty() {
             "<<>>".to_string()
         } else {
-            format!(
-                "[{}]",
-                c.clocks
-                    .iter()
-                    .map(|(k, vals)| format!("{k} |-> {}", int_lit(vals[0])))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
+            format!("[{}]", clocks.join(", "))
         };
         self.w("Init ==");
         self.w(format!("    /\\ st = {st}"));
@@ -1074,8 +1294,9 @@ impl<'a> Gen<'a> {
         } else {
             format!(", call |-> {}", span.call)
         };
+        let now = if self.reading { ", now |-> ch" } else { "" };
         format!(
-            "[c |-> c, ev |-> {}, act |-> {}, args |-> {args}, ret |-> {ret}, file |-> {}, line |-> {}, chg |-> {chg}{call}]",
+            "[c |-> c, ev |-> {}, act |-> {}, args |-> {args}, ret |-> {ret}, file |-> {}, line |-> {}, chg |-> {chg}{call}{now}]",
             tla_string(ev),
             tla_string(act),
             tla_string(&span.file),
@@ -1215,8 +1436,10 @@ impl<'a> Gen<'a> {
                     visible = false;
                     continue;
                 }
-                // The choice of the next key quantifies over its whole step.
-                let first = matches!(ins.kind, InstrKind::MapNext { .. }) && !cur.is_empty();
+                // The choice of the next key, or of how much time passed,
+                // quantifies over its whole step.
+                let chooses = matches!(ins.kind, InstrKind::MapNext { .. } | InstrKind::Now { .. });
+                let first = chooses && !cur.is_empty();
                 if (ins.kind.is_visible() && visible) || first {
                     steps.push(Step {
                         label: label(b.id, k),
@@ -1379,6 +1602,13 @@ impl<'a> Gen<'a> {
                         let e = format!("[{cur} EXCEPT !.{dst} = {e}]");
                         bind(&mut lets, &mut cur, e);
                     }
+                }
+                InstrKind::Now { dst } => {
+                    self.reading = true;
+                    let until = self.c.clock.map_or(0, |k| k.until);
+                    choice = Some(format!("clk.{NOW}..{}", int_lit(until)));
+                    let e = format!("[{cur} EXCEPT !.{dst} = ch]");
+                    bind(&mut lets, &mut cur, e);
                 }
                 InstrKind::Load { dst, place } => {
                     self.heap_access(p, s, place, &lets, &cur, false);
@@ -1708,7 +1938,11 @@ impl<'a> Gen<'a> {
                 tla_string(&s.label)
             ));
         }
-        self.w("    /\\ UNCHANGED <<calls, clk>>");
+        self.w(if self.reading {
+            "    /\\ calls' = calls"
+        } else {
+            "    /\\ UNCHANGED <<calls, clk>>"
+        });
         let choose = choice
             .map(|set| format!("\\E ch \\in {set} :\n       "))
             .unwrap_or_default();
@@ -1724,6 +1958,9 @@ impl<'a> Gen<'a> {
         ));
         self.w("       IN");
         self.w("       /\\ st' = nst");
+        if self.reading {
+            self.w(format!("       /\\ clk' = [clk EXCEPT !.{NOW} = ch]"));
+        }
         if self.heap {
             let returns = matches!(&s.end, End::Term(Terminator::Return { .. }));
             self.w(if returns {
@@ -1748,6 +1985,7 @@ impl<'a> Gen<'a> {
         }
         self.w(format!("       /\\ ({outcome})"));
         self.w("");
+        self.reading = false;
     }
 
     fn cut_outcome(&self, p: &Procedure, span: &Span) -> String {
@@ -2116,6 +2354,9 @@ impl<'a> Gen<'a> {
     }
 
     fn wrap(&self, raw: String, ty: &Type, ovf: &mut Vec<(String, Span)>, span: &Span) -> String {
+        if *ty == Type::Duration {
+            return format!("Span({raw})");
+        }
         let Type::Int { bits, signed, .. } = ty else {
             return raw;
         };
@@ -2254,6 +2495,12 @@ impl<'a> Gen<'a> {
                     BinOp::Add => self.wrap(format!("({a} + {b})"), ty, ovf, span),
                     BinOp::Sub => self.wrap(format!("({a} - {b})"), ty, ovf, span),
                     BinOp::Mul => self.wrap(format!("({a} * {b})"), ty, ovf, span),
+                    BinOp::TimeAdd => format!("TimeAdd({a}, {b})"),
+                    BinOp::TimeSub => format!("TimeSub({a}, {b})"),
+                    BinOp::TimeRatio => {
+                        self.wrap(format!("GoDiv(Span({a}), Span({b}))"), ty, ovf, span)
+                    }
+                    BinOp::Div if *ty == Type::Duration => format!("SpanDiv({a}, {b})"),
                     // Without a sign neither can overflow. A check would also
                     // divide where the program does not, as next to `b # 0`.
                     BinOp::Div if unsigned => format!("GoDiv({a}, {b})"),
