@@ -25,3 +25,4 @@ record that supersedes the old one.
 | [0017](0017-stored-results-need-a-receipt.md) | Stored results need a receipt from outside the project | Accepted |
 | [0018](0018-copy-of-the-tested-tlc.md) | Potoca publishes a copy of the TLC build it was tested with | Accepted |
 | [0019](0019-typescript-classes-across-await.md) | TypeScript: classes whose methods race across `await` | Rejected |
+| [0020](0020-time-is-counted-in-steps-of-a-clock.md) | Instants and durations are counted in steps of a declared clock | Accepted |

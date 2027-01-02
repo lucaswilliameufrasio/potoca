@@ -50,7 +50,7 @@ source.
 
 | Format | Version |
 |---|---|
-| IR protocol | 1 |
+| IR protocol | 3 (1 and 2 are accepted) |
 | Result JSON | 1 |
 | Contract `version` | 1 |
 | `potoca.toml` `version` | 1 |
