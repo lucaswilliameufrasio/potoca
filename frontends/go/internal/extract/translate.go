@@ -311,6 +311,9 @@ func (t *fnTranslator) classify(ins ssa.Instruction) {
 	}
 	if val, ok := ins.(ssa.Value); ok {
 		ty, reason := t.x.mapType(val.Type())
+		if t.scalarDuration(val) {
+			ty = ir.IntType(64, true, "")
+		}
 		if reason == "" && !t.consumed[ins] {
 			id := t.prefix + val.Name()
 			t.regs[val] = id
@@ -362,6 +365,10 @@ func (t *fnTranslator) constExpr(c *ssa.Const) (ir.Obj, bool) {
 	case "string":
 		if c.Value.Kind() == constant.String && utf8.ValidString(constant.StringVal(c.Value)) {
 			return ir.Const(ir.StringValue(constant.StringVal(c.Value)), ty), true
+		}
+	case "duration":
+		if c.Value.Kind() == constant.Int {
+			return ir.Const(ir.DurationValue(c.Value.ExactString()), ty), true
 		}
 	case "int":
 		if c.Value.Kind() == constant.Int {
@@ -481,6 +488,9 @@ func (t *fnTranslator) instr(ins ssa.Instruction) {
 	case *ssa.BinOp:
 		t.binop(v)
 	case *ssa.Convert:
+		if t.durationConversion(v, v.X) {
+			return
+		}
 		dst, ok := t.regs[v]
 		if !ok {
 			t.unsupported("go.unsupported.convert", fmt.Sprintf("conversion %q is not supported", v.String()), v.Pos())
@@ -498,6 +508,9 @@ func (t *fnTranslator) instr(ins ssa.Instruction) {
 		}
 		t.emit("let", v.Pos(), "dst", dst, "value", ir.Convert(to, x))
 	case *ssa.ChangeType:
+		if t.durationConversion(v, v.X) {
+			return
+		}
 		dst, ok := t.regs[v]
 		if !ok {
 			t.unsupported("go.unsupported.convert", fmt.Sprintf("conversion %q is not supported", v.String()), v.Pos())
@@ -663,7 +676,7 @@ func (t *fnTranslator) unop(v *ssa.UnOp) {
 		ty, _ := t.x.mapType(v.Type())
 		if v.Op == token.NOT {
 			op = "not"
-		} else if ty["kind"] != "int" {
+		} else if ty["kind"] != "int" && ty["kind"] != "duration" {
 			t.unsupported("go.unsupported.unop", fmt.Sprintf("%q: negation of non-integers is not supported", v.String()), v.Pos())
 			return
 		}
@@ -693,7 +706,15 @@ func (t *fnTranslator) binop(v *ssa.BinOp) {
 		t.unsupported("go.unsupported.binop", fmt.Sprintf("%q on type %s is not supported", v.String(), v.X.Type()), v.Pos())
 		return
 	}
-	if operandTy["kind"] != "int" && op != "eq" && op != "ne" {
+	if operandTy["kind"] == "duration" && (op == "mul" || op == "div" || op == "rem") {
+		t.durationOp(op, v)
+		return
+	}
+	if holdsTime(operandTy) {
+		t.unsupported("go.unsupported.time", fmt.Sprintf("%q: == on time.Time also compares the time zone and the monotonic clock, which are not modelled; use Equal", v.String()), v.Pos())
+		return
+	}
+	if operandTy["kind"] != "int" && operandTy["kind"] != "duration" && op != "eq" && op != "ne" {
 		t.unsupported("go.unsupported.binop", fmt.Sprintf("%q on type %s is not supported", v.String(), v.X.Type()), v.Pos())
 		return
 	}

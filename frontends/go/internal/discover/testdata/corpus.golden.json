@@ -127,21 +127,48 @@
           ]
         }
       ],
+      "support": "supported",
+      "supported_methods": [
+        "Touch"
+      ],
+      "unsupported_methods": [],
+      "support_notes": []
+    },
+    {
+      "language": "go",
+      "package": "./testdata/corpus",
+      "pkg_path": "github.com/lucaswilliameufrasio/potoca/frontends/go/internal/discover/testdata/corpus",
+      "type": "CalendarLease",
+      "location": {
+        "file": "testdata/corpus/corpus.go",
+        "line": 103,
+        "column": 6
+      },
+      "category": "time_expiry",
+      "reason": "time/expiry checks on ExpiresAt in Renew",
+      "matches": [
+        {
+          "category": "time_expiry",
+          "reason": "time/expiry checks on ExpiresAt in Renew",
+          "fields": [
+            "ExpiresAt"
+          ],
+          "methods": [
+            "Renew"
+          ]
+        }
+      ],
       "support": "unsupported",
       "supported_methods": [],
       "unsupported_methods": [
         {
-          "name": "Touch",
+          "name": "Renew",
           "reasons": [
-            "call to (time.Time).Before is not supported: only functions of the main module are inlined (besides locking and unlocking sync.Mutex and sync.RWMutex, sync.WaitGroup, sync/atomic, errors.New, errors.Is and fmt.Errorf)",
-            "field ExpiresAt is not modelled: type time.Time is declared outside the main module",
-            "parameter now: type time.Time is declared outside the main module"
+            "call to (time.Time).AddDate is not supported: only functions of the main module are inlined (besides locking and unlocking sync.Mutex and sync.RWMutex, sync.WaitGroup, sync/atomic, errors.New, errors.Is, fmt.Errorf and part of time)"
           ]
         }
       ],
-      "support_notes": [
-        "field ExpiresAt is not modelled: type time.Time is declared outside the main module; any action that touches it is unsupported"
-      ]
+      "support_notes": []
     },
     {
       "language": "go",
@@ -150,7 +177,7 @@
       "type": "DedupStore",
       "location": {
         "file": "testdata/corpus/corpus.go",
-        "line": 103,
+        "line": 112,
         "column": 6
       },
       "category": "idempotency",
@@ -181,7 +208,7 @@
       "type": "PartialCounter",
       "location": {
         "file": "testdata/corpus/corpus.go",
-        "line": 116,
+        "line": 125,
         "column": 6
       },
       "category": "counter_stock",
@@ -209,7 +236,7 @@
           "name": "Notify",
           "reasons": [
             "instruction \"send ch \u003c- t1\" (*ssa.Send) is not supported",
-            "parameter ch: type chan int is not supported (only integers, bool, string, error, and structs, arrays, slices and maps of them)"
+            "parameter ch: type chan int is not supported (only integers, bool, string, error, time.Time, time.Duration, and structs, arrays, slices and maps of them)"
           ]
         }
       ],
@@ -222,7 +249,7 @@
       "type": "AtomicFlag",
       "location": {
         "file": "testdata/corpus/corpus.go",
-        "line": 140,
+        "line": 149,
         "column": 6
       },
       "category": "mutex",

@@ -156,7 +156,7 @@ func (t *fnTranslator) call(cc *ssa.CallCommon, pos token.Pos, dsts [][]string, 
 	name := callee.String()
 	if len(callee.Blocks) == 0 {
 		t.unsupported("go.unsupported.call",
-			fmt.Sprintf("call to %s is not supported: only functions of the main module are inlined (besides locking and unlocking sync.Mutex and sync.RWMutex, sync.WaitGroup, sync/atomic, errors.New, errors.Is and fmt.Errorf)", name), pos)
+			fmt.Sprintf("call to %s is not supported: only functions of the main module are inlined (besides locking and unlocking sync.Mutex and sync.RWMutex, sync.WaitGroup, sync/atomic, errors.New, errors.Is, fmt.Errorf and part of time)", name), pos)
 		return
 	}
 	if callee.Synthetic != "" && callee.Origin() == nil {
@@ -243,6 +243,9 @@ func (t *fnTranslator) intrinsic(callee *ssa.Function, cc *ssa.CallCommon, pos t
 		return true
 	case "fmt.Errorf":
 		t.errorf(cc, pos, dsts)
+		return true
+	}
+	if t.timeCall(callee, cc, pos, dsts) {
 		return true
 	}
 	return t.atomicCall(callee, cc, pos, dsts)

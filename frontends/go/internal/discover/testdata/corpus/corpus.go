@@ -85,7 +85,7 @@ func (w *Wallet) Release(amount int) error {
 	return nil
 }
 
-// LeaseCache exercises time_expiry with time.Time (unsupported).
+// LeaseCache exercises time_expiry with time.Time.
 type LeaseCache struct {
 	ExpiresAt time.Time
 	Active    bool
@@ -97,6 +97,15 @@ func (l *LeaseCache) Touch(now time.Time) error {
 		return ErrExpired
 	}
 	return nil
+}
+
+// CalendarLease exercises time_expiry with calendar months (unsupported).
+type CalendarLease struct {
+	ExpiresAt time.Time
+}
+
+func (l *CalendarLease) Renew(months int) {
+	l.ExpiresAt = l.ExpiresAt.AddDate(0, months, 0)
 }
 
 // DedupStore exercises idempotency with a map (supported in V0.2).
