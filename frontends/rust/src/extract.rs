@@ -2221,7 +2221,9 @@ impl<'a, 'tcx> Translator<'a, 'tcx> {
                         | Type::Struct { .. }
                         | Type::Slice { .. }
                         | Type::Map { .. }
-                        | Type::Keys { .. } => {
+                        | Type::Keys { .. }
+                        | Type::Time
+                        | Type::Duration => {
                             return Err("constant of an unmodelled type".into());
                         }
                     };
@@ -4008,7 +4010,9 @@ fn decode_modelled_alloc(ir: &Type, ty: Ty, alloc: &Allocation) -> Result<Value,
         | Type::Struct { .. }
         | Type::Slice { .. }
         | Type::Map { .. }
-        | Type::Keys { .. } => Err("constant of an unmodelled type".into()),
+        | Type::Keys { .. }
+        | Type::Time
+        | Type::Duration => Err("constant of an unmodelled type".into()),
     }
 }
 
@@ -5066,7 +5070,8 @@ fn instr_uses(kind: &InstrKind) -> Vec<String> {
         | InstrKind::Unlock { .. }
         | InstrKind::DeferUnlock { .. }
         | InstrKind::RunDefers
-        | InstrKind::MakeMap { .. } => {}
+        | InstrKind::MakeMap { .. }
+        | InstrKind::Now { .. } => {}
     }
     out
 }
