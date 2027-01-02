@@ -24,4 +24,4 @@ record that supersedes the old one.
 | [0016](0016-only-the-command-line-runs-project-code.md) | Only the command line runs project code | Accepted |
 | [0017](0017-stored-results-need-a-receipt.md) | Stored results need a receipt from outside the project | Accepted |
 | [0018](0018-copy-of-the-tested-tlc.md) | Potoca publishes a copy of the TLC build it was tested with | Accepted |
-| [0019](0019-typescript-classes-across-await.md) | TypeScript: classes whose methods race across `await` | Proposed |
+| [0019](0019-typescript-classes-across-await.md) | TypeScript: classes whose methods race across `await` | Rejected |

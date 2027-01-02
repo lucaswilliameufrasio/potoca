@@ -1,9 +1,43 @@
 # 0019. TypeScript: classes whose methods race across `await`
 
-Date: 2027-01-02 · Status: Proposed
+Date: 2027-01-02 · Status: Rejected
 
-Nothing here is implemented. The proposal is to start with one kind of bug,
-and to stop if the first step does not work on real code.
+Nothing here is implemented. The proposal was to start with one kind of bug,
+and to stop if the first step did not work on real code. It did not: see
+[Result](#result). The rest of this page is the proposal as it was written.
+
+## Result
+
+The count of accepted classes decides, and it does not need the translation,
+so it was done first. A script with the TypeScript 7.1 API looked for classes
+with a method that writes a field after an `await`, and compared each of those
+methods with the subset below. A class counted as accepted if one such method
+was, not all of them.
+
+| | Classes |
+|---|---|
+| Found, without copies (the text search below said 99) | 75 |
+| Accepted as proposed | 0 |
+| Accepted with any one more feature | 1 |
+| The same, if types the script could not resolve are taken as fine | 2 |
+| Needed to go on (20 of 99, so 15 of 75) | 15 |
+
+The class in this page was accepted, as a control. What refuses the others is
+ordinary code: object values (68 classes), `try` (64), calls to outside code
+that are not awaited (55), `null` and `undefined` (46). Most of these classes
+keep what an API returned, and few count something. `Map`, the feature that
+was expected to help, is used in 18 and is enough for none.
+
+So Potoca does not support TypeScript. For it,
+[TLA-ts](https://tla-ts.com/docs.md) covers much more.
+
+The translation and its conformance tests were not written, and the script did
+not load the configuration or the dependencies of each project.
+
+**What could reopen this.** A different design, where a value that Potoca does
+not understand may be anything. By the same count, at most 38 of the 75
+classes would pass with that and `try`. It would report bugs that cannot
+happen, and how many is not known.
 
 ## Context
 
