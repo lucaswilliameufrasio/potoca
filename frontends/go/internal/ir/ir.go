@@ -4,7 +4,7 @@
 package ir
 
 // ProtocolVersion must equal potoca_ir::PROTOCOL_VERSION.
-const ProtocolVersion = 2
+const ProtocolVersion = 3
 
 type Span struct {
 	File   string `json:"file"`
@@ -157,13 +157,25 @@ func StringType(name string) Obj {
 	return o
 }
 
+// TimeType is time.Time and DurationType is time.Duration.
+func TimeType() Obj     { return Obj{"kind": "time"} }
+func DurationType() Obj { return Obj{"kind": "duration"} }
+
 func BoolType() Obj  { return Obj{"kind": "bool"} }
 func ErrorType() Obj { return Obj{"kind": "error"} }
 func ArrayType(n int64, elem Obj) Obj {
 	return Obj{"kind": "array", "len": n, "elem": elem}
 }
 
-func IntValue(v string) Obj                 { return Obj{"kind": "int", "value": v} }
+func IntValue(v string) Obj { return Obj{"kind": "int", "value": v} }
+
+// ZeroTime is the zero time.Time, in nanoseconds from 2000-01-01 (see
+// potoca_ir::time).
+func ZeroTime() Obj { return Obj{"kind": "time", "value": "-63082281600000000000"} }
+
+// DurationValue takes nanoseconds.
+func DurationValue(ns string) Obj { return Obj{"kind": "duration", "value": ns} }
+
 func BoolValue(b bool) Obj                  { return Obj{"kind": "bool", "value": b} }
 func StringValue(s string) Obj              { return Obj{"kind": "string", "value": s} }
 func ArrayValue(items []Obj) Obj            { return Obj{"kind": "array", "value": items} }

@@ -14,8 +14,21 @@ const MAP_ORDER_TRIES: usize = 64;
 /// Calls of the trace, in order, if they never overlap.
 pub fn sequential_calls(cx: &Counterexample, p: &Prepared) -> Result<Vec<Call>, String> {
     let mut busy = BTreeSet::new();
-    let mut calls = Vec::new();
+    let mut calls: Vec<Call> = Vec::new();
+    let mut now = 0;
+    let mut read = false;
     for s in &cx.steps {
+        if let Some(text) = &s.clock {
+            let t = potoca_ir::time::parse_time(text)
+                .ok_or_else(|| format!("cannot replay the clock at {text}"))?;
+            if read && t != now {
+                return Err("the violation needs time to pass while a call runs; in a plain test the clock stands still during a call (the model trace shows each reading)".into());
+            }
+            (now, read) = (t, true);
+            if let Some(c) = calls.last_mut() {
+                c.now = now;
+            }
+        }
         match s.event.as_str() {
             "call" => {
                 busy.insert(s.caller);
@@ -39,9 +52,11 @@ pub fn sequential_calls(cx: &Counterexample, p: &Prepared) -> Result<Vec<Call>, 
                     .ok_or_else(|| format!("cannot replay argument {}={raw}", prm.name))?;
                     args.push(v);
                 }
+                read = false;
                 calls.push(Call {
                     method: s.action.clone(),
                     args,
+                    now,
                 });
             }
             "return" | "panic" => {

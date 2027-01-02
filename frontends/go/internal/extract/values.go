@@ -17,6 +17,9 @@ const maxCopyLeaves = 64
 // incomplete explains why a value of type t cannot be copied or compared as a
 // whole: some part of it is not modelled. Empty means it can.
 func (x *extractor) incomplete(t types.Type) string {
+	if timeType(t) != "" {
+		return ""
+	}
 	switch u := t.Underlying().(type) {
 	case *types.Array:
 		return x.incomplete(u.Elem())
@@ -89,6 +92,10 @@ func zeroValue(ty ir.Obj) ir.Obj {
 		return ir.IntValue("0")
 	case "bool":
 		return ir.BoolValue(false)
+	case "time":
+		return ir.ZeroTime()
+	case "duration":
+		return ir.DurationValue("0")
 	case "string":
 		return ir.StringValue("")
 	case "slice":

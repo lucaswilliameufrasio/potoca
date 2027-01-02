@@ -66,12 +66,13 @@ assumptions:                         # recorded in every result, not checked
 | `actions` | yes | Methods clients can call. A bare name, or `{name, params}`. |
 | `actions[].params.<p>.range` | | `[lo, hi]`, both inclusive. |
 | `actions[].params.<p>.values` | | An explicit list of values. |
-| `actions[].params.<p>.clock` | | Name of a clock. Across calls, the values of every parameter on the same clock never decrease. Clock parameters must be integers and share one domain. |
+| `actions[].params.<p>.clock` | | Name of a clock. Across calls, the values of every parameter on the same clock never decrease. Clock parameters must be integers or `time.Time` and share one domain. This is not the clock of `time.Now`. |
 | `actions[].requires` | no | A condition on the parameters and the state. Calls that do not satisfy it are not explored. See [below](#conditions-of-an-action). |
 | `actions[].ensures[]` | no | Conditions checked when the call returns: `name`, `assert`, optional `description`. Names are shared with `invariants`. |
 | `model.callers` | no | Number of concurrent callers, 1 (default) to 8. With more than one, every interleaving of field accesses is explored. |
 | `model.max_calls` | no | Bound on the total number of calls. Results become `BOUNDED_VERIFIED`. |
 | `model.max_len` | when a slice or map can grow | Longest slice or map explored, 1 to 32. A behaviour that needs a longer one is cut there. If that happens, results become `BOUNDED_VERIFIED`; if it never does, the bound changes nothing. |
+| `model.clock` | when an action reads the clock | What `time.Now` returns: `{ step: 1m, until: 10m }`. See [Time](#time). Results are at most `BOUNDED_VERIFIED`. |
 | `invariants[]` | no | `name` (an identifier other than a built-in property such as `NoPanic`), `assert` (an expression), optional `description`. |
 | `checks` | no | Turn built-in properties off. Turning one off counts as weakening the contract. With several callers and `no_data_race: false`, results are at most `BOUNDED_VERIFIED` and list that data races were not checked. |
 | `assumptions` | no | Facts about the environment the verification relies on. They are listed in results. |
@@ -132,7 +133,7 @@ These expressions can also use:
 | `bin` | A parameter. It hides a field of the same name. |
 | `self.limit` | Always the field |
 | `result`; `result0`, `result1`, ... | The result; with several results, each by position (`ensures` only). A parameter with one of these names, or `self.x` with a parameter called `self`, is an error: rename the parameter |
-| `old(Bins[bin])` | An integer, boolean, string or error as it was when the call started (`ensures` only) |
+| `old(Bins[bin])` | An integer, boolean, string, error, instant or duration as it was when the call started (`ensures` only) |
 
 - `requires` is about the clients, so it **removes behaviours from the check**.
   Every result lists it as an assumption, and adding one counts as weakening
@@ -145,6 +146,35 @@ These expressions can also use:
 - A postcondition that has no value, because an index is out of range, is
   violated. Put the guard first: `bin < NumBins => Bins[bin] == 0`.
 - A call that panics does not return; `no_panic` reports it.
+
+## Time
+
+```yaml
+initial: { Until: start+5m, TTL: 5m }   # `zero` is the zero time.Time
+actions:
+  - Touch                               # calls time.Now
+  - name: Extend
+    params: { by: { values: [1m, 5m] } }
+model:
+  clock: { step: 1m, until: 10m }
+invariants:
+  - name: EndsByTheLimit
+    assert: 'Until <= Limit && TTL <= "5m"'
+```
+
+- A duration is written as in Go: `30s`, `1h30m`. An instant is `zero`,
+  `start`, or a duration from there, `start+5m`. In expressions, both are
+  strings, and can only be compared.
+- The clock begins at `start`. Each `time.Now` returns any whole number of
+  steps from the last reading to `until`, so time can pass between any two
+  readings. Choose an `until` past the longest deadline, and remember that
+  each step multiplies the states.
+- `step` must divide every duration in the code and in the contract. To see
+  what happens just before a deadline, use a step smaller than the deadline.
+- If the contract has no clock, `potoca verify` says which one fits the code,
+  and `potoca suggest` writes it.
+- Code that takes the time as a parameter needs no `model.clock`. Give the
+  parameter a few instants and a `clock` name.
 
 ## Choosing domains
 

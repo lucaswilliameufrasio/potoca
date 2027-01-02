@@ -1,10 +1,10 @@
 {
-  "protocol_version": 2,
+  "protocol_version": 3,
   "language": "go",
   "package": "github.com/lucaswilliameufrasio/potoca/examples/subset/calls/buggy",
   "package_name": "stock",
   "package_dir": "calls/buggy",
-  "source_hash": "sha256:cd2eeffe25e569963dc82f34176a637e34c9bdcdf8831f53942bcdfd9b49fc3a",
+  "source_hash": "sha256:566c72871acb270cd9d8e845b10cc542b05a3b0129023ef751f08f6b7ea082e6",
   "state": {
     "name": "Stock",
     "fields": [

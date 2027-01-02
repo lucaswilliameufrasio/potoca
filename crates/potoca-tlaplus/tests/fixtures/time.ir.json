@@ -1,0 +1,857 @@
+{
+  "protocol_version": 3,
+  "language": "go",
+  "package": "github.com/lucaswilliameufrasio/potoca/examples/subset/time/buggy",
+  "package_name": "buggy",
+  "package_dir": "time/buggy",
+  "source_hash": "sha256:bfe6e6a78ce82b29b12c869118179212f555532ef8b1ecd89a04d8bbb70b9b28",
+  "state": {
+    "name": "Limiter",
+    "fields": [
+      {
+        "name": "mu",
+        "field_kind": "mutex",
+        "span": {
+          "file": "time/buggy/limiter.go",
+          "line": 16,
+          "column": 2
+        }
+      },
+      {
+        "name": "Tokens",
+        "field_kind": "data",
+        "ty": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        },
+        "span": {
+          "file": "time/buggy/limiter.go",
+          "line": 17,
+          "column": 2
+        }
+      },
+      {
+        "name": "Last",
+        "field_kind": "data",
+        "ty": {
+          "kind": "time"
+        },
+        "span": {
+          "file": "time/buggy/limiter.go",
+          "line": 18,
+          "column": 2
+        }
+      }
+    ],
+    "span": {
+      "file": "time/buggy/limiter.go",
+      "line": 15,
+      "column": 6
+    }
+  },
+  "procedures": [
+    {
+      "name": "Allow",
+      "params": [],
+      "results": [
+        {
+          "kind": "bool"
+        }
+      ],
+      "locals": [
+        {
+          "id": "l0",
+          "name": "",
+          "ty": {
+            "kind": "bool"
+          }
+        }
+      ],
+      "registers": [
+        {
+          "id": "t1",
+          "ty": {
+            "kind": "time"
+          }
+        },
+        {
+          "id": "t6",
+          "ty": {
+            "kind": "time"
+          }
+        },
+        {
+          "id": "t7",
+          "ty": {
+            "kind": "duration"
+          }
+        },
+        {
+          "id": "t8",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t9",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t11",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t12",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t15",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t16",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t21",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t22",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t23",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t25",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t26",
+          "ty": {
+            "bits": 64,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "id": "t28",
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": "t17",
+          "ty": {
+            "kind": "bool"
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "id": 0,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 25,
+                "column": 27
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": false
+                }
+              }
+            },
+            {
+              "dst": "t1",
+              "op": "now",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 28,
+                "column": 17
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "lock",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 29,
+                "column": 11
+              }
+            },
+            {
+              "mutex": "mu",
+              "op": "defer_unlock",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 30,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t6",
+              "op": "load",
+              "place": {
+                "field": "Last",
+                "place": "field"
+              },
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 31,
+                "column": 28
+              }
+            },
+            {
+              "dst": "t7",
+              "op": "let",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 31,
+                "column": 25
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t1"
+                },
+                "op": "time_sub",
+                "rhs": {
+                  "expr": "reg",
+                  "id": "t6"
+                },
+                "ty": {
+                  "kind": "duration"
+                }
+              }
+            },
+            {
+              "dst": "t8",
+              "op": "let",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 31,
+                "column": 34
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t7"
+                },
+                "op": "time_ratio",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "kind": "duration"
+                  },
+                  "value": {
+                    "kind": "duration",
+                    "value": "60000000000"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "dst": "t9",
+              "op": "let",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 31,
+                "column": 17
+              },
+              "value": {
+                "expr": "convert",
+                "operand": {
+                  "expr": "reg",
+                  "id": "t8"
+                },
+                "to": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "dst": "t11",
+              "op": "load",
+              "place": {
+                "field": "Tokens",
+                "place": "field"
+              },
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 31,
+                "column": 4
+              }
+            },
+            {
+              "dst": "t12",
+              "op": "let",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 31,
+                "column": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t11"
+                },
+                "op": "add",
+                "rhs": {
+                  "expr": "reg",
+                  "id": "t9"
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Tokens",
+                "place": "field"
+              },
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 31,
+                "column": 4
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t12"
+              }
+            },
+            {
+              "dst": "t15",
+              "op": "load",
+              "place": {
+                "field": "Tokens",
+                "place": "field"
+              },
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 32,
+                "column": 7
+              }
+            },
+            {
+              "dst": "t16",
+              "op": "let",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 32,
+                "column": 14
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t15"
+                },
+                "op": "gt",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "2"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t16"
+            },
+            "else_target": {
+              "block": 3,
+              "moves": []
+            },
+            "span": {
+              "file": "time/buggy/limiter.go",
+              "line": 32,
+              "column": 14
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 2,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 1,
+          "instrs": [
+            {
+              "dst": "t17",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 32,
+                "column": 14
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "time/buggy/limiter.go",
+              "line": 32,
+              "column": 14
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t17"
+              }
+            ]
+          }
+        },
+        {
+          "id": 2,
+          "instrs": [
+            {
+              "op": "store",
+              "place": {
+                "field": "Tokens",
+                "place": "field"
+              },
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 33,
+                "column": 5
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value": {
+                  "kind": "int",
+                  "value": "2"
+                }
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "time/buggy/limiter.go",
+              "line": 33,
+              "column": 5
+            },
+            "target": {
+              "block": 3,
+              "moves": []
+            },
+            "term": "jump"
+          }
+        },
+        {
+          "id": 3,
+          "instrs": [
+            {
+              "op": "store",
+              "place": {
+                "field": "Last",
+                "place": "field"
+              },
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 35,
+                "column": 4
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t1"
+              }
+            },
+            {
+              "dst": "t21",
+              "op": "load",
+              "place": {
+                "field": "Tokens",
+                "place": "field"
+              },
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 36,
+                "column": 7
+              }
+            },
+            {
+              "dst": "t22",
+              "op": "let",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 36,
+                "column": 14
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t21"
+                },
+                "op": "eq",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "0"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            }
+          ],
+          "term": {
+            "cond": {
+              "expr": "reg",
+              "id": "t22"
+            },
+            "else_target": {
+              "block": 5,
+              "moves": []
+            },
+            "span": {
+              "file": "time/buggy/limiter.go",
+              "line": 36,
+              "column": 14
+            },
+            "term": "branch",
+            "then_target": {
+              "block": 4,
+              "moves": []
+            }
+          }
+        },
+        {
+          "id": 4,
+          "instrs": [
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 37,
+                "column": 3
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": false
+                }
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 37,
+                "column": 3
+              }
+            },
+            {
+              "dst": "t23",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 37,
+                "column": 3
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "time/buggy/limiter.go",
+              "line": 37,
+              "column": 3
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t23"
+              }
+            ]
+          }
+        },
+        {
+          "id": 5,
+          "instrs": [
+            {
+              "dst": "t25",
+              "op": "load",
+              "place": {
+                "field": "Tokens",
+                "place": "field"
+              },
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 39,
+                "column": 4
+              }
+            },
+            {
+              "dst": "t26",
+              "op": "let",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 39,
+                "column": 2
+              },
+              "value": {
+                "expr": "binary",
+                "lhs": {
+                  "expr": "reg",
+                  "id": "t25"
+                },
+                "op": "sub",
+                "rhs": {
+                  "expr": "const",
+                  "ty": {
+                    "bits": 64,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value": {
+                    "kind": "int",
+                    "value": "1"
+                  }
+                },
+                "ty": {
+                  "bits": 64,
+                  "kind": "int",
+                  "signed": true
+                }
+              }
+            },
+            {
+              "op": "store",
+              "place": {
+                "field": "Tokens",
+                "place": "field"
+              },
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 39,
+                "column": 4
+              },
+              "value": {
+                "expr": "reg",
+                "id": "t26"
+              }
+            },
+            {
+              "local": "l0",
+              "op": "store_local",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 40,
+                "column": 2
+              },
+              "value": {
+                "expr": "const",
+                "ty": {
+                  "kind": "bool"
+                },
+                "value": {
+                  "kind": "bool",
+                  "value": true
+                }
+              }
+            },
+            {
+              "op": "run_defers",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 40,
+                "column": 2
+              }
+            },
+            {
+              "dst": "t28",
+              "local": "l0",
+              "op": "load_local",
+              "span": {
+                "file": "time/buggy/limiter.go",
+                "line": 40,
+                "column": 2
+              }
+            }
+          ],
+          "term": {
+            "span": {
+              "file": "time/buggy/limiter.go",
+              "line": 40,
+              "column": 2
+            },
+            "term": "return",
+            "values": [
+              {
+                "expr": "reg",
+                "id": "t28"
+              }
+            ]
+          }
+        }
+      ],
+      "span": {
+        "file": "time/buggy/limiter.go",
+        "line": 25,
+        "column": 19
+      },
+      "supported": true
+    }
+  ],
+  "constants": [
+    {
+      "name": "Burst",
+      "ty": {
+        "bits": 64,
+        "kind": "int",
+        "signed": true
+      },
+      "value": {
+        "kind": "int",
+        "value": "2"
+      },
+      "span": {
+        "file": "time/buggy/limiter.go",
+        "line": 10,
+        "column": 2
+      }
+    },
+    {
+      "name": "Idle",
+      "ty": {
+        "kind": "duration"
+      },
+      "value": {
+        "kind": "duration",
+        "value": "300000000000"
+      },
+      "span": {
+        "file": "time/buggy/session.go",
+        "line": 6,
+        "column": 2
+      }
+    },
+    {
+      "name": "MaxAge",
+      "ty": {
+        "kind": "duration"
+      },
+      "value": {
+        "kind": "duration",
+        "value": "600000000000"
+      },
+      "span": {
+        "file": "time/buggy/session.go",
+        "line": 7,
+        "column": 2
+      }
+    },
+    {
+      "name": "Period",
+      "ty": {
+        "kind": "duration"
+      },
+      "value": {
+        "kind": "duration",
+        "value": "60000000000"
+      },
+      "span": {
+        "file": "time/buggy/limiter.go",
+        "line": 11,
+        "column": 2
+      }
+    }
+  ],
+  "errors": [],
+  "diagnostics": []
+}

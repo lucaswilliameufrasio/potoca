@@ -355,6 +355,12 @@ func (x *extractor) mapType(t types.Type) (ir.Obj, string) {
 		return ir.ErrorType(), ""
 	}
 	t = types.Unalias(t)
+	switch timeType(t) {
+	case "Time":
+		return ir.TimeType(), ""
+	case "Duration":
+		return ir.DurationType(), ""
+	}
 	name := ""
 	if n, ok := t.(*types.Named); ok {
 		if x.recursive(n) {
@@ -480,7 +486,7 @@ func (x *extractor) recursive(n *types.Named) bool {
 }
 
 func unmodelled(t types.Type) string {
-	return fmt.Sprintf("type %s is not supported (only integers, bool, string, error, and structs, arrays, slices and maps of them)", t)
+	return fmt.Sprintf("type %s is not supported (only integers, bool, string, error, time.Time, time.Duration, and structs, arrays, slices and maps of them)", t)
 }
 
 func (x *extractor) collectFields() {
@@ -544,6 +550,9 @@ func (x *extractor) collectConstants() {
 		switch c.Val().Kind() {
 		case constant.Int:
 			v = ir.IntValue(c.Val().ExactString())
+			if ty["kind"] == "duration" {
+				v = ir.DurationValue(c.Val().ExactString())
+			}
 		case constant.Bool:
 			v = ir.BoolValue(constant.BoolVal(c.Val()))
 		case constant.String:

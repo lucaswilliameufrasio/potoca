@@ -234,7 +234,7 @@ pub fn sample(p: &Prepared, n: usize, max_len: usize, limit: Duration) -> Sample
                     Some(c) => d
                         .values
                         .iter()
-                        .filter(|v| matches!(v, Value::Int(i) if *i >= clocks[c]))
+                        .filter(|v| matches!(v, Value::Int(i) | Value::Time(i) if *i >= clocks[c]))
                         .collect(),
                     None => d.values.iter().collect(),
                 };
@@ -242,7 +242,7 @@ pub fn sample(p: &Prepared, n: usize, max_len: usize, limit: Duration) -> Sample
                     break 'seq;
                 }
                 let v = candidates[rng.below(candidates.len())].clone();
-                if let (Some(c), Value::Int(i)) = (&d.clock, &v) {
+                if let (Some(c), Value::Int(i) | Value::Time(i)) = (&d.clock, &v) {
                     advance.push((c.clone(), *i));
                 }
                 args.push(v);
@@ -254,6 +254,12 @@ pub fn sample(p: &Prepared, n: usize, max_len: usize, limit: Duration) -> Sample
                     out.error.get_or_insert(why);
                     break;
                 }
+            }
+            if let Some(k) = &p.resolved.clock {
+                // Mostly short waits, so that long sequences stay possible.
+                let left = (k.until - st.now) / k.step;
+                let most = if rng.below(4) == 0 { left } else { left.min(2) };
+                st.now += k.step * rng.below(most as usize + 1) as i128;
             }
             let mut next = st.clone();
             let outcome = match interp::call(&p.module, &mut next, &action.name, &args, FUEL) {
@@ -278,11 +284,12 @@ pub fn sample(p: &Prepared, n: usize, max_len: usize, limit: Duration) -> Sample
             for (c, i) in advance {
                 clocks.insert(c, i);
             }
-            st = next;
             calls.push(Call {
                 method: action.name.clone(),
                 args,
+                now: next.now,
             });
+            st = next;
             if stop {
                 break;
             }
@@ -378,7 +385,8 @@ pub fn run(
             // The implementation may have taken another path than the sample,
             // one from which the contract does not allow this call.
             let mut allowed = Vec::new();
-            for st in states {
+            for mut st in states {
+                st.now = call.now;
                 match permitted(p, &call.method, &call.args, &st) {
                     Ok(true) => allowed.push(st),
                     Ok(false) => {}

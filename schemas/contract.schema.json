@@ -63,6 +63,16 @@
           "minimum": 1,
           "maximum": 32,
           "description": "Longest slice or map explored. Required when an action can make one longer."
+        },
+        "clock": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["step", "until"],
+          "description": "What time.Now returns: it starts at `start` and moves by multiples of step, up to until. Required when an action reads the clock.",
+          "properties": {
+            "step": { "$ref": "#/$defs/duration" },
+            "until": { "$ref": "#/$defs/duration" }
+          }
         }
       }
     },
@@ -84,6 +94,11 @@
     "assumptions": { "type": "array", "items": { "type": "string" } }
   },
   "$defs": {
+    "duration": {
+      "type": "string",
+      "pattern": "^([0-9]+(\\.[0-9]*)?(ns|us|µs|ms|s|m|h))+$",
+      "description": "As in Go: 30s, 5m, 1h30m."
+    },
     "property": {
       "type": "object",
       "additionalProperties": false,

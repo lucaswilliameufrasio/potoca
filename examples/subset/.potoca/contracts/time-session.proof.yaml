@@ -1,0 +1,14 @@
+version: 1
+description: "A session that ends."
+target: { language: go, package: ./time/correct, type: Session }
+actions:
+  - Open
+  - name: Touch
+    ensures:
+      - name: ClosedStaysClosed
+        assert: "!result => Until == old(Until)"
+model:
+  clock: { step: 1m, until: 15m }
+invariants:
+  - name: EndsByTheLimit
+    assert: "Until <= Limit"

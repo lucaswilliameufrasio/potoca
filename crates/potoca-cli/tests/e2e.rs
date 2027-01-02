@@ -681,6 +681,152 @@ fn defects_in_maps_are_found() {
 }
 
 #[test]
+fn time_semantics_match_compiled_go() {
+    semantics_match_compiled_go("time-semantics");
+}
+
+#[test]
+fn defects_with_time_are_found() {
+    if !ready() {
+        return;
+    }
+    let (code, rs) = json_in(subset(), &["verify", "time-buggy", "--exec"]);
+    assert_eq!(code, 1);
+    // Two calls read the clock in one order and take the lock in the other.
+    let p = prop(&rs[0], "TokensInRange");
+    assert_eq!(p["status"], "VIOLATED", "{p}");
+    let steps = p["counterexample"]["steps"].as_array().unwrap();
+    let read: Vec<_> = steps.iter().filter_map(|s| s["clock"].as_str()).collect();
+    assert_eq!(read.len(), 2, "{read:?}");
+    assert_eq!(read[0], "start");
+
+    let (code, rs) = json_in(subset(), &["verify", "time-buggy-session", "--exec"]);
+    assert_eq!(code, 1);
+    let p = prop(&rs[0], "EndsByTheLimit");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+
+    // The clock stops somewhere, so nothing is exhaustive.
+    for name in ["time", "time-session"] {
+        let (code, rs) = json_in(subset(), &["verify", name]);
+        assert_eq!(code, 0, "{}", rs[0]);
+        assert_eq!(rs[0]["status"], "BOUNDED_VERIFIED");
+        assert!(rs[0]["exploration"]["clock_until"].is_string());
+    }
+}
+
+const TIMED: &str = "version: 1\ntarget: { language: go, package: ., type: Lease }\n";
+
+/// A draft about time has domains on both sides of the deadline, a clock if
+/// the code reads one, and can be checked.
+#[test]
+fn suggest_drafts_instants_durations_and_a_clock() {
+    if !ready() {
+        return;
+    }
+    let code = "package small\n\nimport \"time\"\n\nconst TTL = 90 * time.Second\n\ntype Lease struct {\n\tUntil time.Time\n\tOpen  bool\n}\n\nfunc (l *Lease) Take(now time.Time) { l.Until, l.Open = now.Add(TTL), true }\n\nfunc (l *Lease) Grow(by time.Duration) { l.Until = l.Until.Add(by) }\n\nfunc (l *Lease) Check() {\n\tif time.Now().After(l.Until) {\n\t\tl.Open = false\n\t}\n}\n";
+    let dir = project(code, "");
+    std::fs::remove_file(dir.path().join(".potoca/contracts/small.proof.yaml")).unwrap();
+    let out = cargo_bin_cmd!("potoca")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["suggest", "--package", ".", "Lease", "-o", "draft.yaml"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let draft = std::fs::read_to_string(dir.path().join("draft.yaml")).unwrap();
+    for want in [
+        "clock: { step: 1m30s, until: 3m }",
+        "start+1m30s",
+        "clock: wall_time",
+        "0s",
+        "max_calls: 6",
+    ] {
+        assert!(draft.contains(want), "{want}: {draft}");
+    }
+    // Once accepted, it is a contract.
+    let accepted = draft.replace("draft: true\n", "");
+    std::fs::write(
+        dir.path().join(".potoca/contracts/small.proof.yaml"),
+        accepted,
+    )
+    .unwrap();
+    let (_, rs) = json_in(dir.path().into(), &["verify"]);
+    assert_eq!(
+        prop(&rs[0], "NoPanic")["status"],
+        "BOUNDED_VERIFIED",
+        "{}",
+        rs[0]
+    );
+}
+
+/// `time` in code that only gets instants from its callers needs no clock,
+/// and the verdict can be about every state.
+#[test]
+fn instants_from_callers_need_no_clock() {
+    if !ready() {
+        return;
+    }
+    let code = "package small\n\nimport \"time\"\n\ntype Lease struct{ Until, Seen time.Time }\n\nfunc (l *Lease) Take(now time.Time, ttl time.Duration) bool {\n\tl.Seen = now\n\tif now.Before(l.Until) {\n\t\treturn false\n\t}\n\tl.Until = now.Add(ttl)\n\treturn true\n}\n";
+    let contract = format!(
+        "{TIMED}actions:\n  - name: Take\n    params:\n      now: {{ values: [start, start+90s, start+5m], clock: wall }}\n      ttl: {{ values: [1m, 2m30s] }}\ninvariants:\n  - {{ name: Within, assert: 'Until <= \"start+7m30s\"' }}\n  - {{ name: TooShort, assert: 'Until <= \"start+7m\"' }}\n"
+    );
+    let dir = project(code, &contract);
+    let (_, rs) = json_in(dir.path().into(), &["verify", "--exec", "--conformance"]);
+    assert_eq!(
+        prop(&rs[0], "Within")["status"],
+        "MODEL_CHECKED",
+        "{}",
+        rs[0]
+    );
+    assert_eq!(prop(&rs[0], "Conformance")["status"], "PROPERTY_TESTED");
+    let p = prop(&rs[0], "TooShort");
+    assert_eq!(p["replay"]["outcome"], "confirmed", "{}", p["replay"]);
+}
+
+#[test]
+fn contracts_about_time_explain_what_is_wrong() {
+    if !ready() {
+        return;
+    }
+    let code = "package small\n\nimport \"time\"\n\ntype Lease struct {\n\tUntil time.Time\n\tN     int\n}\n\nfunc (l *Lease) Take(ttl time.Duration) { l.Until = time.Now().Add(ttl) }\n\nfunc (l *Lease) Steps() { l.N = int(time.Since(l.Until) / time.Minute) }\n\nfunc (l *Lease) Half() { l.Until = time.Now().Add(3 * time.Minute / 2) }\n";
+    let dir = project(code, "");
+    let check = |rest: &str, status: &str, want: &str| {
+        let text = format!("{TIMED}{rest}\n");
+        std::fs::write(dir.path().join(".potoca/contracts/small.proof.yaml"), text).unwrap();
+        let (_, rs) = json_in(dir.path().into(), &["verify"]);
+        assert_eq!(rs[0]["status"], status, "{}", rs[0]);
+        assert!(rs[0].to_string().contains(want), "{want}: {}", rs[0]);
+    };
+    let take = |domain: &str| format!("actions: [{{ name: Take, params: {{ ttl: {domain} }} }}]");
+    check(
+        &take("{ values: [5m, 10m] }"),
+        "ERROR",
+        "clock: { step: 5m, until: 15m }",
+    );
+    check(
+        &(take("{ values: [5m] }")
+            + "\ninvariants: [{ name: I, assert: 'Until <= \"start+90s\"' }]"),
+        "ERROR",
+        "clock: { step: 30s, until: 5m30s }",
+    );
+    check(&take("{ range: [0, 3] }"), "ERROR", "expected a duration");
+    check(&take("{ values: [300] }"), "ERROR", "expected a duration");
+    check(
+        &(take("{ values: [90s] }") + "\nmodel: { clock: { step: 1m, until: 2m } }"),
+        "UNSUPPORTED",
+        "not a multiple",
+    );
+    // The zero time is 2000 years away: Sub saturates, and the quotient of
+    // that is not modelled.
+    check(
+        "actions: [Steps]\nmodel: { clock: { step: 1m, until: 2m } }",
+        "INCONCLUSIVE",
+        "saturates",
+    );
+}
+
+#[test]
 fn sync_semantics_match_compiled_go() {
     semantics_match_compiled_go("sync-semantics");
 }
@@ -1827,12 +1973,8 @@ type Lease struct {
 	Active    bool
 }
 
-func (l *Lease) Touch(now time.Time) bool {
-	if now.After(l.ExpiresAt) {
-		l.Active = false
-		return false
-	}
-	return l.Active
+func (l *Lease) Touch() string {
+	return l.ExpiresAt.Format(time.RFC3339)
 }
 "#,
     )

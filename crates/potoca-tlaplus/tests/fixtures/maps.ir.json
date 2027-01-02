@@ -1,10 +1,10 @@
 {
-  "protocol_version": 2,
+  "protocol_version": 3,
   "language": "go",
   "package": "github.com/lucaswilliameufrasio/potoca/examples/subset/maps/buggy",
   "package_name": "buggy",
   "package_dir": "maps/buggy",
-  "source_hash": "sha256:e8ca897d894e8599ccbee001968f35e31741c83f00026d0ada8259f82b0f289d",
+  "source_hash": "sha256:d4935c6d938f62481323903f76d7f7497b8d8b7f1012391b4035cac32abf633f",
   "state": {
     "name": "Registry",
     "fields": [

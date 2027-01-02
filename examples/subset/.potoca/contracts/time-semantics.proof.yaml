@@ -1,0 +1,26 @@
+version: 1
+description: "time.Time and time.Duration, for the differential test (no interesting invariant)."
+target: { language: go, package: ./time/semantics, type: Moments }
+initial: { TTL: 1m, At: zero, Pair: [0s, 30s] }
+actions:
+  - Mark
+  - name: Compare
+    params: { t: { values: [zero, start, start+1m, start-30s] } }
+  - Age
+  - Left
+  - Expired
+  - name: Shift
+    params: { d: { values: [30s, -1m] } }
+  - name: Scale
+    params: { n: { values: [0, 2, -1] } }
+  - Halve
+  - name: Minutes
+    params: { d: { values: [0s, 1m30s, -2m] } }
+  - name: Note
+    params: { key: { values: [a, b] } }
+  - Never
+model: { max_calls: 3, max_len: 3, clock: { step: 30s, until: 2m } }
+invariants:
+  - name: TTLIsShort
+    assert: "TTL <= \"2h\""
+checks: { vacuity: false }

@@ -48,13 +48,14 @@ func TestCorpusGolden(t *testing.T) {
 		}
 	}
 
-	// Verify positives and support levels under the V0.2 Go subset
-	// (static calls, maps, strings and sync/atomic are supported; channels and time.Time are not).
+	// Verify positives and support levels under the Go subset
+	// (static calls, maps, strings, sync/atomic and time.Time are supported; channels and calendar dates are not).
 	wantSupport := map[string]string{
 		"RetryWorker":    "supported",
 		"Wallet":         "supported",
 		"PartialCounter": "partial",
-		"LeaseCache":     "unsupported",
+		"LeaseCache":     "supported",
+		"CalendarLease":  "unsupported",
 		"DedupStore":     "supported",
 		"AtomicFlag":     "supported",
 	}

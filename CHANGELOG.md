@@ -6,6 +6,26 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Go: `time.Time`, `time.Duration` and `time.Now`. Contracts declare what the
+  clock shows with `model.clock`, and counterexamples show each reading. See
+  [ADR 0020](docs/adr/0020-time-is-counted-in-steps-of-a-clock.md) for what is
+  not explored.
+
+### Changed
+
+- Go: `time.Duration` was a plain 64-bit integer. Contracts must now write its
+  values as `5m`, not as a number of nanoseconds, and `int64(d)` is refused.
+- The IR protocol is version 3. Versions 1 and 2 are still accepted.
+
+### Fixed
+
+- `potoca suggest` left `model.max_calls` out of a draft when only the built-in
+  checks needed it, so verifying the draft did not end.
+- The message about a parameter without a domain suggested an integer range
+  also for booleans and strings.
+
 ## [0.2.2] - 2027-01-02
 
 ### Added

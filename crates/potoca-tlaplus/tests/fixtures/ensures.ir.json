@@ -1,10 +1,10 @@
 {
-  "protocol_version": 2,
+  "protocol_version": 3,
   "language": "go",
   "package": "github.com/lucaswilliameufrasio/potoca/examples/subset/ensures/correct",
   "package_name": "correct",
   "package_dir": "ensures/correct",
-  "source_hash": "sha256:ebd889dba69a0cfdf0adce29652e8719affd68c0ddba043a7c8c6f4a70cb07ab",
+  "source_hash": "sha256:15711ffac2f48af171bd32bc215e7188502883d1e66953d4bc4b6793b9413234",
   "state": {
     "name": "Shelf",
     "fields": [

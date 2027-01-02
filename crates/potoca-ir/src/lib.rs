@@ -22,13 +22,14 @@ use serde::{Deserialize, Serialize};
 
 pub mod interp;
 pub mod text;
+pub mod time;
 
 /// Version of the JSON protocol between frontends and the core. The history
 /// is in `docs/ir.md`.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
-/// Oldest version the core still accepts. Version 2 only added optional
-/// fields, so a version 1 module means the same thing.
+/// Oldest version the core still accepts. Versions 2 and 3 only
+/// added to the format, so an older module means the same thing.
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
 
 /// A position in an original source file. Lines and columns are 1-based.
@@ -78,6 +79,11 @@ pub enum Type {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+    /// An instant (Go `time.Time`).
+    Time,
+    /// A length of time (Go `time.Duration`), which wraps like an `int64` of
+    /// nanoseconds.
+    Duration,
     /// A record. `name` is empty for anonymous structs and `pkg.T` for types
     /// declared outside the target package.
     Struct {
@@ -136,7 +142,20 @@ impl Type {
                     Some((0, (1i128 << bits) - 1))
                 }
             }
+            Type::Duration => Some((i64::MIN.into(), i64::MAX.into())),
             _ => None,
+        }
+    }
+
+    /// Whether a value of this type is or holds an instant or a duration.
+    pub fn has_time(&self) -> bool {
+        match self {
+            Type::Time | Type::Duration => true,
+            Type::Array { elem, .. } | Type::Slice { elem } => elem.has_time(),
+            Type::Map { key, elem } => key.has_time() || elem.has_time(),
+            Type::Keys { key } => key.has_time(),
+            Type::Struct { fields, .. } => fields.iter().any(|f| f.ty.has_time()),
+            Type::Int { .. } | Type::Bool | Type::Error | Type::String { .. } => false,
         }
     }
 
@@ -151,6 +170,8 @@ impl Type {
             }
             Type::Bool => "bool".into(),
             Type::Error => "error".into(),
+            Type::Time => "time.Time".into(),
+            Type::Duration => "time.Duration".into(),
             Type::Array { len, elem } => format!("[{len}]{}", elem.describe()),
             Type::String { name: Some(n) } => format!("{n} (string)"),
             Type::String { name: None } => "string".into(),
@@ -170,6 +191,10 @@ impl Type {
 pub enum Value {
     Int(#[serde(with = "int_as_string")] i128),
     Bool(bool),
+    /// Nanoseconds from the start of the clock: see [`time`].
+    Time(#[serde(with = "int_as_string")] i128),
+    /// Nanoseconds.
+    Duration(#[serde(with = "int_as_string")] i128),
     /// `None` is `nil`; `Some(id)` names an error (see [`ErrorDecl`]).
     Error(Option<String>),
     Array(Vec<Value>),
@@ -223,6 +248,8 @@ impl Value {
         match ty {
             Type::Int { .. } => Value::Int(0),
             Type::Bool => Value::Bool(false),
+            Type::Time => Value::Time(time::ZERO_TIME),
+            Type::Duration => Value::Duration(0),
             Type::Error => Value::Error(None),
             Type::Array { len, elem } => Value::Array(vec![Value::zero(elem); *len as usize]),
             Type::String { .. } => Value::String(String::new()),
@@ -244,6 +271,8 @@ impl std::fmt::Display for Value {
         match self {
             Value::Int(i) => write!(f, "{i}"),
             Value::Bool(b) => write!(f, "{b}"),
+            Value::Time(t) => write!(f, "{}", time::show_time(*t)),
+            Value::Duration(d) => write!(f, "{}", time::show_duration(*d)),
             Value::Error(None) => write!(f, "nil"),
             Value::Error(Some(e)) => write!(f, "error({e})"),
             Value::Array(items) => {
@@ -353,6 +382,14 @@ pub struct Module {
 impl Module {
     pub fn procedure(&self, name: &str) -> Option<&Procedure> {
         self.procedures.iter().find(|p| p.name == name)
+    }
+
+    /// Whether one of the procedures reads the clock.
+    pub fn reads_clock<'a>(&self, mut names: impl Iterator<Item = &'a str>) -> bool {
+        names.any(|a| {
+            self.procedure(a)
+                .is_some_and(|p| p.instrs().any(|i| matches!(i, InstrKind::Now { .. })))
+        })
     }
 
     pub fn field(&self, name: &str) -> Option<&Field> {
@@ -568,6 +605,15 @@ pub fn step_indexes(path: &[Step]) -> Vec<&Expr> {
         .collect()
 }
 
+fn step_exprs_mut(path: &mut [Step]) -> Vec<&mut Expr> {
+    path.iter_mut()
+        .filter_map(|s| match s {
+            Step::Index { index } => Some(index),
+            Step::Field { .. } => None,
+        })
+        .collect()
+}
+
 /// One step into a struct or array.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case")]
@@ -584,6 +630,19 @@ impl Place {
                 Some(field)
             }
             Place::Elem { .. } => None,
+        }
+    }
+
+    fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            Place::Field { .. } => vec![],
+            Place::Index { index, .. } => vec![index],
+            Place::Path { path, .. } => step_exprs_mut(path),
+            Place::Elem { slice, index, path } => {
+                let mut v = vec![slice, index];
+                v.extend(step_exprs_mut(path));
+                v
+            }
         }
     }
 
@@ -607,6 +666,9 @@ impl Place {
 pub enum InstrKind {
     /// Pure computation into a register.
     Let { dst: String, value: Expr },
+    /// Read the clock (Go `time.Now`), which never goes back. It is a visible
+    /// effect: time can pass between two reads.
+    Now { dst: String },
     /// Read shared state into a register (a visible effect).
     Load { dst: String, place: Place },
     /// Write shared state (a visible effect).
@@ -728,7 +790,8 @@ impl InstrKind {
     pub fn is_visible(&self) -> bool {
         matches!(
             self,
-            InstrKind::Load { .. }
+            InstrKind::Now { .. }
+                | InstrKind::Load { .. }
                 | InstrKind::Store { .. }
                 | InstrKind::Lock { .. }
                 | InstrKind::Unlock { .. }
@@ -773,6 +836,56 @@ impl InstrKind {
                 ..
             } => [todo, seen, ok, key].into_iter().chain(value).collect(),
             _ => vec![],
+        }
+    }
+
+    /// The expressions this evaluates.
+    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            InstrKind::Let { value, .. } => vec![value],
+            InstrKind::Load { place, .. } => place.exprs_mut(),
+            InstrKind::Store { place, value } => {
+                let mut v = place.exprs_mut();
+                v.push(value);
+                v
+            }
+            InstrKind::LoadLocal { path, .. } => step_exprs_mut(path),
+            InstrKind::StoreLocal { path, value, .. } => {
+                let mut v = step_exprs_mut(path);
+                v.push(value);
+                v
+            }
+            InstrKind::GroupAdd { delta, .. } => vec![delta],
+            InstrKind::Atomic {
+                place,
+                value,
+                expect,
+                ..
+            } => {
+                let mut v = place.exprs_mut();
+                v.extend(value.iter_mut().chain(expect));
+                v
+            }
+            InstrKind::PanicIf { cond, .. } => vec![cond],
+            InstrKind::MakeSlice { len, cap, .. } => vec![len, cap],
+            InstrKind::Bound { len } => vec![len],
+            InstrKind::MapGet { map, key, .. } | InstrKind::MapDelete { map, key } => {
+                vec![map, key]
+            }
+            InstrKind::MapSet { map, key, value } => vec![map, key, value],
+            InstrKind::MapLen { map, .. }
+            | InstrKind::MapRange { map, .. }
+            | InstrKind::MapNext { map, .. } => vec![map],
+            InstrKind::Now { .. }
+            | InstrKind::Lock { .. }
+            | InstrKind::AnnounceLock { .. }
+            | InstrKind::LockShared { .. }
+            | InstrKind::UnlockShared { .. }
+            | InstrKind::GroupWait { .. }
+            | InstrKind::Unlock { .. }
+            | InstrKind::DeferUnlock { .. }
+            | InstrKind::RunDefers
+            | InstrKind::MakeMap { .. } => vec![],
         }
     }
 
@@ -849,6 +962,12 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+    /// An instant plus a duration (`ty` is `time`).
+    TimeAdd,
+    /// The duration between two instants, saturating like Go's `Time.Sub`.
+    TimeSub,
+    /// How many times a duration fits in another, truncated: an integer.
+    TimeRatio,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -936,6 +1055,35 @@ pub enum Expr {
         operand: Box<Expr>,
         target: Option<String>,
     },
+}
+
+impl Expr {
+    /// The expressions directly inside this one.
+    pub fn children_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            Expr::Const { .. } | Expr::Reg { .. } | Expr::Param { .. } => vec![],
+            Expr::Binary { lhs, rhs, .. } => vec![lhs, rhs],
+            Expr::Unary { operand, .. }
+            | Expr::Convert { operand, .. }
+            | Expr::ErrorWrap { inner: operand, .. }
+            | Expr::ErrorIs { operand, .. } => vec![operand],
+            Expr::Project { operand, path } => {
+                let mut v: Vec<&mut Expr> = vec![operand];
+                v.extend(step_exprs_mut(path));
+                v
+            }
+            Expr::StructLit { fields: es, .. } | Expr::ArrayLit { elems: es } => {
+                es.iter_mut().collect()
+            }
+            Expr::Reslice {
+                operand,
+                low,
+                high,
+                max,
+            } => vec![operand, low, high, max],
+            Expr::GrowCap { cap, need, .. } => vec![cap, need],
+        }
+    }
 }
 
 /// Severity of a diagnostic.
@@ -1055,6 +1203,7 @@ fn validate_procedure(m: &Module, p: &Procedure) -> Result<(), ValidationError> 
                     check_reg(p, dst)?;
                     check_expr(m, p, value)?;
                 }
+                InstrKind::Now { dst } => check_reg(p, dst)?,
                 InstrKind::Load { dst, place } => {
                     check_reg(p, dst)?;
                     check_place(m, p, place)?;

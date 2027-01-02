@@ -1,0 +1,14 @@
+version: 1
+description: "A session that ends, except that using it moves the end past the limit."
+target: { language: go, package: ./time/buggy, type: Session }
+actions:
+  - Open
+  - name: Touch
+    ensures:
+      - name: ClosedStaysClosed
+        assert: "!result => Until == old(Until)"
+model:
+  clock: { step: 1m, until: 15m }
+invariants:
+  - name: EndsByTheLimit
+    assert: "Until <= Limit"

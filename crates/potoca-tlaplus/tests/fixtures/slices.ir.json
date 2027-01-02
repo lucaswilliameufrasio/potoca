@@ -1,10 +1,10 @@
 {
-  "protocol_version": 2,
+  "protocol_version": 3,
   "language": "go",
   "package": "github.com/lucaswilliameufrasio/potoca/examples/subset/slices/buggy",
   "package_name": "buggy",
   "package_dir": "slices/buggy",
-  "source_hash": "sha256:e55a14ed81f18b58b68a8326d8045a516ec4cafca10394e811a249a50f474f3e",
+  "source_hash": "sha256:411815f6fc012258a318db2153398d5084c25aaa3577a6e85ff4dadcf4a46d74",
   "state": {
     "name": "Queue",
     "fields": [

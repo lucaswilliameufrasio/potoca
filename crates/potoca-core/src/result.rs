@@ -137,6 +137,9 @@ pub struct TraceStep {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub changes: BTreeMap<String, (String, String)>,
     pub state: TraceState,
+    /// What the clock showed, in steps that read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -208,6 +211,9 @@ pub struct Exploration {
     /// Longest slice explored, when some behaviour needed a longer one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_len: Option<u32>,
+    /// Last reading of the clock, when the code reads one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_until: Option<String>,
     /// Concurrent callers in the model.
     pub callers: u32,
     pub duration_ms: u128,

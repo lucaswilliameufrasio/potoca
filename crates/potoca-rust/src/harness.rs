@@ -72,7 +72,9 @@ pub fn canon(v: &Value, m: &Module) -> String {
         | Value::Slice(_)
         | Value::Dict(_)
         | Value::Map(_)
-        | Value::Keys(_) => {
+        | Value::Keys(_)
+        | Value::Time(_)
+        | Value::Duration(_) => {
             unreachable!("the Rust subset does not produce this IR value")
         }
     }
@@ -103,7 +105,9 @@ pub fn parse_value(text: &str, ty: &Type) -> Option<Value> {
         | Type::Struct { .. }
         | Type::Slice { .. }
         | Type::Map { .. }
-        | Type::Keys { .. } => None,
+        | Type::Keys { .. }
+        | Type::Time
+        | Type::Duration => None,
     }
 }
 
@@ -132,7 +136,9 @@ fn rust_lit(v: &Value) -> String {
         | Value::Slice(_)
         | Value::Dict(_)
         | Value::Map(_)
-        | Value::Keys(_) => {
+        | Value::Keys(_)
+        | Value::Time(_)
+        | Value::Duration(_) => {
             unreachable!("the Rust subset does not produce this IR value")
         }
     }
